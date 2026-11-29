@@ -263,6 +263,28 @@ function authoredMesh(layout,signMesh,semantic,overlay) {
 }
 
 export function urbanMesh(layout,{ groundedMarkings=false,signMesh,semantic=false,pbr=false,externalFrontage=false,streetKit=false }={}) {
+  if(layout.native) {
+    const mesh=new Mesh();
+    const surface=(area,color,finish,semanticId)=>{
+      const top=area.polygon.map(([x,z])=>[x,layout.surfaceAt(x,z),z]);
+      mesh.semantic=semantic?semanticId:0;
+      for(let i=1;i+1<top.length;i++)mesh.triangle(top[0],top[i],top[i+1],color,1,finish);
+    };
+    for(const road of layout.native.roadStrips)surface(road,'#565d61',m.asphalt,label.road);
+    if(layout.native.walkways.length) {
+      for(const sidewalk of layout.native.walkways)surface(sidewalk,'#adb0ad',m.paving,label.sidewalk);
+    } else {
+      for(const area of layout.native.navmesh) {
+        if(area.area===3)continue;
+        surface(area,area.area===4?'#87916a':'#adb0ad',area.area===4?m.grass:m.paving,label.sidewalk);
+      }
+    }
+    for(const building of layout.buildings) {
+      mesh.semantic=semantic?label.building:0;
+      mesh.block(building.x1,building.y,building.z1,building.x2,building.y+building.height,building.z2,'#afb4b6',m.concrete);
+    }
+    return mesh;
+  }
   if (layout.authored) return authoredMesh(layout,signMesh,semantic,pbr);
   const mesh=new Mesh();
   const mark=value=>{ mesh.semantic=semantic?value:0; };

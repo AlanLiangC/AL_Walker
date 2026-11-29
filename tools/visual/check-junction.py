@@ -16,8 +16,8 @@ import requests
 
 
 POLICY_PROBE = """
-async ({episode,classic,domain,seed,look,actions,method,referenceMethod}) => {
-  const config={...(classic?{taskId:episode}:{episodeId:episode}),robotId:'go2',recordTrajectory:true,
+async ({episode,domain,seed,look,actions,method,referenceMethod}) => {
+  const config={episodeId:episode,robotId:'go2',recordTrajectory:true,
     ...(domain?{domain}:{}),...(seed===null?{}:{seed})};
   const style=look??undefined;
   CityNav.policy.reset(config);
@@ -88,20 +88,19 @@ async ({episode,classic,domain,seed,look,actions,method,referenceMethod}) => {
 
 SIGNAL_STATES = """
 import {CityEngine} from './src/engine.mjs';
-import {lightPoles} from './src/city.mjs';
 import {visualState} from './src/visual-state.mjs';
 {
-  const [episodeId,domain,seed,classic]=process.argv.slice(1);
-  const engine=new CityEngine({...(classic?{taskId:episodeId}:{episodeId}),
+  const [episodeId,domain,seed]=process.argv.slice(1);
+  const engine=new CityEngine({episodeId,
     ...(domain?{domain}:{}),...(seed?{seed:Number(seed)}:{})});
-  const post=classic?lightPoles[0]:engine.world.layout.posts.find(item=>['signal','guard'].includes(
+  const post=engine.world.layout.posts.find(item=>['signal','guard'].includes(
     engine.world.crossings.find(c=>c.id===item.crossing).mode));
   if (!post) {
     console.log('{}');
     process.exit(0);
   }
   const ground=engine.world.surfaceAt(post.x,post.z);
-  const height=ground+(classic?2.635:engine.world.layout.authored?2.315:2.395);
+  const height=ground+(engine.world.layout.authored?2.315:2.395);
   const camera={eye:[post.x+2.5,height,post.z],target:[post.x,height,post.z],fov:65,far:50};
   const states={};
   for(let i=0;i<800;i++){
@@ -118,7 +117,6 @@ import {visualState} from './src/visual-state.mjs';
 async def check_signals(args, method):
     process = await asyncio.create_subprocess_exec("node", "--input-type=module", "--eval", SIGNAL_STATES, args.episode,
         args.domain or "", "" if args.seed is None else str(args.seed),
-        "classic" if args.classic else "",
         cwd=Path(__file__).resolve().parents[2], stdout=asyncio.subprocess.PIPE)
     output, _ = await process.communicate()
     assert process.returncode == 0
@@ -182,13 +180,10 @@ async def verify(args):
                 if(event.detail.type==='photo-present') photoEvents.push(event.detail);
             });
         """)
-        selection = "scene=classic-city" if args.classic else f"episode={args.episode}"
-        await page.goto(f"{args.url}/src/?eden=/eden&{selection}&view=robot&edenCompare=1&edenDiagnostics=1")
+        await page.goto(f"{args.url}/src/?eden=/eden&episode={args.episode}&view=robot&edenCompare=1&edenDiagnostics=1&renderBench=1")
         await page.wait_for_function("!!window.CityNav")
-        if args.classic or args.domain or args.seed is not None:
+        if args.domain or args.seed is not None:
             await page.locator("#configure").click()
-            if args.classic:
-                await page.locator("#task-select").select_option(args.episode)
             if args.domain:
                 await page.locator("#domain-select").select_option(args.domain)
             if args.seed is not None:
@@ -199,6 +194,7 @@ async def verify(args):
         await page.locator("#photo-method").select_option(args.method)
         await page.wait_for_function("method=>photoEvents.some(e=>e.method===method)", arg=args.method, timeout=930000)
         if args.look:
+            await page.locator("#reference-controls summary").click()
             await page.locator("#reference-style").select_option(args.look)
             first = await page.evaluate("photoEvents.at(-1).frameId")
             await page.locator("#reference-start").click()
@@ -225,7 +221,7 @@ async def verify(args):
 
         result = await page.evaluate(POLICY_PROBE, {
             "episode": args.episode, "domain": args.domain, "seed": args.seed,
-            "look": args.look, "actions": args.actions, "classic": args.classic, "method": args.method,
+            "look": args.look, "actions": args.actions, "method": args.method,
             "referenceMethod": args.reference_method,
         })
         for name in ("opening", "path", "last"):
@@ -263,7 +259,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8771")
     parser.add_argument("--episode", default="boulevard-09-x06")
-    parser.add_argument("--classic", action="store_true")
     parser.add_argument("--domain")
     parser.add_argument("--look")
     parser.add_argument("--seed", type=int)

@@ -1,8 +1,9 @@
-import { crossingSignal } from './city.mjs';
+import { sensorPose } from './sensors.mjs';
+import { rigMotion } from './domain.mjs';
 
 // CityEngine owns all transforms and simulation time sent to a renderer.
 export function visualScene(world) {
-  return world.episode?.sceneId??(world.id==='city'?'classic-city':undefined);
+  return world.episode.sceneId;
 }
 
 export function visualWeather(domain) {
@@ -12,9 +13,10 @@ export function visualWeather(domain) {
 
 export function visualState(engine,camera) {
   const {world}=engine;
+  const rig=rigMotion(engine.player,engine.time,engine.domain,world.surfaceAt,world.bounds);
   return {
     scene:visualScene(world),
-    episodeId:world.episode?.id??engine.task.id,
+    episodeId:world.episode.id,
     robotId:engine.robotId,
     seed:engine.seed,
     domain:engine.domain.id,
@@ -22,13 +24,19 @@ export function visualState(engine,camera) {
     tick:engine.ticks,
     ...(engine.presentationTime===undefined?{}:{renderTime:engine.presentationTime}),
     camera,
-    actors:engine.actors.map(({id,kind,color,x,y,z,yaw,speed,progress})=>({
+    ...(world.layout?.native?{nativeMap:world.layout.native.nativeMap,nativeRig:engine.sensors.filter(s=>['depth','lidar'].includes(s.type)).map(s=>{
+      const pose=sensorPose(engine.player,s,rig),f=[Math.sin(pose.yaw),-Math.cos(pose.yaw)];
+      return {id:s.id,type:s.type,fov:s.fov,range:s.range,rays:s.rays,
+        camera:{eye:[pose.x,pose.y,pose.z],target:[pose.x+f[0]*4,pose.y+Math.tan(pose.pitch)*4,pose.z+f[1]*4],fov:s.fov}};
+    })}:{}),
+    actors:engine.actors.map(({id,kind,color,x,y,z,yaw,speed,progress,nativeBlueprint})=>({
       id,mesh:kind+':'+color,x,y,z,yaw,
+      ...(nativeBlueprint?{nativeBlueprint}:{}),
       ...(kind==='pedestrian'?{stride:speed?Math.round(Math.sin(engine.time*9+progress)*2):0,
         walkPhase:speed>0&&progress>0?(progress%1.25)/1.25:null,
         walkPose:speed>0&&progress>0?1+Math.floor(progress/1.25*8)%8:0}:{}),
     })),
     signals:Object.fromEntries(world.crossings.filter(c=>c.road!=='local'&&!['stop','yield'].includes(c.mode))
-      .map(c=>[c.id,(world.crossingSignal??crossingSignal)(engine.time,c).state==='walk'])),
+      .map(c=>[c.id,world.crossingSignal(engine.time,c).state==='walk'])),
   };
 }

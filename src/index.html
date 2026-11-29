@@ -3,153 +3,188 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="在原创 3D 城市中操控机器人，验证室外导航与交通安全。">
+  <meta name="description" content="在城市仿真中操控机器人，验证社会导航、避障和交通规则。">
   <title>CityNav | 城市导航仿真</title>
   <link rel="stylesheet" href="../style.css">
 </head>
 <body data-source>
   <header class="bar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>CityNav</strong><span class="brand-divider"></span><span class="brand-description">城市导航仿真</span></div>
-    <div class="bar-actions">
-      <a id="scene-switch" class="button quiet" href="./" hidden>模拟城市</a>
-      <button type="button" id="configure" class="button quiet" aria-haspopup="dialog">场景与任务</button>
-      <span id="run-state" class="state" role="status"><i aria-hidden="true"></i><span>待出发</span></span>
-      <button type="button" id="return-to-start" class="button quiet" title="暂停并返回当前任务起点" disabled>回到起点</button>
-      <button type="button" id="run" class="button primary">开始任务</button>
+    <div class="bar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>CityNav</strong><span class="brand-description">城市导航仿真</span></div>
+      <div class="header-tools">
+        <details class="keyboard-help">
+          <summary>操作帮助</summary>
+          <div class="help-content">
+            <dl>
+              <div><dt>驾驶</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 或方向键</dd></div>
+              <div><dt>慢行与制动</dt><dd><kbd>Shift</kbd> 慢行 <kbd>空格</kbd> 制动</dd></div>
+              <div><dt>查看四周</dt><dd>拖动画面转向，滚轮缩放</dd></div>
+              <div><dt>视角</dt><dd><kbd>C</kbd> 切换 <kbd>V</kbd> 复位</dd></div>
+              <div><dt>全屏与暂停</dt><dd><kbd>F</kbd> 全屏 <kbd>Esc</kbd> 暂停</dd></div>
+            </dl>
+          </div>
+        </details>
+      </div>
     </div>
   </header>
   <main>
-    <section class="heading">
-      <div>
-        <div class="eyebrow" id="domain-label">室外导航评测</div>
-        <h1>仿真工作台</h1>
+    <section class="heading" aria-labelledby="task-name">
+      <div class="task-heading">
+        <p id="domain-label">城市主干道 · 中心街坊 / 晴天户外</p>
+        <div class="task-heading-line"><h1 id="task-name">通勤高峰</h1><code id="episode-code">boulevard-01-e02</code></div>
       </div>
-      <div class="heading-route">
-        <span class="task-tag" id="task-name">滨河通勤</span>
-        <span id="route-from">河湾公园西口</span><span class="path-dot" aria-hidden="true"></span><span id="route-to">社区广场</span>
+      <div class="bar-actions">
+        <span id="run-state" class="state" role="status"><i aria-hidden="true"></i><span>待出发</span></span>
+        <button type="button" id="configure" class="button quiet" aria-haspopup="dialog">选任务</button>
+        <button type="button" id="return-to-start" class="button quiet" title="暂停并返回当前任务起点" disabled>回到起点</button>
+        <button type="button" id="run" class="button primary">开始任务</button>
       </div>
     </section>
     <div class="dashboard">
       <section class="simulation" aria-label="机器人模拟">
-        <div class="viewport" id="viewport" tabindex="-1">
-          <canvas id="scene" aria-label="实时 3D 城市场景"></canvas>
-          <div id="eden-output" hidden aria-hidden="true">
-            <div class="eden-draft"><canvas id="eden-draft"></canvas><span>源帧</span></div>
-            <div class="eden-main"><canvas id="eden-main"></canvas><span>增强</span></div>
+        <div class="viewer" id="viewer">
+          <div id="eden-controls" class="render-toolbar" hidden>
+            <div class="toolbar-group">
+              <span class="toolbar-label">画面</span>
+              <div class="view-tabs" role="group" aria-label="画面来源">
+                <button type="button" data-eden="original" aria-pressed="true">原画</button>
+                <button type="button" data-eden="enhanced" aria-pressed="false" hidden>增强</button>
+                <button type="button" data-eden="compare" aria-pressed="false" hidden>对照</button>
+                <button type="button" data-eden="parallel" aria-pressed="false" hidden>实时并排</button>
+                <button type="button" data-eden="photo" aria-pressed="false" hidden>写实</button>
+              </div>
+            </div>
+            <select id="photo-method" aria-label="写实渲染器" hidden></select>
+            <details id="reference-controls" hidden>
+              <summary>画面风格</summary>
+              <div class="style-editor">
+                <label for="reference-style">风格预设</label>
+                <select id="reference-style"><option value="">自定义</option></select>
+                <textarea id="reference-prompt" aria-label="场景风格提示词" rows="2" maxlength="2500" placeholder="输入风格提示词"></textarea>
+                <button type="button" id="reference-start" class="button primary">生成参考帧</button>
+              </div>
+            </details>
+            <output id="eden-status" aria-live="off">原画</output>
           </div>
-          <div class="scene-loading" id="scene-loading" role="status">正在加载街景材质</div>
-          <div class="viewport-top">
+          <div class="viewport" id="viewport" tabindex="-1">
+            <canvas id="scene" aria-label="实时 3D 城市场景"></canvas>
+            <div id="eden-output" hidden aria-hidden="true">
+              <div class="eden-draft"><canvas id="eden-draft"></canvas><span>源帧</span></div>
+              <div class="eden-main"><canvas id="eden-main"></canvas><span>增强</span></div>
+            </div>
+            <div class="scene-loading" id="scene-loading" role="status">正在加载街景材质</div>
             <div class="maneuver" aria-live="off">
-              <span id="maneuver-icon" aria-hidden="true">↑</span><div><strong id="maneuver-title">沿路线直行</strong><small id="maneuver-distance"></small></div>
+              <span id="maneuver-icon" aria-hidden="true">↑</span>
+              <div><strong id="maneuver-title">沿路线直行</strong><small id="maneuver-distance"></small></div>
             </div>
-            <div class="view-tabs" role="group" aria-label="场景视角">
-              <button type="button" data-view="chase" aria-pressed="true">追踪</button><button type="button" data-view="robot" aria-pressed="false">机器人</button><button type="button" data-view="overhead" aria-pressed="false">俯视</button>
-              <button type="button" id="fullscreen" aria-pressed="false">全屏</button>
-              <button type="button" id="reset-view" title="复位视角（V）">复位视角</button>
+            <div class="immersive-controls">
+              <span id="immersive-stats"></span>
+              <button type="button" id="fullscreen-return-to-start" class="button quiet" title="暂停并返回当前任务起点" disabled>回到起点</button>
+              <button type="button" id="fullscreen-run" class="button primary">开始任务</button>
             </div>
-          </div>
-          <div class="immersive-controls">
-            <span id="immersive-stats"></span>
-            <button type="button" id="fullscreen-return-to-start" class="button quiet" title="暂停并返回当前任务起点" disabled>回到起点</button>
-            <button type="button" id="fullscreen-run" class="button primary">开始任务</button>
-          </div>
-          <div class="compact-signal" id="compact-signal" hidden></div>
-          <div class="notice" id="notice" hidden></div>
-          <div class="viewport-bottom">
-            <div class="viewport-info">
-              <div class="robot-hud"><span class="live-dot"></span><span id="robot-name"></span></div>
-              <output id="render-backend" class="robot-hud" aria-label="当前画面渲染器">WebGL 原画</output>
-            </div>
+            <div class="compact-signal" id="compact-signal" hidden></div>
+            <div class="notice" id="notice" hidden></div>
             <div class="pointer-controls" aria-label="触控驾驶">
               <button aria-label="前进" data-key="KeyW" type="button">↑</button><button id="touch-slow" aria-pressed="false" aria-label="慢行" type="button">慢</button><div><button aria-label="左转" data-key="KeyA" type="button">←</button><button aria-label="后退" data-key="KeyS" type="button">↓</button><button aria-label="右转" data-key="KeyD" type="button">→</button><button aria-label="制动" data-key="Space" type="button">■</button></div>
             </div>
-            <button type="button" id="open-sensors" class="sensor-toggle" aria-expanded="false" aria-controls="sensor-panel"><span aria-hidden="true">◈</span>传感器</button>
+          </div>
+          <div class="viewer-footer">
+            <div class="toolbar-group">
+              <span class="toolbar-label">视角</span>
+              <div class="view-tabs" role="group" aria-label="场景视角">
+                <button type="button" data-view="robot" aria-pressed="false">机器人</button>
+                <button type="button" data-view="chase" aria-pressed="true">追踪</button>
+                <button type="button" data-view="overhead" aria-pressed="false">俯视</button>
+              </div>
+            </div>
+            <div class="viewer-info"><span id="robot-name"></span><output id="render-backend" aria-label="当前画面渲染器">WebGL 原画</output></div>
+            <div class="viewer-actions">
+              <button type="button" id="open-sensors" class="button quiet" aria-expanded="false" aria-controls="sensor-panel">传感器</button>
+              <button type="button" id="reset-view" class="button quiet" title="复位视角（V）">复位视角</button>
+              <button type="button" id="fullscreen" class="button quiet" aria-pressed="false">全屏</button>
+            </div>
           </div>
         </div>
-        <div id="eden-controls" hidden>
-          <div class="view-tabs" role="group" aria-label="画面渲染">
-            <button type="button" data-eden="original" aria-pressed="true">原画</button>
-            <button type="button" data-eden="enhanced" aria-pressed="false" hidden>增强</button>
-            <button type="button" data-eden="compare" aria-pressed="false" hidden>对照</button>
-            <button type="button" data-eden="parallel" aria-pressed="false" hidden>实时并排</button>
-            <button type="button" data-eden="photo" aria-pressed="false" hidden>写实闭环</button>
-            <button type="button" data-eden="realtime" aria-pressed="false" hidden>实时街景 · 30 FPS</button>
-          </div>
-          <select id="photo-method" aria-label="写实闭环渲染方法" hidden></select>
-          <div id="reference-controls" hidden>
-            <label for="reference-style">场景风格</label>
-            <select id="reference-style"><option value="">自定义</option></select>
-            <textarea id="reference-prompt" aria-label="场景风格提示词" rows="2" maxlength="2500" placeholder="输入自己的风格，或选择预设后编辑"></textarea>
-            <button type="button" id="reference-start" class="button quiet">生成参考帧</button>
-          </div>
-          <output id="eden-status" aria-live="off">原画</output>
-        </div>
-        <div class="metrics" aria-label="任务指标">
-          <div><span>剩余时间</span><strong id="timer">02:50</strong></div>
-          <div><span>安全分</span><strong class="safe" id="score">100</strong><small> / 100</small></div>
-          <div><span>当前速度</span><strong id="speed">0.00</strong><small> m/s</small></div>
-          <div><span>剩余路线</span><strong id="remaining">0</strong><small> m</small></div>
-        </div>
-        <div class="controls">
-          <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 / 转向</span>
-          <span><kbd>Shift</kbd> 慢行</span><span><kbd>空格</kbd> 制动</span><span><kbd>C</kbd> 切换视角</span><span>拖动画面旋转 · 滚轮缩放</span><span><kbd>F</kbd> 全屏</span><span><kbd>Esc</kbd> 暂停</span>
-        </div>
-        <p class="scan-credit" id="scan-credit" hidden>Artillery Passage · <a href="https://superspl.at/scene/f4897475" target="_blank" rel="noreferrer">David Fletcher</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a></p>
-        <section id="sensor-panel" class="card sensor-panel" hidden>
+        <section id="sensor-panel" class="sensor-panel" hidden>
           <div class="panel-head"><h2>传感器观测</h2><select id="sensor-choice" aria-label="预览传感器"></select></div>
           <div id="sensor-content"><canvas id="sensor-image" width="256" height="144" aria-label="传感器图像"></canvas><pre id="sensor-data"></pre></div>
         </section>
       </section>
-      <aside class="sidebar">
-        <section class="card navigation" aria-label="路线导航">
-          <div class="panel-head"><h2>路线导航</h2><div class="map-buttons" role="group" aria-label="地图范围"><button type="button" data-map="overview" aria-pressed="true">全域</button><button type="button" data-map="follow" aria-pressed="false">跟随</button></div></div>
-          <div class="map-wrap"><canvas id="map" width="400" height="300" aria-label="北向上的城市路线地图"></canvas><span class="north" aria-hidden="true">N <b>↑</b></span><span id="map-scale" class="map-scale"></span></div>
-          <div class="route-endpoints"><div><i class="start-dot"></i><span id="map-start"></span></div><div><i class="end-dot"></i><span id="map-end"></span></div><span id="eta" class="eta"></span></div>
-          <div class="signal" id="signal"><i></i><div><strong id="signal-state"></strong><small id="signal-name"></small></div><b id="signal-count"></b></div>
+      <aside class="sidebar" aria-label="导航与任务进度">
+        <section class="navigation" aria-labelledby="navigation-title">
+          <div class="panel-head"><h2 id="navigation-title">导航地图</h2><div class="view-tabs" role="group" aria-label="地图范围"><button type="button" data-map="overview" aria-pressed="true">全域</button><button type="button" data-map="follow" aria-pressed="false">跟随</button></div></div>
+          <div class="map-wrap"><canvas id="map" width="400" height="300" aria-label="北向上的城市路线地图"></canvas><span class="north" aria-hidden="true">N ↑</span><span id="map-scale" class="map-scale"></span></div>
+          <div class="route-endpoints">
+            <div><i class="start-dot" aria-hidden="true"></i><span>起点</span><strong id="map-start"></strong></div>
+            <div><i class="end-dot" aria-hidden="true"></i><span>终点</span><strong id="map-end"></strong></div>
+            <span id="eta" class="eta"></span>
+          </div>
+          <div class="signal" id="signal"><i aria-hidden="true"></i><div><strong id="signal-state"></strong><small id="signal-name"></small></div><b id="signal-count"></b></div>
         </section>
-        <section class="card events">
-          <div class="panel-head"><h2>事件记录</h2><span id="event-count">0 条</span></div>
+        <section class="progress-panel" aria-labelledby="progress-title">
+          <h2 id="progress-title">任务进度</h2>
+          <dl class="metrics">
+            <div><dt>剩余时间</dt><dd><strong id="timer">02:50</strong></dd></div>
+            <div><dt>剩余路线</dt><dd><strong id="remaining">0</strong><small> m</small></dd></div>
+            <div><dt>安全分</dt><dd><strong class="safe" id="score">100</strong><small> / 100</small></dd></div>
+            <div><dt>当前速度</dt><dd><strong id="speed">0.00</strong><small> m/s</small></dd></div>
+          </dl>
+        </section>
+        <details class="events">
+          <summary><strong>事件与社会指标</strong><span id="event-count">0 条</span></summary>
+          <p class="social-status" id="social-status" aria-label="社会交互指标" hidden></p>
           <ol id="event-list" aria-live="polite"></ol>
-        </section>
+        </details>
       </aside>
     </div>
   </main>
   <dialog id="setup" aria-labelledby="setup-title">
     <form id="setup-form">
-      <div class="dialog-head"><h2 id="setup-title">场景与任务</h2><button type="button" data-close="setup" class="button quiet">关闭</button></div>
+      <div class="dialog-head"><h2 id="setup-title">选任务</h2><button type="button" data-close="setup" class="button quiet">关闭</button></div>
       <div class="setup-overview">
-        <div id="benchmark-picker" class="setup-domain" hidden><label for="scene-select">场景</label><select id="scene-select"></select><p id="benchmark-count"></p></div>
+        <div class="setup-scene"><label for="scene-select">场景</label><select id="scene-select"></select><p id="benchmark-count"></p></div>
         <div class="setup-route"><label for="task-select">任务路线</label><select id="task-select"></select><p id="task-detail"></p><small id="task-conditions"></small></div>
-        <div><label for="robot-select">机器人</label><select id="robot-select"></select><p id="robot-detail"></p><label for="seed">场景随机种子</label><input id="seed" type="number" min="0" max="4294967295" step="1" required></div>
         <div class="setup-domain"><label for="domain-select">仿真环境</label><select id="domain-select"></select><p id="domain-detail"></p></div>
       </div>
-      <p class="mount-help" id="pass-condition"></p>
-      <div class="setup-sensor-title"><h3>传感器安装</h3><button id="add-sensor" class="button quiet" type="button">添加传感器</button></div>
-      <p class="mount-help">安装位置以机身地面坐标为参考。采样率与延迟留空时使用当前环境预设。</p>
-      <div id="sensor-settings"></div>
+      <details class="advanced-setup">
+        <summary>机器人与传感器</summary>
+        <div class="setup-details">
+          <div class="setup-robot">
+            <div><label for="robot-select">机器人</label><select id="robot-select"></select><p id="robot-detail"></p></div>
+            <div><label for="seed">场景随机种子</label><input id="seed" type="number" min="0" max="4294967295" step="1" required></div>
+          </div>
+          <div class="setup-sensor-title"><h3>传感器安装</h3><button id="add-sensor" class="button quiet" type="button">添加传感器</button></div>
+          <p class="mount-help">位置以机身地面为参考。采样率和延迟留空时使用环境预设。</p>
+          <div id="sensor-settings"></div>
+        </div>
+      </details>
+      <details class="pass-details"><summary>通过条件</summary><p class="mount-help" id="pass-condition"></p></details>
       <div class="dialog-actions setup-actions">
         <span id="config-error" role="alert"></span>
-        <button type="submit" id="load-setup" class="button primary">加载到起点</button>
-        <button type="submit" id="apply-and-start" class="button quiet" value="start">加载并开始</button>
+        <button type="submit" id="load-setup" class="button quiet">加载任务</button>
+        <button type="submit" id="apply-and-start" class="button primary" value="start">加载并开始</button>
       </div>
     </form>
   </dialog>
   <dialog id="result">
-    <div class="dialog-head"><div><div class="eyebrow" id="result-task"></div><h2 id="result-title"></h2></div><button type="button" data-close="result" class="button quiet">关闭</button></div>
+    <div class="dialog-head"><div><p class="result-task" id="result-task"></p><h2 id="result-title"></h2></div><button type="button" data-close="result" class="button quiet">关闭</button></div>
     <p id="result-detail"></p>
     <div class="result-metrics" id="result-metrics"></div>
     <div class="dialog-actions"><button type="button" id="export" class="button quiet">导出记录</button><button type="button" id="retry" class="button primary">重试任务</button></div>
   </dialog>
   <div id="app-error" hidden role="alert"></div>
   <!-- CITY_TEXTURES -->
-  <!-- SCAN_SOGS -->
   <!-- MODULE_IMPORT_MAP -->
-  <script type="importmap">{"imports":{"playcanvas":"../assets/scan/playcanvas.min.mjs"}}</script>
   <script type="module">
     import("./app.mjs").catch(error => {
       console.error(error);
       const alert = document.getElementById("app-error");
-      alert.textContent = "仿真模块加载失败。请用最新版浏览器打开项目根目录的 index.html。";
+      document.getElementById("scene-loading").hidden = true;
+      const detail = String(error?.message ?? error).slice(0, 240);
+      const hint = location.protocol === "file:"
+        ? "离线运行请打开项目根目录的 index.html。"
+        : "请刷新当前页面。";
+      alert.textContent = `仿真模块加载失败（${detail}）。${hint}`;
       alert.hidden = false;
     });
   </script>

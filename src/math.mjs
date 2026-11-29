@@ -18,11 +18,13 @@ function polygonDistance(polygon, x, z) {
   return inside?0:edgeDistance;
 }
 
-export const areaDistance = (area,x,z) => area.polygon
+export const areaDistance = (area,x,z) => area.polygons?.length
+  ? Math.min(...area.polygons.map(p=>polygonDistance(p,x,z))) : area.polygon
   ? polygonDistance(area.polygon,x,z)
   : Math.hypot(x-clamp(x,area.x1,area.x2),z-clamp(z,area.z1,area.z2));
 export const contains = (area,x,z) => x>=area.x1&&x<=area.x2&&z>=area.z1&&z<=area.z2
-  && (!area.polygon||polygonDistance(area.polygon,x,z)<1e-7);
+  && (area.polygons?.length ? area.polygons.some(p=>polygonDistance(p,x,z)<1e-7)
+    : !area.polygon||polygonDistance(area.polygon,x,z)<1e-7);
 export const intersects = (area,x,z,radius) => x>area.x1-radius&&x<area.x2+radius
   && z>area.z1-radius&&z<area.z2+radius&&areaDistance(area,x,z)<radius;
 

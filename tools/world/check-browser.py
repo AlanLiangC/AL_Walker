@@ -22,9 +22,7 @@ async def check(args):
             if (e.detail.type==='photo-present') renderedFrames.push(e.detail);
           });
         """)
-        path = "/src/?eden=/eden&episode=office-09-x05&view=robot&edenDiagnostics=1"
-        if args.method not in ("cosmos", "edge-turbo", "sharp"):
-            path += "&renderBench=1"
+        path = "/src/?eden=/eden&episode=office-09-x05&view=robot&edenDiagnostics=1&renderBench=1"
         await page.goto(args.url + path + ("&edenCompare=1" if args.parallel else ""))
         await page.locator("[data-eden=photo]").click(timeout=30_000)
         method = page.locator("#photo-method")

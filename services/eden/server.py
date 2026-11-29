@@ -1,6 +1,7 @@
 """CityNav and its optional local EdenLive WebRTC service."""
 import argparse
 import asyncio
+from hashlib import sha256
 import hmac
 import json
 import logging
@@ -140,7 +141,7 @@ class Service:
             "Access-Control-Allow-Headers": "Authorization, Content-Type",
             "Access-Control-Expose-Headers": (
                 "X-CityNav-Frame, X-CityNav-Tick, X-CityNav-Render-Ms, X-CityNav-Method, "
-                "X-CityNav-Session, X-CityNav-Reference, Server-Timing"
+                "X-CityNav-Session, X-CityNav-Reference, X-CityNav-Native-Sensors, Server-Timing"
             ),
         }
         if origin:
@@ -300,7 +301,7 @@ def main():
     parser.add_argument("--profile", choices=[p.stem for p in sorted(PROFILES.glob("*.json"))], default="passthrough")
     parser.add_argument("--capacity", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--initial-episode")
-    parser.add_argument("--initial-renderer", choices=("original", "city-ue", "city-rtx", "city-path"))
+    parser.add_argument("--initial-renderer", choices=("original", "city-ue", "city-rtx", "city-path","city-native"))
     parser.add_argument("--gpu", action="append", default=[])
     parser.add_argument("--regen-gpu")
     parser.add_argument("--source", type=Path)
@@ -316,6 +317,7 @@ def main():
     parser.add_argument("--photo-rtx", type=Path, help="Prepared CityNav OpenUSD scene directory")
     parser.add_argument("--photo-rtx-catalog", type=Path, help="CityNav OpenUSD catalog runtime directory")
     parser.add_argument("--photo-unreal", type=Path, help="Installed Unreal Engine root")
+    parser.add_argument("--photo-native-city",type=Path,help="Prepared CARLA native city runtime")
     parser.add_argument("--photo-model-gpu", default="0")
     parser.add_argument("--public-models", type=Path)
     parser.add_argument("--reference-world", action="store_true")
@@ -337,14 +339,33 @@ def main():
     if args.initial_renderer:
         launch["renderer"] = args.initial_renderer
     async def launch_city(req):
-        selected = {key: req.query[key] for key in ("edenCompare", "edenDiagnostics", "view", "episode", "scene", "renderer", "capture")
+        selected = {key: req.query[key] for key in ("edenCompare", "edenDiagnostics", "view", "episode", "renderer", "renderBench")
                     if key in req.query}
         return web.HTTPFound("/src/?" + urlencode(launch | selected))
 
+    async def source_page(_):
+        source = REPO / "src"
+        modules = sorted(source.glob("*.mjs"))
+        digest = sha256()
+        for module in modules:
+            digest.update(module.name.encode() + b"\0")
+            digest.update(module.read_bytes())
+        revision = digest.hexdigest()[:16]
+        # Version the dependency URLs too. Versioning only app.mjs can still
+        # load an older cached module that no longer has the required exports.
+        imports = {f"./{module.name}": f"./{module.name}?v={revision}" for module in modules}
+        template = (source / "index.html").read_text(encoding="utf-8")
+        html = template.replace(
+            "<!-- MODULE_IMPORT_MAP -->",
+            '<script type="importmap">' + json.dumps({"imports": imports}) + "</script>",
+            1,
+        )
+        return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
+
     app.router.add_get("/", launch_city)
-    app.router.add_get("/src/", lambda req: web.FileResponse(REPO / "src/index.html"))
+    app.router.add_get("/src/", source_page)
+    app.router.add_get("/src/index.html", source_page)
     app.router.add_get("/style.css", lambda req: web.FileResponse(REPO / "style.css"))
-    app.router.add_get("/artillery.html", lambda req: web.FileResponse(REPO / "artillery.html"))
     app.router.add_static("/src/", REPO / "src")
     app.router.add_static("/assets/", REPO / "assets")
     app.router.add_get("/eden/config", service.config)
@@ -381,9 +402,12 @@ def main():
     eden_root = Path(os.environ.get("CITYNAV_EDEN_ROOT", REPO / ".eden"))
     junction = eden_root / "junction"
     catalog = None
-    if args.photo_rtx_catalog or args.photo_unreal:
+    if args.photo_rtx_catalog or args.photo_unreal or args.photo_native_city:
         catalog = json.loads(subprocess.check_output(
             ["node", REPO / "tools/visual/export-scene.mjs", "--catalog"], cwd=REPO, text=True))
+        complete_catalog=catalog
+        catalog={**catalog,"scenes":[s for s in catalog["scenes"] if not s.startswith("native-")],
+                 "episodes":{k:v for k,v in catalog["episodes"].items() if not v.startswith("native-")}}
     if args.photo_rtx or args.photo_rtx_catalog:
         if args.photo_rtx and args.photo_rtx_catalog:
             parser.error("Select a prepared RTX scene or the RTX catalog")
@@ -424,6 +448,21 @@ def main():
         temp.mkdir(parents=True, exist_ok=True)
         photo.env.setdefault("TMPDIR", str(temp))
         photos.insert(0, photo)
+    if args.photo_native_city:
+        native_root=args.photo_native_city.resolve()
+        if not (native_root/"map.json").is_file():parser.error("Prepare the native map with tools/visual/prepare-native-city.sh")
+        has_additional_maps=any(native_root.glob("release/*/CarlaUnreal/Packs/AdditionalMaps/carla-pack.json"))
+        native_maps={scene:town for scene,town in complete_catalog['nativeMaps'].items()
+            if (Path(town).name=='Town10HD_Opt' or (native_root/'maps'/f'{Path(town).name}.json').is_file())
+            and (Path(town).name!='Town_C' or has_additional_maps)}
+        native_catalog={**complete_catalog,"scenes":list(native_maps),"nativeMaps":native_maps,
+            "episodes":{k:v for k,v in complete_catalog["episodes"].items() if v in native_maps},
+            "domains":[d for d in complete_catalog["domains"] if d!='blizzard'],
+            "looks":[look for look in complete_catalog["looks"] if look!='light-snow']}
+        cli=(sys.executable,REPO/"tools/visual/native-city-worker.py",native_root)
+        photo=PhotoRenderer(cli,None,REPO/"assets/visual/rain-junction.json",args.photo_gpu,
+            backend="carla",catalog=native_catalog)
+        photos.insert(0,photo)
     if photos:
         methods = {method["id"]: photo for photo in photos for method in photo.profiles()}
 
@@ -449,8 +488,15 @@ def main():
                 if photo.generative:
                     await photo.generative.stop()
 
+        async def native_sensors(req):
+            key=req.match_info["key"]
+            for renderer in photos:
+                if key in renderer.native_sensors:return web.json_response(renderer.native_sensors[key])
+            raise web.HTTPNotFound(reason="native observation expired or unavailable")
+
         app.router.add_get("/eden/photo/config", photo_config)
         app.router.add_post("/eden/photo/frame", photo_frame)
+        app.router.add_get("/eden/photo/sensors/{key}",native_sensors)
         app.on_cleanup.append(stop_photo)
     app.router.add_route("OPTIONS", "/eden/{path}", service.config)
     app.router.add_route("OPTIONS", "/eden/photo/{path}", service.config)

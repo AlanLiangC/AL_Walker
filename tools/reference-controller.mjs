@@ -6,6 +6,11 @@ function segmentCrossings(route,world) {
     const [a,b]=segment.from,[u,v]=segment.to;
     const horizontal=b===v;
     return world.crossings.filter(c=>{
+      if(world.layout?.native&&c.polygon) {
+        const length=Math.hypot(u-a,v-b),steps=Math.max(1,Math.ceil(length/.4));
+        return Array.from({length:steps+1},(_,i)=>[a+(u-a)*i/steps,b+(v-b)*i/steps])
+          .some(([x,z])=>areaDistance(c,x,z)<1.5);
+      }
       if (c.routeEndpoints) {
         const [from,to]=c.routeEndpoints;
         return (distance(from,[a,b])<.01&&distance(to,[u,v])<.01)
@@ -49,8 +54,15 @@ function crowdAhead(player,actors,course,range,halfWidth) {
 function routeAction(engine,segment,crossings) {
   const { player:p,world,domain,robot }=engine;
   const distance=Math.hypot(segment.to[0]-p.x,segment.to[1]-p.z);
-  const delta=wrap(heading([p.x,p.z],segment.to)-p.yaw);
+  let target=segment.to;
+  if(world.layout?.native) {
+    const dx=segment.to[0]-segment.from[0],dz=segment.to[1]-segment.from[1],span=Math.hypot(dx,dz);
+    const along=clamp(((p.x-segment.from[0])*dx+(p.z-segment.from[1])*dz)/span+.7,0,span);
+    target=[segment.from[0]+dx*along/span,segment.from[1]+dz*along/span];
+  }
+  const delta=wrap(heading([p.x,p.z],target)-p.yaw);
   let desired=Math.min(1.54,Math.max(.22,distance*1.85));
+  if(world.layout?.native)desired=Math.min(desired,.92,Math.max(.16,distance*.65));
   const course=[Math.sin(segment.yaw),-Math.cos(segment.yaw)];
   const look=[p.x+course[0]*1.35,p.z+course[1]*1.35];
   const zone=world.layout.zones.find(z=>contains(z,p.x,p.z)||contains(z,...look));
@@ -73,11 +85,20 @@ function routeAction(engine,segment,crossings) {
     if (ahead<1.35&&crossingOccupied(c,engine.actors)) wait=true;
   }
   if (engine.context.yieldTarget) desired=Math.min(desired,.73);
+  if(world.layout?.native) {
+    for(const actor of engine.actors) {
+      if(actor.kind!=='pedestrian')continue;
+      const dx=actor.x-p.x,dz=actor.z-p.z,along=dx*course[0]+dz*course[1];
+      const side=Math.abs(dx*course[1]-dz*course[0]);
+      if(along>0&&along<1.35+Math.max(0,p.speed)*.5&&side<robot.radius+.4)wait=true;
+    }
+  }
   if (world.scenario.streams) {
     if (crowdAhead(p,engine.actors,course,5.5,2.6)) desired=Math.min(desired,.66);
     if (crowdAhead(p,engine.actors,course,1.15+Math.max(0,p.speed)*.76,robot.radius+.41)) wait=true;
   }
-  const brake=wait||Math.abs(delta)>.52;
+  const turnThreshold=world.layout?.native ? .30 : .52;
+  const brake=wait||Math.abs(delta)>turnThreshold;
   const turn=(delta*(domain.field?1.95:6)-p.yawRate*(domain.field?.31:0))/robot.turn;
   return { brake, throttle:brake?0:desired/(robot.speed*domain.speedGain),turn:clamp(turn,-1,1) };
 }
@@ -90,7 +111,7 @@ export function runEpisode(episodeId,robotId,onStep) {
   while (engine.status==='running') {
     const p=engine.player;
     const segment=route.segments[i];
-    if (Math.hypot(segment.to[0]-p.x,segment.to[1]-p.z)<.19&&i<route.segments.length-1) {
+    if (Math.hypot(segment.to[0]-p.x,segment.to[1]-p.z)<(world.layout?.native ? .08 : .19)&&i<route.segments.length-1) {
       i++;
       continue;
     }

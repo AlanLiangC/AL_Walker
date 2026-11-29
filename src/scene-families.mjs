@@ -1,5 +1,11 @@
 // A divider is the gap between successive pedestrian rows (h) or columns (v).
 // Roads run along the entire divider. Walkway edges bridge them at marked crossings.
+import { nativeSocialScenarios, socialScenarios } from './social-scenarios.mjs';
+import nativeCity from './native-city-map.mjs';
+import nativeDistrictRoutes from './native-district-routes.mjs';
+import jiadingRoutes from './native-town-c-routes.mjs';
+import campusRoutes from './native-town15-routes.mjs';
+import { nativeMapFor } from './native-maps.mjs';
 export const sceneFamilies = [
   { id:'boulevard', name:'城市主干道', h:[1],v:[1], modes:['signal'], edge:'normal', surface:'paving', density:5, color:'#afb9c2', facility:'commercial' },
   { id:'oldtown', name:'老城窄巷', h:[0,2],v:[], modes:['yield','stop'], edge:'narrow', surface:'brick', density:8, color:'#bb9e84', facility:'commercial' },
@@ -14,6 +20,8 @@ export const sceneFamilies = [
   { id:'campus', name:'校园共享通道', h:[],v:[], modes:[], edge:'shared', surface:'paving', density:3, color:'#bcb197', facility:'school' },
   { id:'depot', name:'物流园出入口', h:[1],v:[0,2], modes:['stop','yield'], edge:'loading', surface:'concrete', density:5, color:'#a6a6a0', facility:'works' },
   { id:'bistro', name:'餐馆街区', authored:true, edge:'crowd', surface:'paving', density:8, color:'#b4a58e', facility:'commercial' },
+  ...(nativeCity?[{id:'native',name:'原生城市街区',native:true,authored:true,
+    modes:[...new Set(nativeCity.crossings.map(c=>c.mode))],edge:'crowd',surface:'paving',density:8,color:'#a9afb4',facility:'commercial'}]:[]),
 ];
 
 export const sceneVariants = [
@@ -45,15 +53,24 @@ export const scenarios = [
   { id:'crowd-surge', name:'双向人潮瓶颈', domain:'outdoor', density:3.9, crowd:true, streams:3, slack:1.74 },
   { id:'gridlock', name:'多车道路口排队', domain:'outdoor', density:2.7, queueSize:5, slack:1.64 },
   { id:'storm-rush', name:'雨夜晚高峰', domain:'storm-night', density:3.4, queueSize:4, crowd:true, streams:2, slack:1.88 },
+  ...socialScenarios,
+  ...nativeSocialScenarios,
 ];
 
 const pad=(n,width=2)=>String(n).padStart(width,'0');
-export const benchmarkVersion='citynav-urban-v1';
+export const benchmarkVersion='citynav-urban-v2-social';
+export const socialBenchmarkVersion='citynav-social-v1';
 export const challengeVersion='citynav-extreme-v1';
-export const sceneCatalog=sceneFamilies.flatMap((family,f) => (family.authored?sceneVariants.slice(0,1):sceneVariants).map((variant,v) => ({
+const originalScenes=sceneFamilies.flatMap((family,f) => (family.authored?sceneVariants.slice(0,1):sceneVariants).map((variant,v) => ({
   id:family.id+'-'+pad(v+1),name:family.name+' · '+variant.name,family:family.id,familyName:family.name,
   variant:v+1,split:family.authored?'test':v<6?'train':v<7?'validation':'test',seed:15023+f*24179+v*6271,
 })));
+export const nativeDistricts=new Map([...nativeDistrictRoutes,...jiadingRoutes,...campusRoutes]
+  .map((district,i)=>['native-'+pad(i+2),district]));
+export const sceneCatalog=[...originalScenes,...Array.from(nativeDistricts,([id,district],i)=>({
+  id,name:district.name,family:'native',familyName:'原生城市街区',variant:1,split:'test',seed:54317+i*6271,
+  nativeMap:district.nativeMap,
+}))];
 
 export const episodeCatalog=sceneCatalog.flatMap((scene,index) => Array.from({length:20},(_,i) => {
   const scenario=scenarios[i%10];
@@ -72,12 +89,33 @@ const challengeScenes=[
   ['gridlock',['boulevard-04','school-09','transit-07','works-05','market-08','clinic-04','office-09','depot-07']],
   ['storm-rush',['boulevard-09','oldtown-04','school-08','transit-09','works-07','market-03','office-08','depot-03']],
 ];
-export const challengeCatalog=challengeScenes.flatMap(([family,ids],i)=>ids.map((sceneId,j)=>{
+const originalChallenges=challengeScenes.flatMap(([family,ids],i)=>ids.map((sceneId,j)=>{
   const scene=scenes.get(sceneId);
   const scenario=scenarios.find(item=>item.id===family);
   return { id:sceneId+'-x'+pad(i+1),sceneId,sceneName:scene.name,split:scene.split,
     name:scenario.name,scenario:family,difficulty:'extreme',seed:(7627339+(i*8+j)*1357531)>>>0,domain:scenario.domain };
 }));
-const episodes=new Map([...episodeCatalog,...challengeCatalog].map(episode=>[episode.id,episode]));
+const socialScenes=['boulevard-01','transit-07','market-09',...(nativeCity?['native-01']:[]),'oldtown-01'];
+const crossingModes=district=>new Set(district.routes.flatMap(route=>route.crossings)
+  .map(id=>nativeMapFor(district.nativeMap).crossings.find(crossing=>crossing.id===id).mode));
+export const challengeCatalog=[...originalChallenges,...Array.from(nativeDistricts,([sceneId,district],j)=>
+  ['downpour','zero-visibility','gridlock','storm-rush'].flatMap((id,i)=>{
+    if(id==='gridlock'&&!crossingModes(district).has('signal'))return [];
+    const scene=scenes.get(sceneId),scenario=scenarios.find(item=>item.id===id);
+    return [{id:sceneId+'-x'+pad(i+1),sceneId,sceneName:scene.name,split:scene.split,
+      name:scenario.name,scenario:id,difficulty:'extreme',seed:(3650211+j*77171+i*196613)>>>0,domain:scenario.domain}];
+  })).flat()];
+export const socialCatalog=[...socialScenes,...nativeDistricts.keys()].flatMap((sceneId,j)=>
+  [...socialScenarios,...(nativeDistricts.has(sceneId)?nativeSocialScenarios:[])].flatMap((scenario,i)=>{
+  const scene=scenes.get(sceneId);
+  const family=sceneFamilies.find(f=>f.id===scene.family);
+  const district=nativeDistricts.get(sceneId);
+  const modes=district?crossingModes(district):new Set(family.modes);
+  if(['signal','yield'].includes(scenario.encounter)&&!modes.has(scenario.encounter))return [];
+  return [{id:sceneId+'-s'+pad(i+1),sceneId,sceneName:scene.name,split:scene.split,
+    name:scenario.name,scenario:scenario.id,difficulty:'social',routeIndex:(i*3+j)%20,
+    seed:(9071981+j*77171+i*196613)>>>0,domain:'outdoor'}];
+}));
+const episodes=new Map([...episodeCatalog,...challengeCatalog,...socialCatalog].map(episode=>[episode.id,episode]));
 export const findScene=id=>scenes.get(id);
 export const findEpisode=id=>episodes.get(id);

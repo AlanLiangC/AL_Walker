@@ -1,6 +1,7 @@
 """Measure presented UE frames and real simulation time in the actual browser."""
 import argparse
 import asyncio
+import copy
 import json
 from pathlib import Path
 
@@ -14,7 +15,8 @@ def native_rss():
     for proc in Path('/proc').glob('[0-9]*'):
         try:
             command=(proc/'cmdline').read_bytes().split(b'\0')
-            if project in command and command[0].endswith(b'/UnrealEditor'):
+            if (project in command and command[0].endswith(b'/UnrealEditor')) or (
+                    command[0].endswith(b'/CarlaUnreal-Linux-Shipping') and any(b'24561' in a for a in command)):
                 return int(next(line.split()[1] for line in (proc/'status').read_text().splitlines()
                                 if line.startswith('VmRSS:')))/1024
         except (OSError,StopIteration):
@@ -41,13 +43,17 @@ async def check(args):
           });
         """)
         await page.goto(args.url+'/?episode='+args.episode+'&edenDiagnostics=1')
-        await page.wait_for_function("framesUE.length>0",timeout=930000)
-        await expect(page.locator('[data-eden=realtime]')).to_have_attribute('aria-pressed','true')
+        await page.wait_for_function("framesUE.length>0||document.querySelector('#eden-status').dataset.state==='fallback'",timeout=930000)
+        assert await page.evaluate('framesUE.length>0'),await page.locator('#eden-status').text_content()
+        await expect(page.locator('[data-eden=photo]')).to_have_attribute('aria-pressed','true')
+        await expect(page.locator('#photo-playback')).to_have_count(0)
         if args.look:
             previous=await page.evaluate('framesUE.at(-1).frameId')
+            await page.locator('#reference-controls summary').click()
             await page.locator('#reference-style').select_option(args.look)
             await page.locator('#reference-start').click()
-            await page.wait_for_function('id=>framesUE.at(-1)?.frameId!==id',arg=previous,timeout=930000)
+            await page.wait_for_function("id=>framesUE.at(-1)?.frameId!==id||document.querySelector('#eden-status').dataset.state==='fallback'",arg=previous,timeout=930000)
+            assert await page.evaluate('id=>framesUE.at(-1)?.frameId!==id',previous),await page.locator('#eden-status').text_content()
         if args.latency_ms:
             network=await page.context.new_cdp_session(page)
             await network.send('Network.enable')
@@ -63,6 +69,7 @@ async def check(args):
         rss_end=native_rss()
         await page.keyboard.up('w')
         await page.locator('#run').click()
+        await page.wait_for_function("document.querySelector('#eden-status').dataset.state==='ready'",timeout=120000)
         await page.screenshot(path=args.output/'driving.png')
         records=end['frames'][start['from']:]
         intervals=np.diff([f['at'] for f in records])
@@ -91,18 +98,39 @@ async def check(args):
         await page.locator('#return-to-start').click()
         await page.wait_for_function("document.querySelector('#eden-status').dataset.state==='ready'",timeout=120000)
         await page.screenshot(path=args.output/'ready.png')
-        await page.locator('[data-eden=photo]').click()
-        await expect(page.locator('[data-eden=photo]')).to_have_attribute('aria-pressed','true')
+        await expect(page.locator('#eden-status')).to_have_text('画面已就绪')
         await browser.close()
+
+
+async def run(args):
+    if args.windows==1:
+        return await check(args)
+    base=args.output
+    records=[];failures=[]
+    for window in range(args.windows):
+        current=copy.copy(args);current.output=base/('window-%02d'%window)
+        try:await check(current)
+        except AssertionError as error:failures.append({'window':window,'error':str(error)})
+        records.append(json.loads((current.output/'realtime.json').read_text()))
+    seconds=sum(r['seconds'] for r in records)
+    result={'windows':args.windows,'episodeResetBetweenWindows':True,'seconds':seconds,
+        'fps':sum(r['frames'] for r in records)/seconds,'minimumWindowFps':min(r['fps'] for r in records),
+        'maximumWindowP95Ms':max(r['intervalMs']['p95'] for r in records),
+        'nativeRssMiB':{'start':records[0].get('nativeRssMiB',{}).get('start'),
+                        'end':records[-1].get('nativeRssMiB',{}).get('end')},'failures':failures}
+    (base/'soak.json').write_text(json.dumps(result,indent=2)+'\n')
+    print(json.dumps(result),flush=True)
+    assert not failures,failures
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url',default='http://127.0.0.1:8788')
     parser.add_argument('--seconds',type=int,default=10)
+    parser.add_argument('--windows',type=int,default=1,help='Repeat in the same native process, resetting between windows')
     parser.add_argument('--episode',default='boulevard-01-e02')
     parser.add_argument('--look')
     parser.add_argument('--latency-ms',type=int,default=0)
     parser.add_argument('--min-fps',type=float,default=29.5)
     parser.add_argument('--output',type=Path,required=True)
-    asyncio.run(check(parser.parse_args()))
+    asyncio.run(run(parser.parse_args()))

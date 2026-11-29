@@ -25,7 +25,7 @@ class PhotoRenderer:
         self.style = json.loads(style.read_text())
         self.backend = backend
         self.stream_png = backend != "cycles"
-        self.timeout = {"cycles": 120, "rtx": 300, "unreal": 900}[backend]
+        self.timeout = {"cycles": 120, "rtx": 300, "unreal": 900,"carla":900}[backend]
         self.catalog = catalog
         self.actor_keys = frozenset(catalog["actorKeys"] if catalog else self.scene.get("actors", ()))
         self.weather = self.style.get("weather", "day")
@@ -35,6 +35,7 @@ class PhotoRenderer:
         self.worker_dir = None
         self.lock = asyncio.Lock()
         self.recent_log = deque(maxlen=10)
+        self.native_sensors = {}
 
     def profiles(self):
         context = {"width": self.style["width"], "height": self.style["height"]}
@@ -48,11 +49,12 @@ class PhotoRenderer:
         options = {
             "rtx": [("city-rtx", "Omniverse RTX · 交互光追"), ("city-path", "Omniverse RTX · 路径追踪")],
             "unreal": [("city-ue", "Unreal Engine 5 · Lumen")],
+            "carla": [("city-native", "UE5 · 原生城市街景")],
             "cycles": [("cycles", "Blender Cycles")],
         }
         methods = [{"id": method, "label": label, "timeout": self.timeout, "available": True}
                    for method, label in options[self.backend]]
-        if self.backend == "unreal":
+        if self.backend in ("unreal","carla"):
             methods[0].update(formats=["png", "jpeg"], continuous=True, targetFps=30)
         if self.generative:
             methods.extend(self.generative.profiles())
@@ -80,7 +82,8 @@ class PhotoRenderer:
             eye, target = camera["eye"], camera["target"]
             return (
                 self.valid_context(state)
-                and state.get("imageFormat", "png") in (("png", "jpeg") if self.backend == "unreal" else ("png",))
+                and state.get("imageFormat", "png") in (("png", "jpeg") if self.backend in ("unreal","carla") else ("png",))
+                and type(state.get("nativeSensors",False)) is bool
                 and ("renderTime" not in state or finite(state["renderTime"])
                      and 0 <= state["renderTime"] <= state["tick"]*.05+1e-6)
                 and type(state["tick"]) is int and state["tick"] >= 0
@@ -118,7 +121,7 @@ class PhotoRenderer:
             self.process = await asyncio.create_subprocess_exec(
                 *self.command, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=None if self.stream_png else asyncio.subprocess.STDOUT,
-                start_new_session=self.backend == "unreal",
+                start_new_session=self.backend in ("unreal","carla"),limit=4*1024*1024,
             )
             if not (await self.read_reply()).get("ready"):
                 raise RuntimeError("Renderer did not initialize")
@@ -126,7 +129,7 @@ class PhotoRenderer:
     async def stop(self):
         if self.process is not None:
             if self.process.returncode is None:
-                if self.backend == "unreal":
+                if self.backend in ("unreal","carla"):
                     self.process.stdin.close()
                     try:
                         await asyncio.wait_for(self.process.wait(), 8)
@@ -145,6 +148,7 @@ class PhotoRenderer:
         if self.worker_dir:
             self.worker_dir.cleanup()
             self.worker_dir = None
+        self.native_sensors.clear()
 
     async def frame(self, req, state, method):
         try:
@@ -164,6 +168,8 @@ class PhotoRenderer:
                     async with asyncio.timeout(self.timeout):
                         await self.start()
                         job = {"state": {**state, "stream": stream}, "id": key, "method": method}
+                        if self.backend == 'carla':
+                            job['state']['nativeMap'] = self.catalog['nativeMaps'][state['scene']]
                         if target is not None:
                             job.update(output=str(target), controls=enhanced)
                         self.process.stdin.write((json.dumps(job, allow_nan=False) + "\n").encode())
@@ -200,7 +206,13 @@ class PhotoRenderer:
                             raise
                         req.app.logger.error("%s renderer failed: %s", method, error)
                         raise web.HTTPServiceUnavailable(reason=f"{method} renderer failed")
+        if native := result.get("nativeSensors"):
+            if native.get("sampleTick") != state["tick"]:
+                raise web.HTTPServiceUnavailable(reason="native sensor tick mismatch")
+            self.native_sensors[key] = native
+            while len(self.native_sensors)>32:self.native_sensors.pop(next(iter(self.native_sensors)))
         headers = {
+            **({"X-CityNav-Native-Sensors":"1"} if result.get("nativeSensors") else {}),
             "X-CityNav-Frame": key, "X-CityNav-Tick": str(state["tick"]),
             "X-CityNav-Method": method, "X-CityNav-Render-Ms": f'{result["ms"]:.1f}',
         }

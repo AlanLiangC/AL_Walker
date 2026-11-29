@@ -1,4 +1,3 @@
-import { alleyWorld } from './alley-world.mjs';
 import { CityEngine, MIN_SAFETY, STEP_SECONDS } from './engine.mjs';
 import { domainProfiles } from './domain.mjs';
 import { drawMap } from './minimap.mjs';
@@ -7,12 +6,13 @@ import { loadCityTextures } from './materials.mjs';
 import { CROSSING_SPEED } from './rules.mjs';
 import { robots, sensorTypes } from './sensors.mjs';
 import { option, setupEditor } from './configuration.mjs';
-import { benchmarkVersion, challengeCatalog, challengeVersion, episodeCatalog, findEpisode, sceneCatalog } from './scene-families.mjs';
+import { benchmarkVersion, challengeCatalog, challengeVersion, episodeCatalog, socialCatalog, socialBenchmarkVersion, findEpisode, sceneCatalog } from './scene-families.mjs';
 import { describeUrbanEpisode } from './urban-episode.mjs';
 import { bindViewControls } from './view-controls.mjs';
 import { bindEdenView } from './eden-view.mjs';
 import { visualScene,visualWeather } from './visual-state.mjs';
 import { presentationEngine,presentationState } from './presentation.mjs';
+import { RealtimeNavigation } from './realtime-navigation.mjs';
 
 const $=id => document.getElementById(id);
 const label=(id,text) => {
@@ -26,25 +26,9 @@ const clock = seconds => {
 async function boot() {
   const source=document.body.hasAttribute('data-source');
   const query=new URLSearchParams(location.search);
-  const scan=document.body.dataset.world==='scan' || source&&query.get('scene')==='scan';
-  const classic=source&&query.get('scene')==='classic-city';
   const initialEpisode=source ? findEpisode(query.get('episode'))?.id : null;
-  const engine=new CityEngine({ recordTrajectory:true,episodeId:scan||classic?undefined:initialEpisode??'boulevard-01-e02' },
-    scan?alleyWorld:undefined);
-  const sceneSwitch=$('scene-switch');
-  if (scan) {
-    label('configure','任务配置');
-    label('setup-title','任务配置');
-    sceneSwitch.hidden=false;
-    document.title='CityNav | Artillery Passage 实景任务';
-    sceneSwitch.href=source?'./':'index.html';
-    sceneSwitch.textContent='模拟城市';
-    document.querySelector('[data-view="overhead"]').hidden=true;
-    $('scan-credit').hidden=false;
-  }
-  const renderer=scan
-    ? await (await import('./scan-renderer.mjs')).ScanRenderer.create($('scene'),message => label('scene-loading',message))
-    : new CityRenderer($('scene'),await loadCityTextures());
+  const engine=new CityEngine({ recordTrajectory:true,episodeId:initialEpisode });
+  const renderer=new CityRenderer($('scene'),await loadCityTextures());
   const keys=new Set(), frameKeys=new Set(), pointers=new Map();
   const views=[...document.querySelectorAll('[data-view]:not([hidden])')];
   const maps=[...document.querySelectorAll('[data-map]')];
@@ -52,8 +36,9 @@ async function boot() {
   let dirty=true,accumulator=0,last=0,lastHud=-1,lastSensor=-1,shownEvents=-1,noticeCreatedAt=-Infinity;
   let touchSlow=false,inputRevision=0,appliedRevision=0;
   let worldRevision=0,renderedPending=false,renderedLease=null,renderedStream=null,renderedWorld=null;
+  let realtimeNavigation=null;
   let previousPresentation=null;
-  const eden=bindEdenView(renderer,()=>{ dirty=true; },{scan});
+  const eden=bindEdenView(renderer,()=>{ dirty=true; });
   const cameraControls=bindViewControls($('scene'),()=>{
     dirty=true;
     appliedRevision=++inputRevision;
@@ -62,7 +47,7 @@ async function boot() {
   const renderSensorFrame=(state,sensor,pose) => renderer.grabFrame(state,sensor,pose,engine.domain,engine.robotId,engine.world);
 
   function updateEden(reset=false) {
-    eden?.update({ view,mode,reset,episodeId:engine.world.episode?.id??engine.task.id,
+    eden?.update({ view,mode,reset,episodeId:engine.world.episode.id,
       sceneId:visualScene(engine.world),seed:engine.seed,robotId:engine.robotId,domain:engine.domain.id,
       weather:visualWeather(engine.domain) });
   }
@@ -95,6 +80,7 @@ async function boot() {
   }
 
   function setMode(value,reset=false) {
+    if (value!=='external'||reset) realtimeNavigation?.close();
     mode=value;
     clearInput();
     accumulator=0;
@@ -112,22 +98,19 @@ async function boot() {
   }
 
   function config() {
-    return { taskId:engine.task.id,robotId:engine.robotId,seed:engine.seed,domain:engine.domain.id,
-      ...(engine.world.episode?{episodeId:engine.world.episode.id,sceneId:engine.world.episode.sceneId}:{}),
+    return { episodeId:engine.world.episode.id,robotId:engine.robotId,seed:engine.seed,domain:engine.domain.id,
       sensors:structuredClone(engine.sensors),recordTrajectory:engine.trajectoryRows!==null };
   }
 
   function refreshTask() {
     const task=engine.task;
     const domain=engine.domain;
-    label('domain-label',scan?'伦敦 Spitalfields · 3D 实景':
-      (engine.world.layout?.name??'室外导航评测')+' · '+domainProfiles[domain.id].name);
+    const sceneName=engine.world.layout.name;
+    label('domain-label',sceneName+' / '+domainProfiles[domain.id].name);
     const sky=domain.sky.map(v => Math.round(v*255));
     $('viewport').style.background=domain.field
       ? `linear-gradient(rgb(${sky.join(',')}) 0%, rgb(${domain.haze.map(v => Math.round(v*255)).join(',')}) 85%)` : '';
-    const episode=engine.world.episode;
-    const taskName=episode?episode.id.split('-').at(-1).toUpperCase()+' · '+task.name:task.name;
-    for (const [id,value] of Object.entries({ 'task-name':taskName,'route-from':task.from,'route-to':task.to,
+    for (const [id,value] of Object.entries({ 'task-name':task.name,'episode-code':task.id,
       'map-start':task.from,'map-end':task.to,'robot-name':engine.robot.name })) label(id,value);
     const choice=$('sensor-choice');
     const former=choice.value;
@@ -187,6 +170,11 @@ async function boot() {
     label('score',String(snap.score));
     label('speed',Math.abs(snap.player.speed).toFixed(2));
     label('remaining',String(Math.ceil(nav.remaining)));
+    const social=snap.social;
+    $('social-status').hidden=!social;
+    if(social)label('social-status','交会 '+social.encounteredPeople+' 人 · 个人空间侵入 '+
+      social.personalSpacePersonSeconds.toFixed(1)+' 人秒 · 最近净间距 '+
+      (social.minimumSurfaceClearance===null?'—':social.minimumSurfaceClearance.toFixed(2)+' m'));
     label('immersive-stats',clock(snap.remainingTime)+' · '+Math.abs(snap.player.speed).toFixed(2)+' m/s · '+snap.score+' 分');
     label('eta','约 '+Math.max(1,Math.ceil(nav.etaSeconds/60))+' 分钟');
     $('timer').dataset.low=String(snap.remainingTime<20);
@@ -197,13 +185,13 @@ async function boot() {
     label('signal-state',signal ? ({
       walk:'可通行',stop:'停止等候',yield:'减速观察','full-stop':snap.context.stopReady?'已停稳，观察后通行':'在黄线前停稳约半秒',
     })[signal.state] : (snap.context.yieldTarget?'注意礼让':'沿人行路线前进'));
-    const crossingDistance=engine.world.episode&&signal?.distance>2 ? ' · '+Math.ceil(signal.distance)+' m 后' : '';
+    const crossingDistance=signal?.distance>2 ? ' · '+Math.ceil(signal.distance)+' m 后' : '';
     label('signal-name',signal ? signal.name+' · '+signalSpeed+crossingDistance
       : (snap.context.zone?snap.context.zone+' · ':'当前限速 ')+snap.context.speedLimit.toFixed(2)+' m/s');
     label('signal-count',signal && signal.remaining!=null ? Math.ceil(signal.remaining)+' 秒' : '');
     $('compact-signal').hidden=!signal;
     $('compact-signal').dataset.state=signal?.state ?? '';
-    label('compact-signal',[$('signal-state').textContent,$('signal-count').textContent,signal && '限速 '+signalSpeed].filter(Boolean).join(' · '));
+    label('compact-signal',[$('signal-state').textContent,$('signal-count').textContent].filter(Boolean).join(' · '));
     if (snap.events.length!==shownEvents) {
       if (shownEvents>=0 && snap.events.length) {
         const event=snap.events.at(-1);
@@ -301,15 +289,17 @@ async function boot() {
 
   function conclude() {
     setMode('finished');
-    if (document.fullscreenElement===$('viewport')) document.exitFullscreen().catch(console.error);
-    const { reason,time,score,traveled,events }=engine.snapshot();
+    if (document.fullscreenElement===$('viewer')) document.exitFullscreen().catch(console.error);
+    const { reason,time,score,traveled,events,social }=engine.snapshot();
     const critical=events.filter(event => event.critical).length;
     label('result-task',engine.task.name);
     label('result-title',({ arrived:'安全抵达',timeout:'任务超时',unsafe:'已抵达，安全评估未通过' })[reason]);
     label('result-detail',reason==='timeout' ? '在任务时限内未抵达 '+engine.task.to+'。'
       : reason==='unsafe' ? '本次记录包含 '+critical+' 次严重事件。通过须达到 '+MIN_SAFETY+' 分，且无碰撞及严重违规。'
       : '机器人按时抵达 '+engine.task.to+'，通过安全评估。');
-    $('result-metrics').replaceChildren(...[clock(time)+' 用时',score+' 安全分',traveled.toFixed(1)+' m 行程',events.length+' 条事件']
+    $('result-metrics').replaceChildren(...[clock(time)+' 用时',score+' 安全分',traveled.toFixed(1)+' m 行程',events.length+' 条事件',
+      ...(social?['个人空间侵入 '+social.personalSpacePersonSeconds.toFixed(1)+' 人秒',
+        '群体穿行 '+social.groupIntrusions+' 次','近失碰 '+social.nearMisses+' 次']:[])]
       .map(text => Object.assign(document.createElement('span'),{textContent:text})));
     if (!$('setup').open && !$('result').open) $('result').showModal();
   }
@@ -323,7 +313,7 @@ async function boot() {
 
   function returnToStart() {
     reset(config(),'ready');
-    if (document.fullscreenElement===$('viewport')) $('fullscreen-run').focus({ preventScroll:true });
+    if (document.fullscreenElement===$('viewer')) $('fullscreen-run').focus({ preventScroll:true });
     else $('run').focus({ preventScroll:true });
   }
 
@@ -332,10 +322,8 @@ async function boot() {
     $('setup').close();
     if (start) focusDriving();
     else $('run').focus({ preventScroll:true });
-  },engine.baseWorld);
-  label('pass-condition',scan
-    ? '在时限内进入终点绿圈，安全分至少 '+MIN_SAFETY+'，且无任何碰撞。'
-    : '在时限内进入终点绿圈，安全分至少 '+MIN_SAFETY+'，且无碰撞、闯红灯、违规穿越机动车道或闯入施工区。');
+  });
+  label('pass-condition','在时限内进入终点绿圈，安全分至少 '+MIN_SAFETY+'，且无碰撞、闯红灯、违规穿越机动车道或闯入施工区。');
   $('configure').addEventListener('click',() => {
     if (mode==='running') setMode('paused');
     openSetup(engine);
@@ -348,7 +336,7 @@ async function boot() {
     if (!document.fullscreenEnabled) return;
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
-      else await $('viewport').requestFullscreen();
+      else await $('viewer').requestFullscreen();
     } catch (error) {
       console.error(error);
     }
@@ -356,7 +344,7 @@ async function boot() {
   $('fullscreen').hidden=!document.fullscreenEnabled;
   $('fullscreen').addEventListener('click',toggleFullscreen);
   document.addEventListener('fullscreenchange',() => {
-    const active=document.fullscreenElement===$('viewport');
+    const active=document.fullscreenElement===$('viewer');
     $('fullscreen').setAttribute('aria-pressed',String(active));
     label('fullscreen',active ? '退出全屏' : '全屏');
     if (active) focusDriving();
@@ -389,7 +377,10 @@ async function boot() {
     panel.hidden=!panel.hidden;
     $('open-sensors').setAttribute('aria-expanded',String(!panel.hidden));
     lastSensor=-1;
-    if (!panel.hidden&&!renderer.capturing) drawSensors(performance.now());
+    if (!panel.hidden) {
+      if (!renderer.capturing) drawSensors(performance.now());
+      panel.scrollIntoView({block:'nearest'});
+    }
   });
   $('sensor-choice').addEventListener('change',() => { lastSensor=-1; dirty=true; if (view==='robot') eden?.invalidate(); });
   $('touch-slow').addEventListener('click',() => {
@@ -438,14 +429,14 @@ async function boot() {
   new ResizeObserver(() => { dirty=true; }).observe($('viewport'));
   new ResizeObserver(() => { dirty=true; }).observe($('map'));
 
-  const domains=Object.fromEntries((engine.world.profiles ?? Object.keys(domainProfiles)).map(id => [id,domainProfiles[id]]));
-  const catalog=Object.freeze({ tasks:structuredClone(engine.baseWorld.tasks),robots:structuredClone(robots),sensors:{...sensorTypes},
-    domains:structuredClone(domains),stepSeconds:STEP_SECONDS,
-    ...(scan?{}:{benchmarkVersion,challengeVersion,scenes:structuredClone(sceneCatalog),episodes:structuredClone(episodeCatalog),
-      challenges:structuredClone(challengeCatalog),
-      describeEpisode:describeUrbanEpisode}) });
+  const catalog=Object.freeze({ robots:structuredClone(robots),sensors:{...sensorTypes},
+    domains:structuredClone(domainProfiles),stepSeconds:STEP_SECONDS,benchmarkVersion,challengeVersion,
+    scenes:structuredClone(sceneCatalog),episodes:structuredClone(episodeCatalog),
+    challenges:structuredClone(challengeCatalog),socialEpisodes:structuredClone(socialCatalog),
+    socialBenchmarkVersion,describeEpisode:describeUrbanEpisode });
   function requireExternal() {
     if (mode!=='external') throw new Error('请先调用 reset() 以进入模型控制');
+    if (realtimeNavigation) throw new Error('实时导航会话正在推进仿真，请先关闭会话');
   }
   function policyObservation({ frames=false }={}) {
     return engine.observePolicy(frames ? renderSensorFrame : undefined);
@@ -460,7 +451,7 @@ async function boot() {
     try {
       const camera=renderer.displayCamera(engine,'robot',null,{yaw:0,pitch:0,zoom:1});
       const session=renderedWorld&&(!method||method===renderedWorld.method)?renderedWorld:null;
-      const staged=method==='city-rtx'||method==='city-path'||method==='city-ue';
+      const staged=['city-rtx','city-path','city-ue','city-native'].includes(method);
       const frame=staged?await eden.requestPhoto(engine,camera,method,renderedStream??=crypto.randomUUID(),style):
         style!==undefined?await eden.requestWorld(engine,camera,{method,style,styleSeed}):
         session?await eden.requestWorld(engine,camera,session):
@@ -471,7 +462,8 @@ async function boot() {
       renderedWorld=frame.sessionId?{method:frame.method,sessionId:frame.sessionId,
         referenceSha256:frame.referenceSha256}:null;
       return { observationId:frame.key,simTick:tick,camera,method:frame.method,renderMs:frame.renderMs,timings:frame.timings,
-        image:frame.image,observation:policyObservation(),...(renderedWorld??{}) };
+        image:frame.image,observation:policyObservation(),...(renderedWorld??{}),
+        ...(frame.nativeSensors?{nativeSensors:frame.nativeSensors}:{}) };
     } finally {
       renderedPending=false;
     }
@@ -495,10 +487,31 @@ async function boot() {
         requireExternal();
         if (!eden) throw new Error('当前入口没有写实渲染端点');
         if (renderedPending) throw new Error('已经在等待写实观测');
-        const camera=renderer.displayCamera(engine,'robot',null,{yaw:0,pitch:0,zoom:1});
+        const camera=()=>renderer.displayCamera(engine,'robot',null,{yaw:0,pitch:0,zoom:1});
         renderedPending=true;
         try {
-          return await eden.openLive(engine,camera,{method,style,styleSeed},()=>policyObservation());
+          if (method==='city-native'||method==='city-ue') {
+            const revision=worldRevision,tick=engine.ticks;
+            const capture=await eden.realtimeCapture(engine,method,style);
+            if (mode!=='external'||worldRevision!==revision||engine.ticks!==tick) {
+              throw new Error('建立会话期间仿真状态已改变');
+            }
+            const live=new RealtimeNavigation(engine,{
+              capture:()=>capture(camera()),observe:policyObservation,
+              onAdvance:()=>{ dirty=true; },
+              onClose:()=>{ realtimeNavigation=null; },
+            });
+            eden.closeLive();
+            renderedLease=null;
+            renderedWorld=null;
+            realtimeNavigation=live;
+            return Object.freeze({
+              next:options=>live.next(options),
+              act:action=>live.act(action),
+              close:()=>live.close(),
+            });
+          }
+          return await eden.openLive(engine,camera(),{method,style,styleSeed},()=>policyObservation());
         } finally {
           renderedPending=false;
         }
@@ -531,12 +544,14 @@ async function boot() {
 
   refreshTask();
   setMode('ready');
-  if (scan||source&&query.get('view')==='robot') setView('robot');
+  if (source&&query.get('view')==='robot') setView('robot');
   $('scene-loading').hidden=true;
+  addEventListener('pagehide',()=>realtimeNavigation?.close());
 
   function frame(now) {
     const elapsed=Math.min(.25,(now-(last||now))/1000);
     last=now;
+    realtimeNavigation?.update(elapsed);
     if (mode==='running') {
       let ticks;
       if (eden?.paced) {

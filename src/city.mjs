@@ -95,33 +95,6 @@ export const streetLamps = [
   [8.75,-32],[8.75,-47],[-8.75,28],[8.75,31],[8.75,49],
 ];
 
-export const tasks = [
-  {
-    id:'riverside', name:'滨河通勤', from:'河湾公园西口', to:'社区广场',
-    description:'沿滨河大道步行，经南侧斑马线穿过中轴路，从围挡外侧绕行至广场坡道。',
-    conditions:'信控路口 · 公交站 · 施工绕行 · 无障碍坡道', limit:170, seed:81,
-    points:[[-49,8.6],[-12.9,8.6],[-12.9,13],[-8,13],[8,13],[13,13],[13,32],[52,32],[52,45]],
-  },
-  {
-    id:'market', name:'青石巷巡检', from:'图书馆东侧', to:'社区诊所',
-    description:'沿图书馆人行道向北，经北侧信控斑马线与青石巷无灯斑马线前往诊所。',
-    conditions:'信控路口 · 无灯斑马线 · 社区车辆', limit:120, seed:36,
-    points:[[-37,-7.8],[-13,-7.8],[-13,-13],[-8,-13],[8,-13],[54,-13]],
-  },
-  {
-    id:'library', name:'公交接驳', from:'滨河公交站', to:'图书馆南门',
-    description:'从站台出发，经西侧斑马线穿过滨河大道，沿北侧人行道抵达图书馆。',
-    conditions:'公交候车行人 · 非机动车道 · 信控路口', limit:110, seed:59,
-    points:[[-28,8.55],[-13,8.55],[-13,-7.85],[-45,-7.85],[-45,-15]],
-  },
-  {
-    id:'detour', name:'施工区绕行', from:'青石商业街', to:'社区东门',
-    description:'穿过东侧信控斑马线，从围挡南侧绕行，再向北抵达社区东门。',
-    conditions:'人群 · 非机动车道 · 施工围挡', limit:155, seed:103,
-    points:[[31,-17],[31,-8],[13,-8],[13,8.5],[13,32],[52,32],[52,15]],
-  },
-];
-
 export function surfaceAt(x, z) {
   if (contains(terrace, x, z)) return .7;
   if (contains(ramp, x, z)) return clamp((z - ramp.z1) / (ramp.z2 - ramp.z1), 0, 1) * .7;

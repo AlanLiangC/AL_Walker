@@ -22,7 +22,8 @@ export async function renderPhoto(config,state,signal) {
   const headers={'Content-Type':'application/json'};
   if (config.token) headers.Authorization='Bearer '+config.token;
   const res=await fetch(config.endpoint+'/photo/frame',{
-    method:'POST',headers,body:JSON.stringify({...state,key}),signal,cache:'no-store',
+    method:'POST',headers,body:JSON.stringify({...state,key,
+      ...(state.method==='city-native'&&state.imageFormat!=='jpeg'?{nativeSensors:true}:{})}),signal,cache:'no-store',
   });
   if (!res.ok) throw Error('HTTP '+res.status);
   const method=res.headers.get('X-CityNav-Method');
@@ -32,8 +33,15 @@ export async function renderPhoto(config,state,signal) {
   }
   const timings=Object.fromEntries([...(res.headers.get('Server-Timing')??'').matchAll(/(\w+);dur=([\d.]+)/g)]
     .map(([,name,value])=>[name,Number(value)]));
+  const image=await res.blob();let nativeSensors;
+  if(res.headers.get('X-CityNav-Native-Sensors')==='1') {
+    const sensorResponse=await fetch(config.endpoint+'/photo/sensors/'+key,{headers,signal,cache:'no-store'});
+    if(!sensorResponse.ok)throw Error('原生传感器观测不可用');
+    nativeSensors=await sensorResponse.json();
+    if(nativeSensors.sampleTick!==state.tick)throw Error('原生传感器时间戳不匹配');
+  }
   return { key,tick:state.tick,method,renderMs:Number(res.headers.get('X-CityNav-Render-Ms')),
-    timings,image:await res.blob() };
+    timings,image,...(nativeSensors?{nativeSensors}:{}) };
 }
 
 export class PhotoView {
@@ -71,7 +79,10 @@ export class PhotoView {
     // Cover the measured round trip when the browser uses a remote GPU server;
     // retain a hard bound so a slow renderer cannot grow an unlimited backlog.
     const roundTrip=Math.max(this.frame?.requestMs??60,this.queue.at(-1)?.frame.requestMs??0);
-    const capacity=Math.max(3,Math.min(8,Math.ceil(roundTrip/(1000/30))+1));
+    // The native renderer is serial. Its own queued render time must not be
+    // mistaken for network latency and used to grow the request queue again.
+    const capacity=!this.frame?1:this.frame.method==='city-native'?3:
+      Math.max(3,Math.min(8,Math.ceil(roundTrip/(1000/30))+1));
     if ((!realtime&&this.pending)||realtime&&this.requests.size>=capacity||
         (!realtime&&this.ready(engine.ticks))||this.phase==='error'||realtime&&now+1<(this.nextCapture??0)||
         realtime&&this.queue.length>=this.bufferDepth+1) return;

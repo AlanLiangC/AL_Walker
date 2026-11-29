@@ -10,6 +10,17 @@ from pxr import Gf, Sdf, UsdGeom, UsdShade, Vt
 ROOT = Path(__file__).resolve().parents[2] / "assets/visual"
 KIT = ROOT / "urban-kit"
 
+# Bay width, window inset, sill height, and sky-line setback in metres.
+# Every profile works over the same parcels used by the navigation benchmark.
+FAMILIES = {
+    "boulevard": (3.2, .38, .70, 9), "oldtown": (2.05, .48, 1.02, 10),
+    "school": (3.7, .39, 1.03, 21), "transit": (4.9, .36, .57, 12),
+    "works": (4.8, .69, 1.54, 15), "park": (2.8, .49, .97, 27),
+    "waterfront": (3.0, .58, .82, 24), "market": (2.4, .33, .96, 12),
+    "clinic": (3.35, .42, 1.03, 15), "office": (2.35, .24, .43, 11),
+    "campus": (3.15, .53, .93, 23), "depot": (5.2, .65, 1.52, 24),
+}
+
 
 def materials(stage, style):
     result = {}
@@ -107,11 +118,14 @@ class Batch:
         return {"batches": len(self.data), "triangles": triangles}
 
 
-def building(batch, item, index, backdrop=False):
+def building(batch, item, index, family, backdrop=False):
     x1, x2, y1, y2 = item["x1"], item["x2"], -item["z2"], -item["z1"]
     width, depth = x2-x1, y2-y1
-    floors = item.get("floors", max(2, min(7, round(item["height"]/3.2))))
-    height = 3.5 + (floors-1)*3.15
+    floors = item.get("floors", max(1, min(7, round(item["height"]/3.2))))
+    height = item["height"]
+    ground_floor = min(height,3.5)
+    floor_height = (height-ground_floor)/max(1,floors-1)
+    bay_width, window_inset, sill, _ = FAMILIES.get(family,FAMILIES['boulevard'])
     block = item.get("block", index)
     wall = "Brick" if item.get("facade", "brick" if index%3 else "stone") in ("brick", "industrial") else "Plaster"
     awning = "AwningRed" if index%3 else "AwningGreen"
@@ -138,17 +152,18 @@ def building(batch, item, index, backdrop=False):
                 points=(point(a,h,0),point(a,H,0),point(a,H,.18),point(a,h,.18))
                 batch.quad(block,wall,points[::-1] if reverse else points)
 
-        bays = max(1, round(span/3.15))
+        bays = max(1, round(span/bay_width))
         step = span/bays
         for floor in range(floors):
-            lo = 0 if floor == 0 else 3.5+(floor-1)*3.15
-            hi = 3.5 if floor == 0 else lo+3.15
+            lo = 0 if floor == 0 else ground_floor+(floor-1)*floor_height
+            hi = ground_floor if floor == 0 else lo+floor_height
             for bay in range(bays):
                 a, b = bay*step, (bay+1)*step
                 is_shop = floor == 0 and not backdrop and item.get("storefront", True)
-                u,U = a+(.18 if is_shop else .55), b-(.18 if is_shop else .55)
-                h,H = lo+(.22 if is_shop else .65), hi-(.62 if is_shop else .55)
-                if U-u < .4:
+                is_loading = family in ('works','depot') and floor==0 and side==0 and step>2.8
+                u,U = a+(.18 if is_shop else window_inset), b-(.18 if is_shop else window_inset)
+                h,H = lo+(.22 if is_shop else .06 if is_loading else sill), hi-(.62 if is_shop else .55)
+                if U-u < .4 or H-h < .35:
                     panel(wall,a,b,lo,hi)
                     continue
                 panel("Stone" if floor==0 else wall,a,b,lo,h)
@@ -178,6 +193,10 @@ def building(batch, item, index, backdrop=False):
                     batch.quad(block,awning,(point(a+.04,H+.35,-.02),point(b-.04,H+.35,-.02),
                         point(b-.04,H+.17,-.67),point(a+.04,H+.17,-.67)))
                     panel(awning,a+.04,b-.04,H+.01,H+.17,-.67)
+                elif is_loading:
+                    panel('Metal',u,U,h,H,.15)
+                    for seam in np.arange(h+.18,H,.23):
+                        panel('Trim',u,U,seam,seam+.018,.13)
                 else:
                     lit = (bay+floor*3+index+side)%7 == 0
                     panel("GlassLit" if lit else "Glass",u,U,h,H,.15)
@@ -196,8 +215,10 @@ def building(batch, item, index, backdrop=False):
 def build(stage, manifest):
     mats = materials(stage, {})
     batch = Batch()
+    family = manifest.get('districtFamily','boulevard')
+    setback = FAMILIES.get(family,FAMILIES['boulevard'])[3]
     for index, item in enumerate(manifest["districtBuildings"]):
-        building(batch, item, index)
+        building(batch, item, index, family)
     bounds = manifest.get("districtBounds")
     if bounds:
         # A coherent skyline closes the former empty horizon, with simple upper
@@ -207,8 +228,9 @@ def build(stage, manifest):
                 first,last = (bounds["x1"],bounds["x2"]) if along_x else (bounds["z1"],bounds["z2"])
                 limit = (bounds["z1"] if side<0 else bounds["z2"]) if along_x else (bounds["x1"] if side<0 else bounds["x2"])
                 for i, along in enumerate(np.arange(first-8,last+8,15.5)):
-                    x,z = (along,limit+side*7.5) if along_x else (limit+side*7.5,along)
+                    x,z = (along,limit+side*setback) if along_x else (limit+side*setback,along)
+                    floors = (2+i%2 if setback>=21 or family=='oldtown' else 3+i%3)
                     item = {"x1":float(x-7.3),"x2":float(x+7.3),"z1":float(z-5.5),"z2":float(z+5.5),
-                            "height":12.95,"floors":3+i%3,"block":100+i+(0 if side<0 else 50)+(0 if along_x else 25)}
-                    building(batch,item,100+i,backdrop=True)
+                            "height":3.5+(floors-1)*3.15,"floors":floors,"block":100+i+(0 if side<0 else 50)+(0 if along_x else 25)}
+                    building(batch,item,100+i,family,backdrop=True)
     return batch.save(stage,mats)

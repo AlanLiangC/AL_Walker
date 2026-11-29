@@ -48,6 +48,7 @@ def launch(editor, runtime, fd):
     args = [editor, runtime / "project/CityNavUE.uproject", "-RenderOffscreen", "-Vulkan", "-SM6", "-ForceRes",
             "-ResX=960", "-ResY=540", "-nosplash", "-unattended", "-nosound", "-nop4", "-nocrashreports",
             "-nosendanalytics", "-DisablePython", "-NoShaderCompileWorkerCrash", "-NoLiveCoding", "-ddc=CityNavLocal",
+            "-corelimit=12",
             "-SaveVulkanPSOCacheOnExit", "-NoTraceServer", "-traceautostart=0", "-NoMessaging",
             "-LogCmds=LogAssetRegistry Warning,LogModuleManager Warning,LogUnixPlatformFile Error",
             f"-LocalDataCachePath={runtime / 'ddc'}",

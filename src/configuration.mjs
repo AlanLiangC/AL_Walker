@@ -1,6 +1,6 @@
 import { domainProfiles, SENSOR_LATENCY_MAX_MS, SENSOR_RATE_MAX_HZ, SENSOR_RATE_MIN_HZ } from './domain.mjs';
 import { defaultSensor, robots, sensorTypes } from './sensors.mjs';
-import { challengeCatalog, episodeCatalog, findEpisode, sceneCatalog, sceneFamilies, scenarios } from './scene-families.mjs';
+import { challengeCatalog, episodeCatalog, socialCatalog, findEpisode, findScene, sceneCatalog, sceneFamilies } from './scene-families.mjs';
 import { describeUrbanEpisode } from './urban-episode.mjs';
 import { getUrbanScene } from './urban-scene.mjs';
 
@@ -18,18 +18,17 @@ const fields = {
   rateHz:['采样率（Hz）',SENSOR_RATE_MIN_HZ,SENSOR_RATE_MAX_HZ], latencyMs:['延迟（ms）',0,SENSOR_LATENCY_MAX_MS],
 };
 
-export function setupEditor(onSubmit,world) {
-  const {tasks}=world;
-  const supportsBenchmark=world.id!=='scan';
+export function setupEditor(onSubmit) {
   const sceneSelect=$('scene-select');
   const episodesByScene=new Map(sceneCatalog.map(scene=>[scene.id,[]]));
-  for (const episode of episodeCatalog) episodesByScene.get(episode.sceneId).push(episode);
+  for (const episode of [...episodeCatalog,...challengeCatalog,...socialCatalog])
+    episodesByScene.get(episode.sceneId).push(episode);
   const taskSelect=$('task-select'),robotSelect=$('robot-select'),settings=$('sensor-settings');
   const domainSelect=$('domain-select');
   function updateTaskOptions() {
-    if (sceneSelect.value==='extreme') {
+    if (sceneSelect.value==='extreme'||sceneSelect.value==='social') {
       const groups=new Map();
-      for (const item of challengeCatalog) {
+      for (const item of sceneSelect.value==='social'?socialCatalog:challengeCatalog) {
         if (!groups.has(item.scenario)) {
           const group=document.createElement('optgroup');
           group.label=item.name;
@@ -41,49 +40,50 @@ export function setupEditor(onSubmit,world) {
       return;
     }
     const items=episodesByScene.get(sceneSelect.value);
-    taskSelect.replaceChildren(...(items
-      ? items.map(item=>option(item.id,item.id.split('-').at(-1).toUpperCase()+' · '+item.name))
-      : tasks.map(task=>option(task.id,task.name+' · '+task.limit+' 秒'))));
+    const groups=new Map();
+    for(const item of items) {
+      const kind=item.difficulty??'standard';
+      if(!groups.has(kind)) {
+        const group=document.createElement('optgroup');
+        group.label={standard:'标准路线',extreme:'极限挑战',social:'社会导航'}[kind];
+        groups.set(kind,group);
+      }
+      groups.get(kind).append(option(item.id,item.id.split('-').at(-1).toUpperCase()+' · '+item.name));
+    }
+    taskSelect.replaceChildren(...groups.values());
   }
-  if (supportsBenchmark) {
-    const groups=sceneFamilies.map(family=>{
-      const group=document.createElement('optgroup');
-      group.label=family.name;
-      group.append(...sceneCatalog.filter(scene=>scene.family===family.id)
-        .map(scene=>option(scene.id,scene.name+' · '+({train:'训练',validation:'验证',test:'测试'})[scene.split])));
-      return group;
-    });
-    sceneSelect.replaceChildren(option('', '经典城区 · 4 条原始路线'),
-      option('extreme','极限挑战 · '+challengeCatalog.length+' 条'),...groups);
-    $('benchmark-picker').hidden=false;
-    $('benchmark-count').textContent=sceneCatalog.length+' 个场景 · '+episodeCatalog.length.toLocaleString()+' 条标准 · '+challengeCatalog.length+' 条极限';
-  }
-  updateTaskOptions();
+  const families=[...sceneFamilies.filter(family=>family.id==='native'),...sceneFamilies.filter(family=>family.id!=='native')];
+  const groups=families.map(family=>{
+    const group=document.createElement('optgroup');
+    group.label=family.name;
+    group.append(...sceneCatalog.filter(scene=>scene.family===family.id)
+      .map(scene=>option(scene.id,scene.name)));
+    return group;
+  });
+  sceneSelect.replaceChildren(option('extreme','极限挑战 · '+challengeCatalog.length+' 条'),
+    option('social','社会导航 · '+socialCatalog.length+' 条'),...groups);
   robotSelect.replaceChildren(...Object.entries(robots).map(([id,robot]) => option(id,robot.name+' · '+robot.family)));
-  domainSelect.replaceChildren(...(world.profiles ?? Object.keys(domainProfiles)).map(id => option(id,domainProfiles[id].name)));
   let sensors=[];
   let previousRobot='go2';
   let nextId=1;
 
   function summaries() {
     const episode=findEpisode(taskSelect.value);
-    const task=tasks.find(item => item.id===taskSelect.value);
     const robot=robots[robotSelect.value];
-    if (episode?.difficulty==='extreme') {
+    const split=findScene(episode.sceneId).split;
+    const splitLabel={train:'训练集',validation:'验证集',test:'测试集'}[split];
+    $('benchmark-count').textContent=taskSelect.options.length+' 条任务可选'+(splitLabel?' / '+splitLabel:'');
+    if (episode.difficulty==='extreme'||episode.difficulty==='social') {
       const { length,maxSeconds,crossings,population }=describeUrbanEpisode(episode.id);
       const traffic=[population.pedestrians+' 名行人',population.vehicles+' 辆机动车',population.cyclists+' 辆自行车'];
       if (population.pedestrianStreams) traffic.push(population.pedestrianStreams+' 处人流交汇');
-      $('task-detail').textContent=episode.name+' · '+Math.round(length)+' m · '+maxSeconds+' 秒';
+      $('task-detail').textContent=Math.round(length)+' m · '+maxSeconds+' 秒';
       $('task-conditions').textContent=[...traffic,...new Set(crossings.map(c=>c.name))].join(' · ');
-    } else if (episode) {
+    } else {
       const layout=getUrbanScene(episode.sceneId);
       const route=layout.routes[episode.routeIndex];
-      const scenario=scenarios.find(item=>item.id===episode.scenario);
-      $('task-detail').textContent=Math.round(route.length)+' m · 路点 '+(route.start+1)+' 至 '+(route.goal+1)+' · '+scenario.name;
+      $('task-detail').textContent=Math.round(route.length)+' m · 路点 '+(route.start+1)+' 至 '+(route.goal+1);
       $('task-conditions').textContent=[...new Set(route.crossings.map(id=>layout.crossings.find(c=>c.id===id).name))].join(' · ')||'无机动车道穿越';
-    } else {
-      $('task-detail').textContent=task.description;
-      $('task-conditions').textContent=task.conditions;
     }
     $('robot-detail').textContent=robot.family+' · 机身高 '+robot.height.toFixed(2)+' m · 最高 '+robot.speed.toFixed(2)+' m/s';
     $('domain-detail').textContent=domainProfiles[domainSelect.value].description;
@@ -151,8 +151,10 @@ export function setupEditor(onSubmit,world) {
   const expanded=() => new Set([...settings.querySelectorAll('details[open]')].map(item => item.dataset.id));
   function chooseTask() {
     const episode=findEpisode(taskSelect.value);
-    $('seed').value=(episode??tasks.find(item=>item.id===taskSelect.value)).seed;
-    domainSelect.value=episode?.domain??'ideal';
+    const profiles=getUrbanScene(episode.sceneId).profiles;
+    domainSelect.replaceChildren(...(profiles??Object.keys(domainProfiles)).map(id=>option(id,domainProfiles[id].name)));
+    $('seed').value=episode.seed;
+    domainSelect.value=episode.domain??'ideal';
     summaries();
   }
   taskSelect.addEventListener('change',chooseTask);
@@ -185,14 +187,14 @@ export function setupEditor(onSubmit,world) {
   });
   const form=$('setup-form');
   form.addEventListener('invalid',event => {
-    const group=event.target.closest('details');
-    if (group) group.open=true;
+    for (let group=event.target.closest('details');group;group=group.parentElement.closest('details')) {
+      group.open=true;
+    }
   },true);
   form.addEventListener('submit',event => {
     event.preventDefault();
     try {
-      const episodeId=findEpisode(taskSelect.value)?.id;
-      onSubmit({ taskId:taskSelect.value,episodeId,robotId:robotSelect.value,seed:$('seed').valueAsNumber,domain:domainSelect.value,
+      onSubmit({ episodeId:taskSelect.value,robotId:robotSelect.value,seed:$('seed').valueAsNumber,domain:domainSelect.value,
         sensors:sensors.map(sensor => ({ ...sensor })) }, event.submitter?.value==='start');
     } catch (error) {
       $('config-error').textContent=error.message;
@@ -200,9 +202,10 @@ export function setupEditor(onSubmit,world) {
   });
   return engine => {
     const episode=engine.world.episode;
-    sceneSelect.value=episode?.difficulty==='extreme'?'extreme':episode?.sceneId??'';
+    sceneSelect.value=episode.sceneId;
     updateTaskOptions();
     taskSelect.value=engine.task.id;
+    domainSelect.replaceChildren(...(engine.world.profiles??Object.keys(domainProfiles)).map(id=>option(id,domainProfiles[id].name)));
     robotSelect.value=previousRobot=engine.robotId;
     domainSelect.value=engine.domain.id;
     $('seed').value=engine.seed;
@@ -211,6 +214,6 @@ export function setupEditor(onSubmit,world) {
     summaries();
     drawSettings();
     $('setup').showModal();
-    (supportsBenchmark?sceneSelect:taskSelect).focus();
+    sceneSelect.focus();
   };
 }

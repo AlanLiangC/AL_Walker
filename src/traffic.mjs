@@ -18,6 +18,9 @@ const tracks = [
   { id:'plaza-walker', kind:'pedestrian', color:'#766f9b', speed:1.24, points:[[54.8,33],[54.8,41],[48.9,41],[48.9,36],[54.8,33]] },
 ].map(track => ({ ...track, path:makeRoute(track.points) }));
 
+export const pedestrianPlans=new Map(tracks.filter(t=>t.kind==='pedestrian')
+  .map(t=>[t.id,{points:t.points,speed:t.speed}]));
+
 export function createTraffic(seed,domain) {
   const random = randomSource(seed);
   return tracks.map(track => {
@@ -43,7 +46,7 @@ export function advanceTraffic(actors, player, time, dt, domain) {
   return actors.map((actor,index) => {
     const track = tracks[index];
     let speed=track.speed*(actor.speedFactor ?? 1);
-    if (domain?.field && track.kind==='pedestrian') {
+    if (domain?.field && track.kind==='pedestrian'&&!domain.socialNavigation) {
       const [dx,dz]=[player.x-actor.x,player.z-actor.z];
       const sine=Math.sin(actor.yaw),cosine=Math.cos(actor.yaw);
       const ahead=dx*sine-dz*cosine;
@@ -77,19 +80,27 @@ export function advanceTraffic(actors, player, time, dt, domain) {
 }
 
 export function trafficBox(actor, oriented=false) {
-  const [width, length, height] = ({
+  const [width, length, height] = actor.dimensions??({
     car:[1.85,4.05,1.55], van:[2.05,4.7,2.28], bike:[.68,1.85,1.75], pedestrian:[.52,.5,1.78],
   })[actor.kind];
   const sine = Math.abs(Math.sin(actor.yaw));
   const cosine = Math.abs(Math.cos(actor.yaw));
+  const [ahead,right]=actor.footprintOffset??[0,0];
+  const x=actor.x+Math.sin(actor.yaw)*ahead+Math.cos(actor.yaw)*right;
+  const z=actor.z-Math.cos(actor.yaw)*ahead+Math.sin(actor.yaw)*right;
   const halfX = (width*cosine+length*sine)/2;
   const halfZ = (width*sine+length*cosine)/2;
-  const area = { id:actor.id, kind:actor.kind, x1:actor.x-halfX, x2:actor.x+halfX,
-    z1:actor.z-halfZ, z2:actor.z+halfZ, y:actor.y, height };
+  const area = { id:actor.id, kind:actor.kind, x1:x-halfX, x2:x+halfX,
+    z1:z-halfZ, z2:z+halfZ, y:actor.y, height };
+  if(actor.social&&actor.kind==='pedestrian') {
+    const r=.29;
+    return {...area,x1:actor.x-r,x2:actor.x+r,z1:actor.z-r,z2:actor.z+r,
+      polygon:Array.from({length:16},(_,i)=>[actor.x+r*Math.cos(i*Math.PI/8),actor.z+r*Math.sin(i*Math.PI/8)])};
+  }
   if (oriented) {
     const s=Math.sin(actor.yaw),c=Math.cos(actor.yaw);
-    area.polygon=[[-width,-length],[width,-length],[width,length],[-width,length]].map(([x,z])=>
-      [actor.x+(x*c+z*s)/2,actor.z+(x*s-z*c)/2]);
+    area.polygon=[[-width,-length],[width,-length],[width,length],[-width,length]].map(([dx,dz])=>
+      [x+(dx*c+dz*s)/2,z+(dx*s-dz*c)/2]);
   }
   return area;
 }

@@ -1,5 +1,7 @@
 # CityNav × EdenLive 5B 验收记录
 
+本文记录该版本的验收结果。伦敦扫描当时作为独立入口测试，现已下线。当前用法见 [项目 README](../README.md)。
+
 交互实时档门槛见 [task/02.md](02.md#拟定验收门槛)。当前发布为 **5B 预览**。模拟器继续按 20 Hz 步进。原画提供正式驾驶画面，机载接口沿用 CityNav 原始观测。
 
 运行目录已迁入项目的 `.eden/`。以下证据路径均相对于该目录。逐次运行和配置汇总在 `results/acceptance.json`。场景首帧和画质专项见 [5B 画质评估](02-quality.md)，在本仓库按 [EdenLive 运行说明](../services/eden/README.md) 重跑。

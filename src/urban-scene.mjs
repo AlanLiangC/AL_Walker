@@ -1,8 +1,9 @@
 import { box } from './city.mjs';
 import { authoredStreet } from './authored-street.mjs';
 import { clamp, distance, randomSource } from './math.mjs';
-import { findScene, sceneFamilies, sceneVariants } from './scene-families.mjs';
+import { findScene, nativeDistricts, sceneFamilies, sceneVariants } from './scene-families.mjs';
 import { designUrbanBlocks } from './urban-design.mjs';
+import { nativeStreet } from './native-city-scene.mjs';
 
 const cols=5,rows=4;
 const types={
@@ -210,6 +211,10 @@ export function getUrbanScene(sceneId) {
   if (!scene) throw new RangeError('未知城市场景 '+sceneId);
   const family=sceneFamilies.find(item=>item.id===scene.family);
   const variant=sceneVariants[scene.variant-1];
+  if(family.native) {
+    const result=nativeStreet(scene,family,variant,nativeDistricts.get(sceneId));
+    cache.set(sceneId,result);return result;
+  }
   if (family.authored) {
     const result=authoredStreet(scene,family,variant);
     result.routes=makeRoutes(result.nodes,result.edges,scene.seed);

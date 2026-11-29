@@ -1,16 +1,18 @@
 # CityNav 的 Unreal Engine 5 后端
 
+本文记录合成布局后端的早期验收。表格中的经典城区路线现已下线，当前 UE5 导航启动方式见 [项目 README](../README.md)。
+
 UE 5.9 Preview 2 保存在项目盘的 `Projects/pure_projects/UE_5.9.0-preview-2`。桥接源码位于 `tools/visual/unreal/`，工程副本、着色器、材质转换结果和缓存位于 `.eden/unreal/`。部署到不同目录时，可用 `CITYNAV_UE_ROOT` 指向已解压的引擎。
 
 ## 启动
 
 ```bash
-bash tools/visual/run.sh --unreal --photo-gpu 3
+bash tools/visual/run.sh --unreal-legacy --photo-gpu 3
 ```
 
-在 [CityNav 并排入口](http://127.0.0.1:8771/?edenCompare=1) 选择任务、仿真环境和机器人视角，再在「写实闭环」选择「Unreal Engine 5 · Lumen」。首次使用会编译桥接模块并加载着色器。「加载到起点」可以停在预览状态。在同一菜单切换到 Omniverse RTX 可用同一几何和仿真状态对照。
+在 [CityNav](http://127.0.0.1:8771/) 选择任务和仿真环境，点击「加载任务」查看起点。机器人视角的「写实」实时显示 UE5 Lumen。首次使用会编译桥接模块并加载着色器。已准备 Omniverse RTX 时，可以从 [并排测试入口](http://127.0.0.1:8771/?edenCompare=1&renderBench=1) 选择渲染器。
 
-需要同时使用 EdenLive、Cosmos3 和 UE5 时，运行 `bash tools/visual/run.sh`。完成 UE5 首次编译后，该入口会自动把 UE5 加入同一个界面。迁移项目和引擎后可用 `bash tools/visual/prepare-ue.sh` 重建桥接模块。
+迁移项目和引擎后可用 `bash tools/visual/prepare-ue.sh` 重建桥接模块。原生和合成布局的启动命令见 [项目 README](../README.md)。
 
 UE 通过 USD Stage 加载场景几何和 PBR 资产。CityNav 逐步提交机载相机、车辆、行人和信号灯状态。UE 在 Vulkan SM6 上用 Lumen 渲染独立的机载相机，再用进程内相机回读和无损 PNG 返回 RGB。雪、雨和雾由已选仿真环境驱动，灯光与曝光可随外观预设调整。碰撞、动作和任务推进使用 CityNav。[Epic 的 USD 接入文档](https://dev.epicgames.com/documentation/unreal-engine/universal-scene-description-in-unreal-engine) · [Lumen 平台与硬件支持](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-technical-details-in-unreal-engine)
 

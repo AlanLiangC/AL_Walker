@@ -1,6 +1,6 @@
 # CityNav 全合成场景的 Omniverse RTX 闭环
 
-RTX 入口初始使用雨夜路口 `boulevard-09-x06`。它覆盖 CityNav 的 108 个基准布局及经典城区，共 109 个布局和 2,212 条任务路线。道路边界、斑马线、车辆和行人的位置、交通灯、碰撞和任务推进来自 CityNav。Omniverse RTX 从同一个 OpenUSD 场景输出 960×540 机器人视角 RGB，交互光追用于驾驶，路径追踪用于同轨迹画质对照。
+RTX 测试入口初始使用雨夜路口 `boulevard-09-x06`。道路边界、斑马线、车辆和行人的位置、交通灯、碰撞和任务推进来自 CityNav。Omniverse RTX 从同一个 OpenUSD 场景输出 960×540 机器人视角 RGB。本文的验收统计保留当时的布局和路线，当前任务清单见 [项目 README](../README.md)。
 
 ## 启动
 
@@ -10,9 +10,7 @@ RTX 入口初始使用雨夜路口 `boulevard-09-x06`。它覆盖 CityNav 的 10
 bash tools/visual/run.sh --junction
 ```
 
-打开 [CityNav](http://127.0.0.1:8771/)，在「场景与任务」选择任务、机器人和仿真环境。选择「加载到起点」可停在待出发状态。进入机器人视角，在「写实闭环」选择「Omniverse RTX · 交互光追」或「Omniverse RTX · 路径追踪」。访问 [同仿真步并排视图](http://127.0.0.1:8771/?edenCompare=1) 可以同时查看 CityNav 原画和 RTX 画面。
-
-项目目录已安装 RTX 运行依赖时，普通的 `bash tools/visual/run.sh` 也将 RTX 和现有生成式选项放在同一下拉框。用 `--photo-gpu 3` 可以选择渲染卡。
+打开 [CityNav](http://127.0.0.1:8771/)，在「选任务」选择任务和仿真环境，点击「加载任务」查看起点。在机器人视角的「写实」里选择「Omniverse RTX · 交互光追」或「Omniverse RTX · 路径追踪」。访问 [同仿真步并排视图](http://127.0.0.1:8771/?edenCompare=1) 可以同时查看 CityNav 原画和 RTX 画面。用 `--photo-gpu 3` 可以选择渲染卡。
 
 ## 场景与风格
 

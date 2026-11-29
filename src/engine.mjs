@@ -1,45 +1,39 @@
-import { bounds, colliders, crossings, GOAL_RADIUS, surfaceAt, tasks } from './city.mjs';
 import { createDomain, updateDrive } from './domain.mjs';
 import { clamp, distance, forward, heading, intersects, wrap } from './math.mjs';
 import { SensorTimeline } from './measurements.mjs';
 import { guidance, makeRoute } from './navigation.mjs';
-import { createTraffic, advanceTraffic, trafficBox } from './traffic.mjs';
-import { checkRules, OPEN_SPEED, penalties } from './rules.mjs';
+import { trafficBox } from './traffic.mjs';
+import { SocialMetrics } from './social-metrics.mjs';
+import { OPEN_SPEED, penalties } from './rules.mjs';
 import { normalizeSensors, robots } from './sensors.mjs';
 import { urbanEpisode } from './urban-episode.mjs';
 
 export const STEP_SECONDS = .05;
 export const MIN_SAFETY = 70;
+export const DEFAULT_EPISODE_ID = 'boulevard-01-e02';
 const trajectoryColumns=['time','x','y','z','yaw','speed','yawRate','throttle','turn','brake',
   'appliedThrottle','appliedTurn','appliedBrake'];
 const collisionLabels = { tree:'树木', pole:'路灯或信号灯', building:'建筑', water:'水域',
   bench:'长椅', barrier:'施工围挡', cone:'锥桶', planter:'花箱', shelter:'公交站棚',
-  container:'施工物料', bin:'垃圾桶', 'parked-car':'停放车辆', bounds:'场景边界', elevation:'台阶高差',
-  'alley-wall':'街巷墙面', 'alley-bollard':'石柱', 'alley-bin':'垃圾桶',
-  'alley-lamp':'路灯', 'alley-box':'墙边箱体', 'alley-bike':'停放自行车' };
-const cityWorld={ id:'city',bounds,colliders,crossings,goalRadius:GOAL_RADIUS,surfaceAt,tasks,
-  createTraffic,advanceTraffic,checkRules };
+  container:'施工物料', bin:'垃圾桶', 'parked-car':'停放车辆', bounds:'场景边界', elevation:'台阶高差' };
 
 export class CityEngine {
-  constructor(config = {},world = cityWorld) {
-    this.baseWorld=world;
+  constructor(config = {}) {
     this.reset(config);
   }
 
   reset({ taskId, episodeId, sceneId, robotId = 'go2', sensors, seed, domain, recordTrajectory = false } = {}) {
-    if (episodeId!=null&&this.baseWorld!==cityWorld) throw new RangeError('此入口不支持城市 Episode');
     if (seed!=null&&(!Number.isInteger(seed)||seed<0||seed>0xffffffff)) {
       throw new RangeError('随机种子必须为 0 到 4294967295 的整数');
     }
-    const world=episodeId!=null ? urbanEpisode(episodeId,seed) : this.baseWorld;
-    if (sceneId!=null&&sceneId!==world.episode?.sceneId) throw new RangeError('场景与 Episode 不匹配');
-    const id=taskId??world.tasks[0].id;
-    const task = world.tasks.find(item => item.id === id);
-    if (!task) throw new RangeError('未知任务 ' + taskId);
+    const world=urbanEpisode(episodeId??taskId??DEFAULT_EPISODE_ID,seed);
+    if (sceneId!=null&&sceneId!==world.episode.sceneId) throw new RangeError('场景与 Episode 不匹配');
+    const task=world.tasks[0];
+    if (taskId!=null&&taskId!==task.id) throw new RangeError('未知任务 '+taskId);
     if (!Object.hasOwn(robots,robotId)) throw new RangeError('未知机器人 ' + robotId);
     const sensorConfig = normalizeSensors(sensors,robotId);
     const episodeSeed = seed ?? task.seed;
-    const domainId=domain??world.episode?.domain??'ideal';
+    const domainId=domain??world.episode.domain??'ideal';
     if (world.profiles && !world.profiles.includes(domainId)) throw new RangeError('此场景不支持该环境');
     const environment=createDomain(domainId,episodeSeed);
     this.world=world;
@@ -50,12 +44,12 @@ export class CityEngine {
     this.route = makeRoute(task.points);
     this.sensors = sensorConfig;
     this.seed = episodeSeed;
-    this.domain=environment;
+    this.domain={...environment,robotRadius:this.robot.radius};
     this.commands=Array.from({ length:Math.round(environment.delayMs/(STEP_SECONDS*1000)) },
       () => ({ throttle:0,turn:0,brake:false }));
-    this.actors = this.world.createTraffic(this.seed,environment);
     const [x,z] = task.points[0];
     this.player = { x,z,y:this.world.surfaceAt(x,z), yaw:heading(...task.points.slice(0,2)), speed:0, yawRate:0, acceleration:0 };
+    this.actors = this.world.createTraffic(this.seed,{...this.domain,initialRobot:this.player});
     this.sensorTimeline=new SensorTimeline(STEP_SECONDS,this.player,this.actors,this.world);
     this.trajectoryRows=recordTrajectory ? [] : null;
     this.ticks = 0;
@@ -68,6 +62,7 @@ export class CityEngine {
     this.contacts = new Set();
     this.ruleExposure = {};
     this.context = { speedLimit:this.world.speedLimit ?? OPEN_SPEED, yieldTarget:false, crossing:null };
+    this.socialMetrics=new SocialMetrics(this.robot.radius);
     return this.snapshot();
   }
 
@@ -107,8 +102,11 @@ export class CityEngine {
     this.actors = this.world.advanceTraffic(this.actors,previous,this.time,dt,this.domain);
     const r = this.robot.radius;
     const contacts = new Set();
-    const objects = [...colliders,...this.actors.map(actor=>trafficBox(actor,!!this.world.layout?.authored))];
+    const bodyBase=this.world.layout?.native?surfaceAt(next.x,next.z):null;
+    const objects = [...colliders,...this.actors.map(actor=>trafficBox(actor,!!(this.world.layout?.authored||this.world.layout?.native)))];
     for (const item of objects) {
+      if(bodyBase!==null&&((item.y??0)>bodyBase+this.robot.height||
+        (item.y??0)+(item.height??2)<bodyBase+.08))continue;
       if (item.solid === false || contacts.has(item.id) || !intersects(item,next.x,next.z,r)) continue;
       contacts.add(item.id);
       if (this.contacts.has(item.id)) continue;
@@ -143,6 +141,7 @@ export class CityEngine {
       next.x-r-.12 < bounds.x1 || next.x+r+.12 > bounds.x2 || next.z-r-.12 < bounds.z1 || next.z+r+.12 > bounds.z2
     )) contacts.add('bounds');
     this.contacts = contacts;
+    this.socialMetrics.update(previous,next,this.actors,dt,contacts);
     this.context = this.world.checkRules(this,next,this.actors,dt);
     this.traveled += distance([previous.x,previous.z],[next.x,next.z]);
     this.player = next;
@@ -172,6 +171,8 @@ export class CityEngine {
       player:clone(this.player), actors:clone(this.actors), sensors:clone(this.sensors),
       time:this.time, remainingTime:Math.max(0,this.task.limit-this.time), traveled:this.traveled,
       score:this.score, status:this.status, reason:this.reason, events:clone(this.events),
+      social:this.socialMetrics.snapshot(),behaviorVersion:this.world.socialVersion??'scripted-v1',
+      ...(this.world.socialEncounter?{socialEncounter:clone(this.world.socialEncounter)}:{}),
       navigation:guidance(this.route,this.player,this.time,this.world.crossings,this.world.crossingSignal), context:{ ...this.context },
     };
   }
@@ -184,12 +185,12 @@ export class CityEngine {
     return { time:this.time,player:{ ...this.player },sensors:this.sampleSensors(sensors,render) };
   }
 
-  observePolicy(render) {
+  observePolicy(render,sensors=this.sensors) {
     const { id,points }=this.task;
     return {
       time:this.time,status:this.status,mission:{ taskId:id,route:structuredClone(points),
         ...(this.world.episode?{episodeId:this.world.episode.id,sceneId:this.world.episode.sceneId}:{}) },
-      sensors:this.sampleSensors(this.sensors,render).map(({ pose,...measurement }) => measurement),
+      sensors:this.sampleSensors(sensors,render).map(({ pose,...measurement }) => measurement),
     };
   }
 

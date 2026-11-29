@@ -98,6 +98,7 @@ async def check(args):
             return
         await page.locator("[data-eden=photo]").click(timeout=30_000)
         await page.locator("#photo-method").select_option("projected-photo" if args.projected else "eden-stream")
+        await page.locator("#reference-controls summary").click()
         await page.locator("#reference-prompt").fill(args.style or (
             "Photoreal street photography from a low robot camera shortly after rain. Wet dark asphalt, "
             "real glass and natural vehicle bodywork, partly cloudy sky, keep each traffic signal's correct color."

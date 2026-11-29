@@ -3,6 +3,8 @@ import { areaDistance, contains } from './math.mjs';
 import { benchmarkVersion, challengeVersion, findEpisode, scenarios } from './scene-families.mjs';
 import { getUrbanScene } from './urban-scene.mjs';
 import { trafficThreat, urbanSignal, urbanTraffic } from './urban-traffic.mjs';
+import { encounterTracks } from './social-encounters.mjs';
+import { encounterMinimum } from './social-scenarios.mjs';
 
 const restrictionText={ 'work-zone':'围挡内施工区','loading-zone':'装卸作业区' };
 const zoneDistance=(actor,box)=>areaDistance(box,actor.x,actor.z);
@@ -64,13 +66,16 @@ function checkUrbanRules(engine,player,actors,dt) {
 }
 
 function chooseChallengeRoute(layout,episode,scenario) {
-  const ranked=layout.routes.map((route,index)=>({ route,index })).sort((a,b)=>{
+  const routes=layout.routes.map((route,index)=>({route,index}));
+  const signalRoutes=layout.district&&scenario.id==='gridlock'?routes.filter(({route})=>
+    route.crossings.some(id=>layout.crossings.find(c=>c.id===id)?.mode==='signal')):[];
+  const ranked=(signalRoutes.length?signalRoutes:routes).sort((a,b)=>{
     const score=item=>scenario.streams
       ? (item.points.length-item.crossings.length)*10+item.crossings.length*5+item.length*.07
       : item.crossings.length*17+item.length*.11;
     return score(b.route)-score(a.route);
   });
-  return ranked[episode.seed%3];
+  return ranked[episode.seed%Math.min(3,ranked.length)];
 }
 
 export function urbanEpisode(episodeId,seedOverride) {
@@ -79,19 +84,32 @@ export function urbanEpisode(episodeId,seedOverride) {
   const layout=getUrbanScene(episode.sceneId);
   const scenario=scenarios.find(item=>item.id===episode.scenario);
   const extreme=episode.difficulty==='extreme';
-  const { route,index:routeIndex }=extreme ? chooseChallengeRoute(layout,episode,scenario)
+  let { route,index:routeIndex }=extreme ? chooseChallengeRoute(layout,episode,scenario)
     : { route:layout.routes[episode.routeIndex],index:episode.routeIndex };
+  if(scenario.social) {
+    const choices=layout.routes.map((r,index)=>({route:r,index}));
+    choices.sort((a,b)=>((a.index-episode.routeIndex+20)%20)-((b.index-episode.routeIndex+20)%20));
+    const match=choices.find(({route:r})=>{
+      if(['signal','yield'].includes(scenario.encounter)&&
+        !r.crossings.some(id=>layout.crossings.find(c=>c.id===id)?.mode===scenario.encounter))return false;
+      const placement=encounterTracks(layout,r,scenario).placement;
+      return placement?.status==='placed'&&placement.participants>=encounterMinimum(scenario);
+    });
+    if(match){route=match.route;routeIndex=match.index;}
+  }
   const seed=seedOverride??episode.seed;
   const phase=(seed%97)/5+(episode.scenario==='staggered'?9:0);
   const task={
     id:episodeId,name:scenario.name,from:'路点 '+String(route.start+1).padStart(2,'0'),to:'路点 '+String(route.goal+1).padStart(2,'0'),
     description:layout.name+'中的 '+Math.round(route.length)+' 米通行任务。',
     conditions:[...new Set(route.crossings.map(id=>layout.crossings.find(c=>c.id===id).name))].join(' · ')||'无机动车道穿越',
-    limit:Math.ceil((route.length/1.04+route.crossings.length*26+11)*scenario.slack+(scenario.streams??0)*13),
+    limit:Math.ceil(((layout.native?route.length/.8+Math.max(0,route.points.length-2)*1.5:route.length/1.04)
+      +route.crossings.length*26+11)*scenario.slack+(scenario.streams??0)*13),
     seed:episode.seed,points:route.points,
   };
   return {
     id:'urban',episode:{ ...episode,routeIndex },scenario,layout,tasks:[task],bounds:layout.bounds,colliders:layout.colliders,
+    ...(layout.profiles?{profiles:layout.profiles}:{}),
     crossings:layout.crossings,surfaceAt:layout.surfaceAt,traversable:layout.traversable,paved:()=>true,goalRadius:1.18,
     crossingSignal:(time,crossing)=>urbanSignal(time,crossing,phase),
     checkRules:checkUrbanRules,...urbanTraffic(layout,episode,scenario,seed,phase,route),
@@ -101,7 +119,8 @@ export function urbanEpisode(episodeId,seedOverride) {
 export function describeUrbanEpisode(id) {
   const world=urbanEpisode(id);
   const task=world.tasks[0];
-  const extension=world.episode.difficulty ? { challengeVersion,population:world.population } : {};
+  const extension=world.episode.difficulty ? { challengeVersion,population:world.population,
+    ...(world.socialEncounter?{socialEncounter:world.socialEncounter}:{}) } : {};
   return structuredClone({ ...world.episode,benchmarkVersion,
     sceneDesignVersion:world.layout.designVersion??(world.layout.authored?'authored-street-v1':'citynav-scatter-v1'),
     ...extension,points:task.points,length:world.layout.routes[world.episode.routeIndex].length,

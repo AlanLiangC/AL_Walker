@@ -1,4 +1,8 @@
 import { areaDistance, clamp, distance, heading, intersects, lerp, randomSource } from './math.mjs';
+import { socialTraffic } from './social-navigation.mjs';
+import { encounterTracks } from './social-encounters.mjs';
+import { nativeTracks } from './native-city-traffic.mjs';
+import { trafficBox } from './traffic.mjs';
 
 export const trafficPalette=['#c58758','#7e9bb1','#83958a','#d4c8b1','#ae776e','#8591a7'];
 const palette=trafficPalette;
@@ -43,7 +47,7 @@ function motors(layout,episode,scenario,rand) {
       });
       const speed=(vehicle==='bike'?3.1:layout.family.edge==='narrow'?3.8:5.2)*(.87+rand()*.27);
       const track={ id:'line-'+road.id+'-'+result.length,kind:vehicle,axis,start,dir,lane,length,speed,stops,
-        color:palette[result.length%palette.length],initial:rand()*Math.min(22,length*.22),gap };
+        color:palette[result.length%palette.length],initial:rand()*Math.min(22,length*.22),gap,courteous:rand()>.18 };
       if (scenario.queueSize&&vehicle!=='bike') {
         const count=scenario.queueSize;
         const key=track.id;
@@ -153,7 +157,7 @@ function authoredTracks(layout,scenario,rand) {
     return Array.from({length:count},(_,i)=>({
       ...track,id:'curve-'+lane+'-'+i,leader:'curve-'+lane+'-'+((i+1)%count),
       kind:i%4===3?'van':'car',color:palette[(i+lane*2)%palette.length],
-      speed:3.65+rand()*.8,initial:track.length*(i+.26+lane*.17)/count,
+      speed:3.65+rand()*.8,initial:track.length*(i+.26+lane*.17)/count,courteous:rand()>.18,
       stops,surfaceAt:layout.surfaceAt,
     }));
   });
@@ -174,10 +178,18 @@ function authoredTracks(layout,scenario,rand) {
 function place(track,progress,speed) {
   const offset=track.bounce&&progress>track.length ? track.length*2-progress : track.stream?Math.max(0,progress):progress;
   if (track.segments) {
-    const segment=track.segments.findLast(section=>offset>=section.at)??track.segments[0];
+    let start=0,end=track.segments.length;
+    while(end-start>1) {
+      const mid=(start+end)>>>1;
+      if(offset>=track.segments[mid].at)start=mid;
+      else end=mid;
+    }
+    const segment=track.segments[start];
     const ratio=clamp((offset-segment.at)/segment.span,0,1);
     const x=lerp(segment.from[0],segment.to[0],ratio),z=lerp(segment.from[1],segment.to[1],ratio);
-    return {id:track.id,kind:track.kind,color:track.color,x,z,y:track.surfaceAt(x,z),
+    const y=segment.from.length===3?lerp(segment.from[2],segment.to[2],ratio):track.surfaceAt(x,z);
+    return {id:track.id,kind:track.kind,color:track.color,x,z,y,
+      ...(track.dimensions?{dimensions:track.dimensions,footprintOffset:track.footprintOffset,nativeBlueprint:track.nativeBlueprint}:{}),
       yaw:segment.yaw+(track.bounce&&progress>track.length?Math.PI:0),progress,speed};
   }
   const distanceAlong=track.start+track.dir*offset;
@@ -193,11 +205,14 @@ function distanceToArea(player,area) {
 
 export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
   const rand=randomSource(seed^0x8cffc7);
-  const tracks=layout.authored?authoredTracks(layout,scenario,rand):
+  const tracks=layout.native?nativeTracks(layout,scenario,seed,palette,route):layout.authored?authoredTracks(layout,scenario,rand):
     [...motors(layout,episode,scenario,rand),...walkers(layout,scenario,rand),
       ...crossingStreams(layout,route,scenario.streams??0,rand)];
+  const encounter=encounterTracks(layout,route,scenario);
+  tracks.push(...encounter.tracks);
   const indexes=new Map(tracks.map((track,i)=>[track.id,i]));
-  return {
+  const base={
+    ...(scenario.social?{socialEncounter:encounter.placement}:{}),
     population:{
       pedestrians:tracks.filter(t=>t.kind==='pedestrian').length,
       vehicles:tracks.filter(t=>t.kind==='car'||t.kind==='van').length,
@@ -207,10 +222,11 @@ export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
     createTraffic:()=>tracks.map(t=>place(t,t.initial,t.initial>=0?t.speed:0)),
     advanceTraffic:(actors,player,time,dt,domain)=>actors.map((actor,index)=>{
       const track=tracks[index];
-      const speed=track.speed*(1-domain.wet*.20);
+      let speed=track.speed*(1-domain.wet*.20);
+      if(!track.bounce)speed=Math.min(speed,Math.max(0,actor.speed)+1.8*dt);
       let next=actor.progress+speed*dt;
       if (track.bounce) {
-        if (track.stream&&next>0) {
+        if (track.stream&&next>0&&!domain.socialNavigation) {
           const along=track.axis===0?player.x:player.z;
           const lateral=track.axis===0?player.z:player.x;
           const ahead=along-(track.axis===0?actor.x:actor.z);
@@ -221,15 +237,45 @@ export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
       } else {
         for (const {crossing,at} of track.stops) {
           if (actor.progress>at+1e-6) continue;
-          const nearby=distanceToArea(player,crossing)<2.7;
-          if (nearby||crossingYieldTime(time,crossing,phase)) next=Math.min(next,at);
+          const distance=distanceToArea(player,crossing);
+          const nearby=containsCrossing(crossing,player)||
+            (crossing.mode==='yield'&&track.courteous!==false&&distance<1.25);
+          const pedestrian=actors.some(other=>other.kind==='pedestrian'&&distanceToArea(other,crossing)<.6);
+          if (nearby||pedestrian||crossingYieldTime(time,crossing,phase)) {
+            speed=Math.min(speed,Math.sqrt(Math.max(0,2*3.8*(at-actor.progress))));
+            next=Math.min(actor.progress+speed*dt,at);
+          }
         }
         if (track.leader) {
           const leader=actors[indexes.get(track.leader)];
           const ahead=(leader.progress-actor.progress+track.length)%track.length;
           if (ahead<7.2 && leader.progress>=0) next=Math.min(next,actor.progress+Math.max(0,ahead-5.9));
         }
+        if(layout.native) {
+          // Routes may share a lane. Follow physical vehicles even when their
+          // route IDs differ, so queues cannot collapse onto one stop point.
+          const own=trafficBox(actor,true),fx=Math.sin(actor.yaw),fz=-Math.cos(actor.yaw);
+          const cx=(own.x1+own.x2)/2,cz=(own.z1+own.z2)/2;
+          for(const other of actors) {
+            if(other.id===actor.id||!['car','van'].includes(other.kind)||Math.cos(actor.yaw-other.yaw)<.7)continue;
+            const box=trafficBox(other,true),dx=(box.x1+box.x2)/2-cx,dz=(box.z1+box.z2)/2-cz;
+            const along=dx*fx+dz*fz,side=Math.abs(dx*fz-dz*fx);
+            if(along<=0||along>18||side>((actor.dimensions?.[0]??1.85)+(other.dimensions?.[0]??1.85))/2+.15)continue;
+            const gap=Math.max(0,along-((actor.dimensions?.[1]??4.05)+(other.dimensions?.[1]??4.05))/2-.5);
+            const allowed=Math.min(gap/1.2+other.speed,Math.sqrt(2*3.8*gap));
+            next=Math.min(next,actor.progress+allowed*dt);
+          }
+        }
         if (next>track.length) next-=track.length;
+        const [fx,fz]=[Math.sin(actor.yaw),-Math.cos(actor.yaw)];
+        for(const other of [player,...actors.filter(a=>a.kind==='pedestrian')]) {
+          const dx=other.x-actor.x,dz=other.z-actor.z;
+          const ahead=dx*fx+dz*fz,lateral=Math.abs(dx*fz-dz*fx);
+          if(ahead>0&&ahead<3+speed*1.1&&lateral<1.1) {
+            const clearance=Math.max(0,ahead-(track.kind==='bike'?1.3:2.65));
+            next=Math.min(next,actor.progress+Math.min(speed,Math.sqrt(2*4.5*clearance))*dt);
+          }
+        }
       }
       const period=track.length*(track.bounce?2:1);
       const traveled=track.stream ? Math.max(0,Math.max(0,next)-Math.max(0,actor.progress))
@@ -237,6 +283,22 @@ export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
       return place(track,next,traveled/dt);
     }),
   };
+  const plans=new Map(tracks.filter(t=>t.kind==='pedestrian').map(t=>{
+    let points;
+    if(t.segments) {
+      points=[t.segments[0].from,...t.segments.map(s=>s.to)];
+      if(t.bounce)points=[...points,...points.slice(1,-1).toReversed()];
+    } else {
+      const p=offset=>t.axis===0?[t.start+t.dir*offset,t.lane]:[t.lane,t.start+t.dir*offset];
+      points=[p(0),p(t.length)];
+    }
+    return [t.id,{points,speed:t.speed,groupId:t.groupId,temperament:t.temperament,pauseAt:t.pauseAt}];
+  }));
+  return socialTraffic(base,layout,seed,(time,crossing)=>urbanSignal(time,crossing,phase),plans);
+}
+
+function containsCrossing(crossing,actor) {
+  return areaDistance(crossing,actor.x,actor.z)<.35;
 }
 
 export function trafficThreat(player,actors,range=2.5) {

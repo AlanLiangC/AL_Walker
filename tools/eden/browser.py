@@ -479,23 +479,48 @@ async def replay(browser, args, directory, plan):
 
 
 async def offline(browser,directory):
-    report={}
-    for file in ["index.html","artillery.html"]:
-        page = await browser.new_page(viewport={"width":1100,"height":710})
-        errors=[]
-        page.on("pageerror",lambda error: errors.append(str(error)))
-        await page.route("http**",lambda route: route.abort())
-        await page.goto((REPO / file).as_uri())
-        await page.wait_for_function("!!window.CityNav",timeout=60000)
-        await page.locator("#run").click()
-        await page.keyboard.down("w")
-        await page.wait_for_timeout(600)
-        await page.keyboard.up("w")
-        state=await page.evaluate("CityNav.snapshot()")
-        report[file]={"time":state["time"],"traveled":state["traveled"],"errors":errors,
-                      "enhancementHidden":not await page.locator("#eden-controls").is_visible()}
-        assert state["time"]>0 and not errors
-        await page.close()
+    page = await browser.new_page(viewport={"width":1100,"height":710})
+    errors=[]
+    page.on("pageerror",lambda error: errors.append(str(error)))
+    await page.route("http**",lambda route: route.abort())
+    await page.goto((REPO / "index.html").as_uri())
+    await page.wait_for_function("!!window.CityNav",timeout=60000)
+    await page.locator("#configure").click()
+    scenes = await page.locator("#scene-select optgroup option").evaluate_all("(options)=>options.map(o=>o.value)")
+    tasks = await page.evaluate("""sceneIds=>{
+        const scene=document.getElementById('scene-select');
+        const task=document.getElementById('task-select');
+        const result={};
+        for (const id of [...sceneIds,'extreme','social']) {
+          scene.value=id;
+          scene.dispatchEvent(new Event('change'));
+          result[id]=Array.from(task.options,option=>option.value);
+        }
+        return result;
+    }""", scenes)
+    manifest = json.loads((REPO / "benchmark/episodes.json").read_text())
+    assert set(scenes) == {scene["id"] for scene in manifest["scenes"]}
+    expected_tasks = {scene: set() for scene in scenes}
+    for key in ("episodes", "challenges", "socialEpisodes"):
+        for episode in manifest[key]:
+            expected_tasks[episode["sceneId"]].add(episode["id"])
+    expected_tasks["extreme"] = {ep["id"] for ep in manifest["challenges"]}
+    expected_tasks["social"] = {ep["id"] for ep in manifest["socialEpisodes"]}
+    assert all(len(ids)==len(expected_tasks[scene]) and set(ids)==expected_tasks[scene] for scene,ids in tasks.items())
+    assert await page.locator("#scene-select option").count() == len(scenes)+2
+    await page.locator("#scene-select").select_option("bistro-01")
+    await page.locator("#task-select").select_option("bistro-01-e02")
+    await page.locator("#load-setup").click()
+    await page.locator("#run").click()
+    await page.keyboard.down("w")
+    await page.wait_for_function("CityNav.snapshot().traveled>.05")
+    await page.keyboard.up("w")
+    state=await page.evaluate("CityNav.snapshot()")
+    report={"index.html":{"time":state["time"],"traveled":state["traveled"],"errors":errors,
+                          "enhancementHidden":not await page.locator("#eden-controls").is_visible(),
+                          "scenes":len(scenes),"episodes":sum(len(tasks[scene]) for scene in scenes)}}
+    assert state["taskId"]=="bistro-01-e02" and not errors
+    await page.close()
     (directory/"offline.json").write_text(json.dumps(report,indent=2))
     print(json.dumps(report,ensure_ascii=False),flush=True)
 

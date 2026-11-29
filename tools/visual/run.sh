@@ -6,6 +6,7 @@ episode="${CITYNAV_JUNCTION_EPISODE:-boulevard-09-x06}"
 junction="$CITYNAV_EDEN_ROOT/junction"
 unreal="$(realpath -m -- "${CITYNAV_UE_ROOT:-../../pure_projects/UE_5.9.0-preview-2}")"
 ue_module="$CITYNAV_EDEN_ROOT/unreal/project/Binaries/Linux/libUnrealEditor-CityNavUE.so"
+native_root="$CITYNAV_EDEN_ROOT/carla"
 prepare_ue() {
   if [ ! -s "$ue_module" ] || [ -n "$(find tools/visual/unreal -type f -newer "$ue_module" -print -quit)" ]; then
     bash tools/visual/prepare-ue.sh
@@ -14,14 +15,30 @@ prepare_ue() {
 rtx_ready() {
   [ -d "$junction/python/ovrtx" ] && [ -d "$junction/python/ovstage" ] && [ -d "$junction/usd/pxr" ]
 }
+if { [ "${1:-}" = --native ] || [ "${1:-}" = --unreal ] || [ "$#" -eq 0 ]; } &&
+   [ -s "$native_root/map.json" ] && [ -s "$native_root/python/carla-1.0.dist-info/METADATA" ]; then
+  if [ "$#" -gt 0 ]; then shift; fi
+  legacy=()
+  if [ -s "$ue_module" ] && [ -x "$unreal/Engine/Binaries/Linux/UnrealEditor" ]; then
+    legacy=(--photo-unreal "$unreal")
+  fi
+  exec bash tools/eden/run.sh passthrough --port 8771 --photo-native-city "$native_root" \
+    "${legacy[@]}" --photo-gpu "${CITYNAV_VISUAL_GPU:-3}" \
+    --initial-episode "${CITYNAV_JUNCTION_EPISODE:-native-01-s01}" --initial-renderer city-native "$@"
+fi
+if [ "${1:-}" = --native ]; then
+  printf 'Prepare the native city first: bash tools/visual/prepare-native-city.sh\n' >&2
+  exit 1
+fi
 if [ "${1:-}" = --junction ]; then
   shift
   if ! rtx_ready || [ ! -x "$EDEN_PY" ] || [ ! -d "$PYTHONPATH/aiortc" ]; then
     bash tools/visual/prepare-junction.sh --runtime
   fi
-  exec bash tools/eden/run.sh passthrough --port 8771 --photo-rtx-catalog "$junction" --initial-episode "$episode" "$@"
+  exec bash tools/eden/run.sh passthrough --port 8771 --photo-rtx-catalog "$junction" \
+    --initial-episode "$episode" --initial-renderer city-rtx "$@"
 fi
-if [ "${1:-}" = --unreal ]; then
+if [ "${1:-}" = --unreal ] || [ "${1:-}" = --unreal-legacy ]; then
   shift
   episode="${CITYNAV_JUNCTION_EPISODE:-boulevard-01-e02}"
   prepare_ue

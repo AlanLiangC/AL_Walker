@@ -1,5 +1,7 @@
 # CityNav 街区画质升级
 
+本文的验收统计保留当时的经典城区路线。当前任务清单见 [项目 README](../README.md)。
+
 UE5 Lumen 与 Omniverse RTX 共用新的 OpenUSD 场景资产。原有布局的两种渲染后端换用了立体窗框、门洞、檐口、树木与街具，并增加了路缘石和分区铺装。道路磨损、砖块和混凝土使用各自的纹理、法线和粗糙度。RTX 白天环境光引入实拍 HDRI，UE5 使用天空和方向补光，并在呈现首帧前处理 USD 材质和贴图。
 
 餐馆街区 `bistro-01` 使用完整的 1,296 个网格，包括铺路石、立面凹凸、树木、护栏、灯具、标牌和街边露台。CityNav 在网格上采样地表高度，提取 150 个障碍轮廓，并定义弯道路网和可通行路径。交通支持双向跟车，路径规则包含信控、无灯礼让、停牌和露台慢行。离线原画使用同一地表采样和障碍轮廓生成轻量代理网格。 [Bistro 原始模型](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) · [Poly Haven 住宅模块](https://polyhaven.com/a/modular_urban_apartments_facade)
@@ -7,10 +9,10 @@ UE5 Lumen 与 Omniverse RTX 共用新的 OpenUSD 场景资产。原有布局的�
 ## 启动与复测
 
 ```bash
-bash tools/visual/run.sh --unreal --photo-gpu 3
+bash tools/visual/run.sh --unreal-legacy --photo-gpu 3
 ```
 
-打开 [CityNav 并排入口](http://127.0.0.1:8771/?edenCompare=1)。该入口预选餐馆街区，在同一「写实闭环」下拉框可选 UE5 Lumen、RTX 交互光追或 RTX 路径追踪。
+打开 [餐馆街区并排入口](http://127.0.0.1:8771/?episode=bistro-01-e02&edenCompare=1&renderBench=1)。在「写实」中选择 UE5 Lumen，准备好 RTX 后端时也可选择交互光追或路径追踪。
 
 ```bash
 source tools/eden/env.sh
@@ -101,7 +103,7 @@ PYTHONPATH="$CITYNAV_EDEN_ROOT/junction/usd:$PYTHONPATH" "$EDEN_PY" tools/visual
 
 UE 场景首次导入时，在材质编译之后重新提出纹理驻留要求，并等待这一小组地面、墙面和叶片纹理完成流送。避免 UI 停在起点时长期显示低清 mip；后续帧继续沿用限时驻留。此等待仅发生在切换场景时。
 
-UI 左下角显示当前实际画面的渲染器；等待 UE 首帧期间仍标明 WebGL。`run.sh --unreal` 自动选择 UE，普通 `run.sh` 保留手动选择，并且两种入口都会在本地 UE 源码更新时重编译模块。根目录和 dist HTML 已重新构建。WebGL 和实景扫描路径本轮仅增加渲染器标识，未套用 UE 的材质升级。
+UI 会标明当前实际显示的渲染器。启动合成布局后端时会检查是否需要重编译 UE 模块。UE 材质升级应用于 UE5 画面。
 
 建筑仍复用三种住宅模块，行人也仍使用原有离散步态。这次补做覆盖共享资产和材质，不能代替每个街区的建筑类型、街道密度和商业立面设计。
 

@@ -1,11 +1,10 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CityEngine } from '../../src/engine.mjs';
-import { buildings, furniture, lightPoles, streetLamps, surfaceAt, tasks, trees } from '../../src/city.mjs';
 import { domainProfiles } from '../../src/domain.mjs';
-import { actorMesh, cityMesh, Mesh, pedestrianLeg } from '../../src/geometry.mjs';
+import { actorMesh, Mesh, pedestrianLeg } from '../../src/geometry.mjs';
 import { referenceStyles } from '../../src/reference-styles.mjs';
-import { sceneCatalog, episodeCatalog, challengeCatalog } from '../../src/scene-families.mjs';
+import { sceneCatalog, episodeCatalog, challengeCatalog, socialCatalog } from '../../src/scene-families.mjs';
 import { getUrbanScene } from '../../src/urban-scene.mjs';
 import { trafficPalette } from '../../src/urban-traffic.mjs';
 import { urbanMesh } from '../../src/urban-geometry.mjs';
@@ -18,9 +17,7 @@ function saveMesh(file,mesh) {
 }
 
 const actorKinds=['car','van','bike','pedestrian'];
-const classicTasks=tasks.map(task=>task.id);
-const actorKeys=[...new Set([...actorKinds.flatMap(kind=>trafficPalette.map(color=>kind+':'+color)),
-  ...new CityEngine().actors.map(actor=>actor.kind+':'+actor.color)])];
+const actorKeys=actorKinds.flatMap(kind=>trafficPalette.map(color=>kind+':'+color));
 function exportLayout(layout, pbr, externalFrontage) {
   const streetKit=options.includes('--street-kit');
   const posts=layout.posts.filter(post=>!['stop','yield'].includes(layout.crossings.find(c=>c.id===post.crossing).mode))
@@ -33,7 +30,7 @@ function exportLayout(layout, pbr, externalFrontage) {
     lamps:layout.authored?layout.lamps.map(([x,z])=>[x,z,layout.surfaceAt(x,z)+4.59,0]):layout.lamps,
     storefronts:externalFrontage&&!streetKit?layout.buildings.filter(building=>building.storefront):[],
     ...(layout.authored?{nativeDistrict:'bistro/exterior.usdc'}:streetKit?{streetAssets:streetAssets(layout,true)}:{}),
-    ...(!layout.authored&&streetKit?{districtDesign:'urban-district-v2',
+    ...(!layout.authored&&streetKit?{districtDesign:'urban-district-v3',districtFamily:layout.family.id,
       districtBuildings:layout.buildings.map(building=>({...building,
         storefront:!!building.storefront&&['commercial','transit','market'].includes(layout.family.facility)})),
       districtBounds:layout.bounds}:{}),
@@ -84,15 +81,16 @@ function streetAssets({buildings,trees,props,lamps,surfaceAt,family,bounds,seed}
 
 if (episodeId==='--catalog') {
   console.log(JSON.stringify({
-    scenes:[...sceneCatalog.map(scene=>scene.id),'classic-city'],
-    episodes:Object.fromEntries([...episodeCatalog.map(episode=>[episode.id,episode.sceneId]),
-      ...challengeCatalog.map(episode=>[episode.id,episode.sceneId]),...classicTasks.map(id=>[id,'classic-city'])]),
+    scenes:sceneCatalog.map(scene=>scene.id),
+    nativeMaps:Object.fromEntries(sceneCatalog.filter(scene=>scene.family==='native')
+      .map(scene=>[scene.id,scene.nativeMap??'Town10HD_Opt'])),
+    episodes:Object.fromEntries([...episodeCatalog,...challengeCatalog,...socialCatalog]
+      .map(episode=>[episode.id,episode.sceneId])),
     domains:Object.keys(domainProfiles),looks:referenceStyles.map(([id])=>id),actorKeys,
   }));
 } else if (episodeId==='--roster') {
   const [seed,domain]=options;
-  const selection=classicTasks.includes(directory)?{taskId:directory}:{episodeId:directory};
-  const engine=new CityEngine({...selection,seed:Number(seed),domain});
+  const engine=new CityEngine({episodeId:directory,seed:Number(seed),domain});
   console.log(JSON.stringify({instances:instances(engine),environment:engine.domain}));
 } else {
   if (!episodeId||!directory) throw Error('Usage: node tools/visual/export-scene.mjs EPISODE DIRECTORY');
@@ -104,18 +102,7 @@ if (episodeId==='--catalog') {
     }));
     console.log(JSON.stringify({actors}));
   } else if (options.includes('--layout')) {
-    if (episodeId==='classic-city') {
-      const streetKit=options.includes('--street-kit');
-      const posts=lightPoles.map(post=>({...post,face:.213,
-        redY:surfaceAt(post.x,post.z)+2.83,greenY:surfaceAt(post.x,post.z)+2.44}));
-      const lamps=streetLamps.map(([x,z])=>[x,z,surfaceAt(x,z)+4.57,z>0?-.88:.88]);
-      const visual=streetKit?streetAssets({buildings,trees:trees.map(([x,z],i)=>({x,z,scale:.88+(i%7)*.084})),
-        props:furniture,lamps:[],surfaceAt,family:{id:'classic-city'}}):[];
-      console.log(JSON.stringify({world:saveMesh('world.f32',cityMesh({streetKit})),signs:saveMesh('signs.f32',new Mesh()),
-        posts,lamps,storefronts:[],streetAssets:visual}));
-    } else {
-      console.log(JSON.stringify(exportLayout(getUrbanScene(episodeId),true,options.includes('--frontage'))));
-    }
+    console.log(JSON.stringify(exportLayout(getUrbanScene(episodeId),true,options.includes('--frontage'))));
   } else {
     const engine=new CityEngine({episodeId});
     const actors={};

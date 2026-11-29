@@ -1,6 +1,6 @@
-import { crossings, crossingSignal, lightPoles, streetLamps, surfaceAt, tasks } from './city.mjs';
+import { crossings, crossingSignal, lightPoles, streetLamps, surfaceAt } from './city.mjs';
 import { rigMotion } from './domain.mjs';
-import { Mesh, actorMesh, cityMesh, markers, pedestrianLeg, robotMesh } from './geometry.mjs';
+import { Mesh, actorMesh, markers, pedestrianLeg, robotMesh } from './geometry.mjs';
 import { forward, radians } from './math.mjs';
 import { geometryFragment, geometryVertex, rainFragment, skyFragment, skyVertex, sun } from './lighting.mjs';
 import { material, uploadTexture } from './materials.mjs';
@@ -133,14 +133,12 @@ export class CityRenderer {
     this.lanterns=new Float32Array(streetLamps.flatMap(([x,z]) =>
       [x,surfaceAt(x,z)+4.57,z+(z>0 ? -.88 : .88)]));
     this.materialTextures=images.map((image,index) => uploadTexture(gl,image,{ repeatX:index===3,mipmaps:index>1||hasGradient }));
-    this.city=this.upload(cityMesh());
     this.robotMeshes=Object.fromEntries(Object.entries(robots).map(([key,robot]) =>
       [key,Array.from({length:9},(_,index) => this.upload(robotMesh(robot,key==='g1',(index-4)/4)))]));
     this.actorMeshes=new Map();
     this.detailedActors=new Map();
     this.legs=[-1,-.5,0,.5,1].map(swing => this.upload(pedestrianLeg(swing)));
     this.markers=Object.fromEntries(Object.entries(markers()).map(([key,mesh]) => [key,this.upload(mesh)]));
-    this.routes=Object.fromEntries(tasks.map(task => [task.id,this.upload(routeMesh(task))]));
     this.target=this.createTarget(256,144);
     const shadowSize=Math.min(2048,gl.getParameter(gl.MAX_TEXTURE_SIZE));
     this.shadow=this.createTarget(shadowSize,shadowSize);
@@ -186,7 +184,6 @@ export class CityRenderer {
   }
 
   pathBuffer(task,world) {
-    if (!world.layout) return this.routes[task.id];
     if (this.urbanTask!==task) {
       if (this.urbanRoute) this.gl.deleteBuffer(this.urbanRoute.buffer);
       this.urbanRoute=this.upload(routeMesh(task,world.surfaceAt));
@@ -330,7 +327,7 @@ export class CityRenderer {
     // A shadow render cannot sample its own color attachment.
     this.bindMaterials(this.materialTextures[0]);
     gl.uniform1f(this.locations.Time,state.time);
-    this.draw(this.urbanCity??this.city);
+    this.draw(this.urbanCity);
     this.drawActors(state);
     this.drawRobot(state.player,robotId,state.time);
     this.shadowPlayer=state.player;
@@ -377,7 +374,7 @@ export class CityRenderer {
     gl.uniform1f(u.ShadowTexel,1/this.shadow.width);
     gl.uniform1f(u.Time,engine.time);
     this.bindProjection(u,projected&&color&&!reflecting);
-    this.draw(this.urbanCity??this.city);
+    this.draw(this.urbanCity);
     gl.uniform1i(u.Photo,0);
     if (semantic) gl.uniform1f(u.Semantic,layoutClass.signal);
     for (const {x,z,walk,high,low} of crossingLamps(engine,world)) {

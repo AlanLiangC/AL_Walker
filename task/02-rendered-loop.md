@@ -1,29 +1,22 @@
-# CityNav 机器人第一视角写实闭环
+# CityNav 机器人第一视角早期渲染实验
+
+本文记录早期逐步采集实验。伦敦扫描是当时的离线样例，现已移除。当前的启动和实时导航方式见 [项目 README](../README.md)。
 
 第一版提供两个可选的机器人第一视角。伦敦 Artillery Passage 使用 PlayCanvas 渲染实拍扫描，CityNav 负责地面、障碍碰撞和运动。办公区 `office-09-x05` 晴天使用 Cycles 渲染 CityNav 的相机、车辆、行人、骑行者、信号灯和场景几何。两条路径用同一套闭环接口。键盘驾驶每次推进两个 20 Hz 仿真 tick，收到对应图像后再推进。等待期间的短按在下一步生效。渲染超时或失败时保持状态，可重试或切回原画。
 
-## 网页使用
+## 办公区渲染配置
 
-伦敦实景可用新版 Chromium 直接打开 [artillery.html](../artillery.html)，也可访问服务的 `/src/?scene=scan`。点「实景闭环」，出画后点「开始任务」，用 WASD 驾驶，Esc 暂停。该入口使用既有扫描分块，可离线运行。
-
-办公区 Cycles 服务在项目根目录启动。GPU 编号按目标机选择。
-
-```bash
-bash tools/visual/prepare.sh
-bash tools/visual/run.sh --photo-gpu 3
-```
-
-打开 `http://127.0.0.1:8771/src/?eden=/eden&episode=office-09-x05&view=robot`。画面选项为「原画」和「写实闭环」。原画使用 CityNav 内置 WebGL 渲染器。写实闭环使用 Blender 4.5.17 LTS 的 Cycles 路径追踪，默认用 NVIDIA OptiX。点「写实闭环」，出画后点「开始任务」，用 WASD 驾驶，Esc 暂停。
+办公区实验使用 Blender 4.5.17 LTS 的 Cycles 路径追踪，默认用 NVIDIA OptiX。原画使用 CityNav 内置 WebGL 渲染器。
 
 材质、曝光、采样数、HDR 天空和车型替换路径集中在一个 JSON。场景几何、许可、Python、Blender 和素材随项目放置。已在另一个带空格的目录启动复制后的项目，并用另一张 GPU 渲染 1280×704 PNG。 [场景风格](../assets/visual/office-day.json) · [素材许可](../assets/visual/NOTICE.md) · [归档脚本](../tools/eden/archive.sh) · [迁移测试帧](../.eden/results/visual/migration.png)
 
 ## 导航器观察和推进
 
-页面里的 `CityNav.rendered` 接入 CityNav 外部控制模式。观察返回 PNG Blob、图像所属 tick、相机以及此时的 CityNav 策略观测。只有当前状态刚签发的观察 ID 可以推进。上一步推进成功但下一张图请求失败时，可对当前状态重新调用 `observe()`。重复使用旧 ID 会被拒绝。伦敦实景传 `taskId: 'artillery'`，办公区传 `episodeId: 'office-09-x05'`。外部模式接管后停止键盘渲染循环。
+页面里的 `CityNav.rendered` 可用于按步采集图像。观察返回 PNG Blob、图像所属 tick、相机以及 CityNav 策略观测。只有当前状态刚签发的观察 ID 可以推进。上一步推进成功但下一张图请求失败时，可对当前状态重新调用 `observe()`。重复使用旧 ID 会被拒绝。外部模式接管后停止键盘渲染循环。
 
 ```js
-CityNav.policy.reset({ taskId: 'artillery', robotId: 'go2' });
-let view = await CityNav.rendered.observe();
+CityNav.policy.reset({ episodeId: 'office-09-x05', robotId: 'go2' });
+let view = await CityNav.rendered.observe({method: 'city-ue'});
 const action = await controller.decide(view.image, view.observation);
 view = await CityNav.rendered.step(action, {
   observationId: view.observationId,

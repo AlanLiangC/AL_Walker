@@ -1,0 +1,29 @@
+{
+  "release": "1.0",
+  "engine": "UE5.8",
+  "url": "https://downloads.carlasim.com/Linux/CARLA_1.0.tar.gz",
+  "releaseSource": "https://github.com/carla-simulator/carla/releases/tag/1.0",
+  "bytes": 14097432298,
+  "etag": "\"d1592c13a367837715e09d06a6541fd8-1681\"",
+  "sha256": "01581e8c6ef48b10094ed564129c74028ba65c10f7cd048da78d8e022881be0c",
+  "licenseNote": "MIT code; bundled content retains its own licenses. See release LICENSE and attribution files.",
+  "map": "Town10HD_Opt",
+  "attribution": "CARLA Simulator, Computer Vision Center (CVC), Universitat Autonoma de Barcelona (UAB)",
+  "assetLicense": "CARLA-specific assets: CC-BY; bundled dependencies retain their licenses",
+  "licenseSource": "https://github.com/carla-simulator/carla/blob/ue58-dev/README.md#licenses",
+  "derivedData": [
+    "src/native-city-map.mjs",
+    "src/native-district-routes.mjs",
+    "src/native-town15-map.mjs",
+    "src/native-town15-routes.mjs"
+  ],
+  "additionalMaps": {
+    "map": "Town_C",
+    "url": "https://downloads.carlasim.com/Linux/AdditionalMaps_1.0.tar.gz",
+    "bytes": 6830970279,
+    "etag": "\"fcb25bb31fc681f520bd276b809aa89c-815\"",
+    "sha256": "5ecf56da4652c664aa9fc2a0bdd21ee0bcb931a84d4f7175559af36234ae55a4",
+    "derivedData": ["src/native-town-c-map.mjs", "src/native-town-c-routes.mjs"]
+  },
+  "localRuntime": ".eden/carla (not vendored)"
+}
