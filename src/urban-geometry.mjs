@@ -270,10 +270,22 @@ export function urbanMesh(layout,{ groundedMarkings=false,signMesh,semantic=fals
   const {bounds,nodes,edges,roads}=layout;
   mark(label.terrain);
   mesh.flat(bounds.x1-115,bounds.z1-105,bounds.x2+115,bounds.z2+105,-.077,'#7e8865',m.grass);
-  paint(mesh,bounds,-.045,layout.family.density>5?'#96998d':'#778d64',layout.family.density>5?m.concrete:m.grass);
+  const pavedBlock=streetKit&&['commercial','transit','clinic','market','works'].includes(layout.family.facility);
+  paint(mesh,bounds,-.045,pavedBlock?'#b1afa7':layout.family.density>5?'#96998d':'#778d64',
+    pavedBlock?m.paving:layout.family.density>5?m.concrete:m.grass);
   if (streetKit) {
     for (const building of layout.buildings) {
       mesh.flat(building.x1-.46,building.z1-.46,building.x2+.46,building.z2+.46,-.017,'#a8a493',m.paving);
+    }
+    if (pavedBlock) for (const {x,z,scale:s} of layout.trees) {
+      // Keep planted soil around existing trees; navigation and colliders use
+      // the original layout. These borders share the existing static mesh.
+      const r=.72*s;
+      mesh.flat(x-r,z-r,x+r,z+r,-.031,'#5d6c4b',m.grass);
+      for (const side of [-1,1]) {
+        mesh.block(x-r-.06,-.04,z+side*r-.045,x+r+.06,.025,z+side*r+.045,'#918e82',m.concrete);
+        mesh.block(x+side*r-.045,-.04,z-r,x+side*r+.045,.025,z+r,'#918e82',m.concrete);
+      }
     }
   }
   mark(label.sidewalk);

@@ -12,6 +12,7 @@ import { describeUrbanEpisode } from './urban-episode.mjs';
 import { bindViewControls } from './view-controls.mjs';
 import { bindEdenView } from './eden-view.mjs';
 import { visualScene,visualWeather } from './visual-state.mjs';
+import { presentationEngine,presentationState } from './presentation.mjs';
 
 const $=id => document.getElementById(id);
 const label=(id,text) => {
@@ -51,6 +52,7 @@ async function boot() {
   let dirty=true,accumulator=0,last=0,lastHud=-1,lastSensor=-1,shownEvents=-1,noticeCreatedAt=-Infinity;
   let touchSlow=false,inputRevision=0,appliedRevision=0;
   let worldRevision=0,renderedPending=false,renderedLease=null,renderedStream=null,renderedWorld=null;
+  let previousPresentation=null;
   const eden=bindEdenView(renderer,()=>{ dirty=true; },{scan});
   const cameraControls=bindViewControls($('scene'),()=>{
     dirty=true;
@@ -140,6 +142,7 @@ async function boot() {
   }
 
   function reset(next,nextMode) {
+    previousPresentation=null;
     engine.reset(next);
     worldRevision++;
     renderedLease=null;
@@ -152,6 +155,7 @@ async function boot() {
   }
 
   function step(action,ticks=1) {
+    previousPresentation=presentationState(engine);
     snap=engine.step(action,ticks);
     appliedRevision=inputRevision;
     dirty=true;
@@ -557,10 +561,11 @@ async function boot() {
     if (dirty||eden) {
       const sensor=selectedSensor();
       const cameraSensor=sensor && ['rgb','depth'].includes(sensor.type)?sensor:null;
-      if (eden) eden.render(engine,cameraSensor,cameraControls.state(),now,dirty,appliedRevision);
+      if (eden) eden.render(engine,cameraSensor,cameraControls.state(),now,dirty,appliedRevision,
+        eden.realtime?presentationEngine(engine,previousPresentation,accumulator/STEP_SECONDS):engine);
       else renderer.render(engine,view,cameraSensor,cameraControls.state());
     }
-    if (dirty || now-lastHud>=250) updateHud(now);
+    if (dirty&&now-lastHud>=100 || now-lastHud>=250) updateHud(now);
     if (!renderer.capturing && !$('sensor-panel').hidden &&
         (lastSensor<0 || (mode==='running'||mode==='external')&&now-lastSensor>=200)) drawSensors(now);
     dirty=false;

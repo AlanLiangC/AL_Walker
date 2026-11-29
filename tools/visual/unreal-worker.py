@@ -1,5 +1,6 @@
-"""Send CityNav snapshots to one resident Unreal Editor and return lossless RGB."""
+"""Render CityNav snapshots in one resident Unreal Editor; PNG sensors or JPEG preview."""
 import json
+from io import BytesIO
 import os
 from pathlib import Path
 import runpy
@@ -11,6 +12,7 @@ from tempfile import TemporaryDirectory
 import time
 
 import numpy as np
+from PIL import Image
 
 from fast_png import PngEncoder
 from rtx_catalog import Catalog
@@ -82,9 +84,10 @@ def capture(connection, stream, message):
 def scene_options(target, bundle, style, state, district_looks):
     dense = bool(bundle.get("nativeDistrict"))
     night = style["headlightIntensity"] > 0
-    exposure = {**style["exposure"], "iso": 470} if dense and not night else style["exposure"]
+    exposure = {**style["exposure"], "iso": 470 if dense else 320} if not night else style["exposure"]
     options = {"stage": str(target), "instances": bundle["instances"], "posts": bundle["posts"],
-               "seed": state["seed"], "exposure": exposure, "night": night, "denseDistrict": dense}
+               "seed": state["seed"], "exposure": exposure, "night": night, "denseDistrict": dense,
+               "overcast": bool(style.get("overcastSky"))}
     if style.get("atmosphere"):
         options["atmosphere"] = style["atmosphere"]
     if bundle.get("nativeDistrict") == district_looks.get("asset") and dense:
@@ -105,7 +108,9 @@ def main():
     active.chmod(0o711)
     catalog = Catalog(usd_runtime, runpy.run_path(str(Path(__file__).with_name("rtx-stage.py"))))
     assets = Path(__file__).resolve().parents[2] / "assets/visual"
-    district_looks = json.loads((assets / "ue-bistro-look.json").read_text())
+    look_file = assets / "ue-bistro-look.json"
+    district_looks = json.loads(look_file.read_text())
+    look_stamp = look_file.stat().st_mtime_ns
     storefronts = [unpack_asset(assets / name, runtime / "assets")
                   for name in catalog.base.get("storefronts", ())]
     encoder = PngEncoder()
@@ -124,7 +129,11 @@ def main():
                     job = json.loads(line)
                     start = time.perf_counter()
                     state = job["state"]
-                    key = (state["scene"], state["episodeId"], state["seed"], state["domain"], state.get("look"))
+                    stamp = look_file.stat().st_mtime_ns
+                    if stamp != look_stamp:
+                        district_looks = json.loads(look_file.read_text())
+                        look_stamp = stamp
+                    key = (state["scene"], state["episodeId"], state["seed"], state["domain"], state.get("look"), stamp)
                     message = {"state": state}
                     pending = None
                     if key != context:
@@ -134,7 +143,8 @@ def main():
                         target = stage_dir / "world.usdc"
                         bundle, style = catalog.compose(target, state)
                         options = scene_options(target, bundle, style, state, district_looks)
-                        adapt_stage(target, bundle, style, storefronts, options.get("districtLook"))
+                        options["materialProfiles"] = adapt_stage(target, bundle, style, storefronts,
+                            options.get("districtLook"), runtime / "assets/decoded-textures")
                         message["open"] = options
                     composed = time.perf_counter()
                     if pending and options["denseDistrict"] and not district_warmed:
@@ -160,13 +170,21 @@ def main():
                         if current:
                             current.cleanup()
                         current, context = pending, key
-                    pixels = np.frombuffer(raw, dtype=np.uint8).reshape(HEIGHT, WIDTH, 4)[..., 2::-1].copy()
                     mapped = time.perf_counter()
-                    png = encoder.encode(pixels)
+                    image_format = state.get("imageFormat", "png")
+                    if image_format == "jpeg":
+                        output = BytesIO()
+                        Image.frombytes('RGB',(WIDTH,HEIGHT),raw,'raw','BGRX').save(
+                            output, format="JPEG", quality=94, subsampling=0)
+                        png = output.getvalue()
+                    else:
+                        pixels = np.frombuffer(raw, dtype=np.uint8).reshape(HEIGHT, WIDTH, 4)[..., 2::-1].copy()
+                        png = encoder.encode(pixels)
                     end = time.perf_counter()
                     timings = {"scene": round((composed-start)*1000, 2), "state": round(result["state"], 2),
-                               "gpu": round(result["gpu"], 2), "png": round((end-mapped)*1000, 2)}
-                    reply({"id": job["id"], "ms": (end-start)*1000, "timings": timings, "bytes": len(png)}, png)
+                               "renderReadback": round(result["renderReadback"], 2), image_format: round((end-mapped)*1000, 2)}
+                    reply({"id": job["id"], "ms": (end-start)*1000, "timings": timings, "bytes": len(png),
+                           "contentType": "image/jpeg" if image_format == "jpeg" else "image/png"}, png)
             finally:
                 if current:
                     current.cleanup()

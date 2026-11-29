@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdRender, UsdShade, Vt
+import urban_district
 
 
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
@@ -214,10 +215,24 @@ def actor_prototypes(stage, manifest, source, surface):
     prototypes = {}
     model = {name: detailed_rows(VISUAL / "vehicles" / f"{name}.f32.gz") for name in ("car", "van")}
     walker = detailed_rows(VISUAL / "casual-walker.f32.gz").reshape(9, -1, 3, 12)
+    people_path = VISUAL / "people/manifest.json"
+    people = json.loads(people_path.read_text())["avatars"] if people_path.is_file() else []
     jackets = ((1,.78,.53), (.63,.79,1), (.77,1,.68), (.6,.57,.56))
     for variety, jacket in enumerate(jackets):
-        for i, pose in enumerate(walker):
-            meshes(stage, f"/Library/Walker{variety}_{i}", pose, surface, generated=False, jacket=jacket)
+        if people:
+            avatar = UsdGeom.Xform.Define(stage, f"/Library/People{variety}")
+            path = VISUAL / "people" / people[variety % len(people)]["file"]
+            avatar.GetPrim().GetReferences().AddReference(
+                os.path.relpath(path, Path(stage.GetRootLayer().realPath).parent), "/Person")
+        for i in range(25):
+            if people:
+                ref = UsdGeom.Xform.Define(stage, f"/Library/Walker{variety}_{i}")
+                ref.GetPrim().GetReferences().AddInternalReference(f"/Library/People{variety}/P{i}")
+            else:
+                phase = 0 if i == 0 else 1+(i-1)/3
+                a,b = int(phase),1+int(phase)%8
+                pose = walker[a]*(1-phase%1)+walker[b]*(phase%1)
+                meshes(stage, f"/Library/Walker{variety}_{i}", pose, surface, generated=False, jacket=jacket)
     for key, file in manifest["actors"].items():
         kind, color = key.split(":")
         if kind == "pedestrian":
@@ -238,7 +253,7 @@ def actor_instances(stage, manifest, prototypes):
         anchor = UsdGeom.Xform.Define(stage, path)
         anchor.AddTransformOp().Set(Gf.Matrix4d().SetTranslate(Gf.Vec3d(0, 0, PARKED_Z)))
         if actor["mesh"].startswith("pedestrian:"):
-            for pose in range(9):
+            for pose in range(25):
                 reference(stage, f"{path}/P{pose}", f"/Library/Walker{i%4}_{pose}")
         else:
             reference(stage, f"{path}/Body", prototypes[actor["mesh"]])
@@ -358,6 +373,8 @@ def camera_and_materials(stage, style, leaves):
     camera.CreateExposureIsoAttr(exposure["iso"])
     camera.CreateExposureTimeAttr(exposure["seconds"])
     camera.CreateExposureResponsivityAttr(1)
+    if style.get("urbanDesign"):
+        urban_district.materials(stage, style)
     return materials(stage, style, leaves)
 
 
@@ -365,14 +382,17 @@ def static_meshes(stage, manifest, style, source, surface):
     meshes(stage, WORLD + "/City", rows(source / manifest["world"]), surface)
     meshes(stage, WORLD + "/Signs", rows(source / manifest["signs"]), surface)
     storefronts(stage, manifest, style)
+    if manifest.get("districtDesign"):
+        manifest["districtGeometry"] = urban_district.build(stage, manifest)
     if district := manifest.get("nativeDistrict"):
         asset = UsdGeom.Xform.Define(stage, WORLD + "/Authored")
         path = os.path.relpath(STREET_KIT / district, Path(stage.GetRootLayer().realPath).parent)
         asset.GetPrim().GetReferences().AddReference(path, "/Asset")
     if assets := manifest.get("streetAssets"):
         root = Path(stage.GetRootLayer().realPath).parent
+        asset_files = json.loads((STREET_KIT / "manifest.json").read_text())
         for i, item in enumerate(assets):
-            model = STREET_KIT / (item["asset"] + ".usdc")
+            model = STREET_KIT / asset_files[item["asset"]]["file"]
             asset = UsdGeom.Xform.Define(stage, WORLD + f"/StreetAssets/A{i}")
             asset.GetPrim().GetReferences().AddReference(os.path.relpath(model, root), "/Asset")
             asset.GetPrim().SetInstanceable(True)

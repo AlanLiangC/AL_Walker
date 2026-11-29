@@ -32,20 +32,24 @@ function exportLayout(layout, pbr, externalFrontage) {
     signs:saveMesh('signs.f32',signMesh),posts,
     lamps:layout.authored?layout.lamps.map(([x,z])=>[x,z,layout.surfaceAt(x,z)+4.59,0]):layout.lamps,
     storefronts:externalFrontage&&!streetKit?layout.buildings.filter(building=>building.storefront):[],
-    ...(layout.authored?{nativeDistrict:'bistro/exterior.usdc'}:streetKit?{streetAssets:streetAssets(layout)}:{}),
+    ...(layout.authored?{nativeDistrict:'bistro/exterior.usdc'}:streetKit?{streetAssets:streetAssets(layout,true)}:{}),
+    ...(!layout.authored&&streetKit?{districtDesign:'urban-district-v2',
+      districtBuildings:layout.buildings.map(building=>({...building,
+        storefront:!!building.storefront&&['commercial','transit','market'].includes(layout.family.facility)})),
+      districtBounds:layout.bounds}:{}),
   };
 }
 const instances=engine=>engine.actors.map(({id,kind,color})=>({id,mesh:kind+':'+color}));
 
-function streetAssets({buildings,trees,props,lamps,surfaceAt,family,bounds,seed}) {
+function streetAssets({buildings,trees,props,lamps,surfaceAt,family,bounds,seed},redesigned=false) {
   const lowRise=['oldtown','market','works','depot','park','waterfront'].includes(family.id);
-  const buildingAssets=buildings.map((item,index)=>{
+  const buildingAssets=redesigned?[]:buildings.map((item,index)=>{
     const type=lowRise||item.height<8 ? 'rowhouses' :
       item.height>13||index%3===1 ? 'corner-apartments' : 'apartments';
     return {asset:type,...item,y:surfaceAt((item.x1+item.x2)/2,(item.z1+item.z2)/2)};
   });
   const treeAssets=trees.map(({x,z,scale},index)=>{
-    const width=scale*(2.7+(index%5)*.19), depth=width*.87;
+    const width=scale*(3.8+(index%5)*.17), depth=width*.87;
     return {asset:'tree',x1:x-width/2,x2:x+width/2,z1:z-depth/2,z2:z+depth/2,
       y:surfaceAt(x,z),height:scale*(5.2+(index%4)*.38)};
   });
@@ -61,7 +65,7 @@ function streetAssets({buildings,trees,props,lamps,surfaceAt,family,bounds,seed}
     y:surfaceAt(x,z),height:4.68}));
   const skyline=[];
   const random=randomSource(seed^0xa127fd);
-  if (bounds) {
+  if (bounds&&!redesigned) {
     for (const side of [-1,1]) for (const horizontal of [true,false]) {
       const [first,last]=horizontal?[bounds.x1,bounds.x2]:[bounds.z1,bounds.z2];
       const limit=horizontal?(side<0?bounds.z1:bounds.z2):(side<0?bounds.x1:bounds.x2);

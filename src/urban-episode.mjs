@@ -102,7 +102,9 @@ export function describeUrbanEpisode(id) {
   const world=urbanEpisode(id);
   const task=world.tasks[0];
   const extension=world.episode.difficulty ? { challengeVersion,population:world.population } : {};
-  return structuredClone({ ...world.episode,benchmarkVersion,...extension,points:task.points,length:world.layout.routes[world.episode.routeIndex].length,
+  return structuredClone({ ...world.episode,benchmarkVersion,
+    sceneDesignVersion:world.layout.designVersion??(world.layout.authored?'authored-street-v1':'citynav-scatter-v1'),
+    ...extension,points:task.points,length:world.layout.routes[world.episode.routeIndex].length,
     maxSeconds:task.limit,crossings:world.layout.routes[world.episode.routeIndex].crossings
       .map(id=>world.crossings.find(c=>c.id===id)),speedZones:world.layout.zones,restricted:world.layout.restricted });
 }

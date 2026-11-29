@@ -167,7 +167,8 @@ export class CityEngine {
     const clone = value => structuredClone(value);
     return {
       taskId:this.task.id, robotId:this.robotId, seed:this.seed, domain:this.domain.id,
-      ...(this.world.episode ? {episodeId:this.world.episode.id,sceneId:this.world.episode.sceneId,split:this.world.episode.split}:{}),
+      ...(this.world.episode ? {episodeId:this.world.episode.id,sceneId:this.world.episode.sceneId,split:this.world.episode.split,
+        sceneDesignVersion:this.world.layout.designVersion??(this.world.layout.authored?'authored-street-v1':'citynav-scatter-v1')}:{}),
       player:clone(this.player), actors:clone(this.actors), sensors:clone(this.sensors),
       time:this.time, remainingTime:Math.max(0,this.task.limit-this.time), traveled:this.traveled,
       score:this.score, status:this.status, reason:this.reason, events:clone(this.events),

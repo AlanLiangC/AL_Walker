@@ -52,6 +52,8 @@ class PhotoRenderer:
         }
         methods = [{"id": method, "label": label, "timeout": self.timeout, "available": True}
                    for method, label in options[self.backend]]
+        if self.backend == "unreal":
+            methods[0].update(formats=["png", "jpeg"], continuous=True, targetFps=30)
         if self.generative:
             methods.extend(self.generative.profiles())
         return [{**method, **context} for method in methods]
@@ -78,6 +80,9 @@ class PhotoRenderer:
             eye, target = camera["eye"], camera["target"]
             return (
                 self.valid_context(state)
+                and state.get("imageFormat", "png") in (("png", "jpeg") if self.backend == "unreal" else ("png",))
+                and ("renderTime" not in state or finite(state["renderTime"])
+                     and 0 <= state["renderTime"] <= state["tick"]*.05+1e-6)
                 and type(state["tick"]) is int and state["tick"] >= 0
                 and len(eye) == len(target) == 3 and all(finite(v) for v in [*eye, *target]) and eye != target
                 and finite(camera["fov"]) and 20 <= camera["fov"] <= 150
@@ -90,6 +95,7 @@ class PhotoRenderer:
                              else "stride" not in a)
                         and (not self.stream_png or not a["mesh"].startswith("pedestrian:") or
                              type(a["walkPose"]) is int and 0 <= a["walkPose"] <= 8)
+                        and (a.get("walkPhase") is None or finite(a["walkPhase"]) and 0 <= a["walkPhase"] < 1)
                         for a in state["actors"])
             )
         except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
@@ -200,4 +206,4 @@ class PhotoRenderer:
         }
         if "timings" in result:
             headers["Server-Timing"] = ", ".join(f"{name};dur={ms}" for name, ms in result["timings"].items())
-        return web.Response(body=data, content_type="image/png", headers=headers)
+        return web.Response(body=data, content_type=result.get("contentType", "image/png"), headers=headers)

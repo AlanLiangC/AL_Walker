@@ -63,7 +63,7 @@ class Scene:
             transforms.append(name)
             if actor["mesh"].startswith("pedestrian:"):
                 self.walk_nodes[actor["id"]] = len(transforms)
-                transforms.extend(f"{name}/P{pose}" for pose in range(9))
+                transforms.extend(f"{name}/P{pose}" for pose in range(25))
         self.signal_nodes = []
         for i, post in enumerate(self.bundle["posts"]):
             self.signal_nodes.append((len(transforms), post["crossing"]))
@@ -100,8 +100,11 @@ class Scene:
             matrix[3, :3] = vector((row["x"], row["y"], row["z"]))
             if row["id"] in self.walk_nodes:
                 index = self.walk_nodes[row["id"]]
-                self.matrices[index:index+9, 3, 2] = PARKED_Z
-                self.matrices[index+row["walkPose"], 3, 2] = 0
+                self.matrices[index:index+25, 3, 2] = PARKED_Z
+                phase = row.get("walkPhase")
+                pose = 1 + min(23, int(phase * 24)) if phase is not None else (
+                    0 if row["walkPose"] == 0 else 1+(row["walkPose"]-1)*3)
+                self.matrices[index+pose, 3, 2] = 0
         for index, crossing in self.signal_nodes:
             self.matrices[index+int(not state["signals"][crossing]), 3, 2] = PARKED_Z
         if self.committed is None:

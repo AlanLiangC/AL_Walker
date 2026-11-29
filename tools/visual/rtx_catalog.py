@@ -15,7 +15,7 @@ EXPORTER = REPO / "tools/visual/export-scene.mjs"
 VISUAL = REPO / "assets/visual"
 STYLE_FILE = VISUAL / "rain-junction.json"
 GEOMETRY_MODULES = ("authored-street", "bistro-ground", "city", "geometry", "materials", "math", "render-layout", "scene-families",
-                    "street-detail", "traffic", "urban-geometry", "urban-scene", "urban-traffic")
+                    "street-detail", "traffic", "urban-design", "urban-geometry", "urban-scene", "urban-traffic")
 
 
 def export(*args):
@@ -74,8 +74,12 @@ class Catalog:
                   *sorted((VISUAL / "vehicles").glob("*.f32.gz"))]
         for path in [*modules, *assets, Path(__file__), EXPORTER, Path(__file__).with_name("rtx-stage.py"), STYLE_FILE]:
             digest.update(path.read_bytes())
+        digest.update(Path(__file__).with_name("urban_district.py").read_bytes())
         if self.has_street_kit:
             digest.update(self.street_kit.read_bytes())
+        people = VISUAL / "people/manifest.json"
+        if people.is_file():
+            digest.update(people.read_bytes())
         self.cache = runtime / "catalog" / digest.hexdigest()
         self.cache.mkdir(parents=True, exist_ok=True)
         self.leaves = self.cache / "foliage.png"
@@ -134,6 +138,7 @@ class Catalog:
         bundle["instances"] = dynamic["instances"]
         style = appearance(self.base, dynamic["environment"], state.get("look"))
         style["streetKit"] = self.has_street_kit
+        style["urbanDesign"] = bool(bundle.get("districtDesign"))
         if bundle.get("nativeDistrict") and not style.get("headlightIntensity"):
             style["exposure"]["iso"] = 810
             style["skyIntensity"] *= 3.0

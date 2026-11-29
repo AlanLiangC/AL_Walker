@@ -56,7 +56,10 @@
           <div class="compact-signal" id="compact-signal" hidden></div>
           <div class="notice" id="notice" hidden></div>
           <div class="viewport-bottom">
-            <div class="robot-hud"><span class="live-dot"></span><span id="robot-name"></span></div>
+            <div class="viewport-info">
+              <div class="robot-hud"><span class="live-dot"></span><span id="robot-name"></span></div>
+              <output id="render-backend" class="robot-hud" aria-label="当前画面渲染器">WebGL 原画</output>
+            </div>
             <div class="pointer-controls" aria-label="触控驾驶">
               <button aria-label="前进" data-key="KeyW" type="button">↑</button><button id="touch-slow" aria-pressed="false" aria-label="慢行" type="button">慢</button><div><button aria-label="左转" data-key="KeyA" type="button">←</button><button aria-label="后退" data-key="KeyS" type="button">↓</button><button aria-label="右转" data-key="KeyD" type="button">→</button><button aria-label="制动" data-key="Space" type="button">■</button></div>
             </div>
@@ -70,6 +73,7 @@
             <button type="button" data-eden="compare" aria-pressed="false" hidden>对照</button>
             <button type="button" data-eden="parallel" aria-pressed="false" hidden>实时并排</button>
             <button type="button" data-eden="photo" aria-pressed="false" hidden>写实闭环</button>
+            <button type="button" data-eden="realtime" aria-pressed="false" hidden>实时街景 · 30 FPS</button>
           </div>
           <select id="photo-method" aria-label="写实闭环渲染方法" hidden></select>
           <div id="reference-controls" hidden>

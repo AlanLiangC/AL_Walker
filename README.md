@@ -94,7 +94,11 @@ const observation = CityNav.policy.reset({ episodeId: heldOut[0].id, robotId: 'g
 
 用 `bash tools/visual/run.sh --junction` 可直接打开 Omniverse RTX。初始任务是雨夜路口，可以从「场景与任务」切换到其他合成布局。RTX 交互光追和路径追踪共用同一个写实闭环下拉框和 CityNav 状态。[启动、场景设置与闭环复测](task/02-junction.md)
 
-UE 5.9 Preview 2 解压后可用 `bash tools/visual/run.sh --unreal` 打开餐馆街区。Lumen 和 Omniverse RTX 从同一 CityNav 状态渲染全套街区资产。[高细节街区与闭环复测](task/02-streets.md) · [UE 安装位置和导航器 API](task/02-unreal.md)
+UE 5.9 Preview 2 解压后可用 `bash tools/visual/run.sh --unreal` 打开重建后的「城市主干道 · 中心街坊」，自动选择 UE5 和「实时街景」。沿街建筑采用米制窗洞、店铺纵深、扫描墙面和合批几何，行人使用带贴图的步行动画。Lumen 和 Omniverse RTX 共用 CityNav 的动态状态。[新版街区、性能与复测](task/03-urban-rebuild.md) · [UE 安装位置和导航器 API](task/02-unreal.md)
+
+普通 `run.sh` 仍可在「写实闭环」中手动选择 UE5，再点「实时街景」。画面左下角标明实际显示的渲染器。直接打开根目录 HTML 使用 WebGL，UE 的材质和光照修改只在 UE 输出中显示。`--unreal` 的初始任务可通过 `CITYNAV_JUNCTION_EPISODE` 覆盖。两个启动入口都会在 UE 源码更新后重新编译本地模块。
+
+「实时街景」以 30 FPS 为显示目标，使用 JPEG 94 / 4:4:4 和显示位姿插值，仿真规则仍按 20 Hz 推进；状态栏显示实际 FPS 和延迟。「写实闭环」及 `CityNav.rendered.observe/step` 继续使用无损 PNG 和严格状态匹配。用 `/?capture=step` 可让 `--unreal` 入口直接进入逐步模式。
 
 - 「EdenLive · 连续写实」用于持续键盘驾驶。`CityNav.rendered.openLive()` 提供 PNG 和同一仿真步的观测。 [启动、导航接口和延迟实测](task/02-realtime.md)
 - 「Cosmos3 · 深度写实」用 CityNav 深度生成参考帧，并在动作后更新画面。`CityNav.rendered.start()` 默认选择该逐步渲染器。 [模型部署与实测结果](task/02-reference-world.md)

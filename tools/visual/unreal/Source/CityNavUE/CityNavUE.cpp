@@ -1,4 +1,5 @@
 #include "AssetCompilingManager.h"
+#include "CityNavMaterials.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -7,6 +8,7 @@
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Containers/Ticker.h"
+#include "ContentStreaming.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "Editor/EditorPerformanceSettings.h"
@@ -21,9 +23,11 @@
 #include "Engine/World.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Modules/ModuleManager.h"
 #include "RHI.h"
 #include "Serialization/JsonSerializer.h"
+#include "SceneInterface.h"
 #include "ShaderCompiler.h"
 #include "USDStageActor.h"
 
@@ -39,11 +43,6 @@ constexpr int32 Height = 540;
 constexpr uint32 MaxControlBytes = 2 * 1024 * 1024;
 constexpr double WeatherTileMeters = 26.0;
 constexpr double WeatherHeightMeters = 8.0;
-
-double WrapPositive(double Value, double Period)
-{
-    return Value - FMath::FloorToDouble(Value / Period) * Period;
-}
 
 bool Transfer(int32 Socket, void* Buffer, size_t Bytes, bool bWrite)
 {
@@ -151,6 +150,7 @@ private:
             Stage->SetStageState(EUsdStageState::OpenedAndLoaded);
         }
         Stage->SetRootLayer(Options.GetStringField(TEXT("stage")));
+        Materials.Apply(Stage, Options);
         if (!Stage->GetGeneratedComponent(TEXT("/World/City")))
         {
             return false;
@@ -169,7 +169,7 @@ private:
             }
             if (Actor.Mesh.StartsWith(TEXT("pedestrian:")))
             {
-                for (int32 Pose = 0; Pose < 9; ++Pose)
+                for (int32 Pose = 0; Pose < 25; ++Pose)
                 {
                     if (USceneComponent* Part = Component(Path + FString::Printf(TEXT("/P%d"), Pose)))
                     {
@@ -177,7 +177,7 @@ private:
                         Actor.Walk.Add(Part);
                     }
                 }
-                if (Actor.Walk.Num() != 9)
+                if (Actor.Walk.Num() != 25)
                 {
                     return false;
                 }
@@ -204,14 +204,16 @@ private:
         auto& Post = Capture->GetCaptureComponent2D()->PostProcessSettings;
         const bool bNight = Options.GetBoolField(TEXT("night"));
         const bool bDenseDistrict = Options.GetBoolField(TEXT("denseDistrict"));
+        bool bCloudy = false;
+        Options.TryGetBoolField(TEXT("overcast"), bCloudy);
         Post.CameraISO = Exposure.GetNumberField(TEXT("iso"));
         Post.CameraShutterSpeed = 1.0 / Exposure.GetNumberField(TEXT("seconds"));
         Post.DepthOfFieldFstop = Exposure.GetNumberField(TEXT("aperture"));
-        Post.AutoExposureBias = bNight ? -.26f : bDenseDistrict ? -.50f : -.59f;
+        Post.AutoExposureBias = bNight ? -.26f : bDenseDistrict ? -.50f : bCloudy ? .05f : -.20f;
         Post.bOverride_ColorGammaShadows = false;
         Post.bOverride_ColorGammaMidtones = false;
         Post.bOverride_ColorGain = false;
-        ConfigureSky(World, bNight, bDenseDistrict);
+        ConfigureSky(World, bNight, bDenseDistrict, bCloudy);
         ConfigureStreetLighting(World, Options);
         const TSharedPtr<FJsonObject>* Look = nullptr;
         if (bDenseDistrict && Options.TryGetObjectField(TEXT("districtLook"), Look))
@@ -274,6 +276,9 @@ private:
         Ambient->GetLightComponent()->SetIntensity(Look.GetNumberField(TEXT("skyIntensity")));
         double PracticalLumens = 0.0;
         Look.TryGetNumberField(TEXT("practicalLumens"), PracticalLumens);
+        double ShadowCount = 0.0;
+        Look.TryGetNumberField(TEXT("shadowedStreetLights"), ShadowCount);
+        StreetShadowCount = FMath::Clamp(static_cast<int32>(ShadowCount), 0, 3);
         for (auto* Lamp : PracticalLights)
         {
             Lamp->PointLightComponent->SetIntensity(PracticalLumens);
@@ -294,6 +299,7 @@ private:
         }
         PracticalLights.Reset();
         LegacyLights.Reset();
+        StreetShadowCount = 0;
         const TArray<TSharedPtr<FJsonValue>>* Fixtures = nullptr;
         if (!Options.TryGetArrayField(TEXT("streetFixtures"), Fixtures))
         {
@@ -326,7 +332,43 @@ private:
         }
     }
 
-    void ConfigureSky(UWorld* World, bool bNight, bool bDenseDistrict)
+    void UpdateStreetShadows(const FVector& Eye)
+    {
+        TArray<int32, TInlineAllocator<40>> Nearest;
+        if (StreetShadowCount)
+        {
+            for (int32 Index = 0; Index < PracticalLights.Num(); ++Index)
+            {
+                const auto* Lamp = PracticalLights[Index];
+                if (FVector::DistSquared(Eye, Lamp->GetActorLocation()) < FMath::Square(1200.f))
+                {
+                    Nearest.Add(Index);
+                }
+            }
+            Nearest.Sort([this, &Eye](int32 A, int32 B)
+            {
+                auto Distance = [this, &Eye](int32 Index)
+                {
+                    const auto* Lamp = PracticalLights[Index];
+                    return FVector::DistSquared(Eye, Lamp->GetActorLocation())
+                        * (Lamp->PointLightComponent->CastShadows ? .85 : 1.0);
+                };
+                return Distance(A) < Distance(B);
+            });
+        }
+        for (int32 Index = 0; Index < PracticalLights.Num(); ++Index)
+        {
+            const int32 Rank = Nearest.Find(Index);
+            const bool bShadow = Rank != INDEX_NONE && Rank < StreetShadowCount;
+            auto* Light = PracticalLights[Index]->PointLightComponent.Get();
+            if (Light->CastShadows != bShadow)
+            {
+                Light->SetCastShadows(bShadow);
+            }
+        }
+    }
+
+    void ConfigureSky(UWorld* World, bool bNight, bool bDenseDistrict, bool bCloudy)
     {
         if (!Sky)
         {
@@ -339,10 +381,15 @@ private:
             Ambient = World->SpawnActor<ASkyLight>();
             Ambient->GetLightComponent()->SetMobility(EComponentMobility::Movable);
         }
+        const bool bSoftDay = bCloudy && !bNight && !bDenseDistrict;
+        const auto* Air = GetDefault<USkyAtmosphereComponent>();
+        Sky->GetComponent()->SetRayleighScattering(bSoftDay ? FLinearColor::White : Air->RayleighScattering);
+        Sky->GetComponent()->SetRayleighScatteringScale(Air->RayleighScatteringScale * (bSoftDay ? .65f : 1.f));
+        Sky->GetComponent()->SetMieScatteringScale(Air->MieScatteringScale * (bSoftDay ? 4.f : 1.f));
         UTextureCube* SkyMap = nullptr;
         if (auto* Imported = Cast<USkyLightComponent>(Stage->GetGeneratedComponent(TEXT("/World/Lights/Sky"))))
         {
-            SkyMap = bDenseDistrict && !bNight ? Imported->Cubemap.Get() : nullptr;
+            SkyMap = !bNight ? Imported->Cubemap.Get() : nullptr;
             Imported->SetVisibility(false);
         }
         if (auto* Horizon = Cast<USkyLightComponent>(Stage->GetGeneratedComponent(TEXT("/World/Lights/Horizon"))))
@@ -360,8 +407,8 @@ private:
             Light->SetCastShadows(false);
             const FLinearColor DayColor = bDenseDistrict ? FLinearColor(.94, .97, 1.0) : FLinearColor(.92, .96, 1.0);
             Light->SetLightColor(bNight ? FLinearColor(.55, .70, 1.0) : DayColor);
-            Light->SetIntensity(bNight ? 3.0f : bDenseDistrict ? 220.0f : Sun ? 175.0f : 400.0f);
-            Light->SetSpecularScale(bDenseDistrict ? 0.f : 1.f);
+            Light->SetIntensity(bNight ? 3.0f : bDenseDistrict ? 220.0f : bSoftDay ? 480.f : Sun ? 100.0f : 200.0f);
+            Light->SetSpecularScale(0.f);
         }
         for (int32 Index = 0; Index < SkyFill.Num(); ++Index)
         {
@@ -371,19 +418,19 @@ private:
             Light->SetAtmosphereSunLight(false);
             Light->SetCastShadows(false);
             Light->SetLightColor(FLinearColor(.88, .95, 1.0));
-            Light->SetIntensity(bNight ? 0.f : bDenseDistrict ? 105.0f : 92.0f);
-            Light->SetSpecularScale(bDenseDistrict ? 0.f : 1.f);
+            Light->SetIntensity(bNight ? 0.f : bDenseDistrict ? 105.0f : bSoftDay ? 240.f : 30.0f);
+            Light->SetSpecularScale(0.f);
         }
         auto* Skylight = Ambient->GetLightComponent();
         Skylight->SourceType = SkyMap ? SLS_SpecifiedCubemap : SLS_CapturedScene;
         Skylight->SetCubemap(SkyMap);
-        Skylight->SetIntensity(bNight ? .15f : .65f);
+        Skylight->SetIntensity(bNight ? .15f : bDenseDistrict ? .65f : bSoftDay ? 2.2f : 1.3f);
         Skylight->RecaptureSky();
     }
 
     void ConfigureWeather(UWorld* World, const FJsonObject& Options, const FJsonObject* Atmosphere)
     {
-        Drops.Reset();
+        WeatherMaterial = nullptr;
         if (Precipitation)
         {
             Precipitation->ClearInstances();
@@ -405,44 +452,50 @@ private:
             Precipitation->SetCastShadow(false);
             Precipitation->bVisibleInRayTracing = false;
             Precipitation->RegisterComponent();
+            Precipitation->SetBoundsScale(1.1f);
         }
         bSnow = Atmosphere->GetBoolField(TEXT("snow"));
         Wind = Atmosphere->GetNumberField(TEXT("wind"));
         const TCHAR* Shape = bSnow ? TEXT("/Engine/BasicShapes/Sphere.Sphere") : TEXT("/Engine/BasicShapes/Cube.Cube");
         Precipitation->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, Shape));
+        Precipitation->SetNumCustomDataFloats(3);
+        WeatherMaterial = Materials.CreateWeather(Precipitation, bSnow, Wind,
+            FVector(WeatherTileMeters, WeatherTileMeters, WeatherHeightMeters));
+        Precipitation->SetMaterial(0, WeatherMaterial);
         const int32 Count = FMath::Clamp(FMath::RoundToInt32(Atmosphere->GetNumberField(TEXT("rain")) * 280), 0, 1000);
         const uint32 Seed = static_cast<uint32>(Options.GetNumberField(TEXT("seed")));
         FRandomStream Random(static_cast<int32>(Seed));
         for (int32 Index = 0; Index < Count; ++Index)
         {
-            Drops.Add(FVector(Random.FRand() * WeatherTileMeters, Random.FRand() * WeatherTileMeters,
-                             Random.FRand() * WeatherHeightMeters));
-            Precipitation->AddInstance(FTransform::Identity);
+            const FVector Drop(Random.FRand() * WeatherTileMeters, Random.FRand() * WeatherTileMeters,
+                               Random.FRand() * WeatherHeightMeters);
+            const FVector Position = 100 * (Drop - FVector(WeatherTileMeters / 2, WeatherTileMeters / 2, 0));
+            const FVector Scale = bSnow ? FVector(.026) : FVector(.004, .004, .12);
+            const FRotator Rotation(0, 0, bSnow ? 0 : 32 * Wind);
+            Precipitation->AddInstance(FTransform(Rotation, Position, Scale));
+            Precipitation->SetCustomDataValue(Index, 0, Drop.X);
+            Precipitation->SetCustomDataValue(Index, 1, Drop.Y);
+            Precipitation->SetCustomDataValue(Index, 2, Drop.Z);
         }
-        WeatherTransforms.SetNumUninitialized(Count);
+        Precipitation->MarkRenderStateDirty();
+        WeatherTime = 0;
+        WeatherEye = FVector::ZeroVector;
     }
 
     void UpdateWeather(const FVector& Eye, double Seconds)
     {
-        if (Drops.IsEmpty())
+        if (!WeatherMaterial)
         {
             return;
         }
-        const FVector Scale = bSnow ? FVector(.026) : FVector(.004, .004, .12);
-        const FRotator Rotation(0, 0, bSnow ? 0 : 32 * Wind);
         const FVector CameraMeters = Eye / 100;
-        const double Half = WeatherTileMeters / 2;
-        for (int32 Index = 0; Index < Drops.Num(); ++Index)
-        {
-            const FVector& Drop = Drops[Index];
-            const FVector Meters(
-                CameraMeters.X + WrapPositive(Drop.X + Seconds * Wind * 4 - CameraMeters.X + Half, WeatherTileMeters) - Half,
-                CameraMeters.Y + WrapPositive(Drop.Y - CameraMeters.Y + Half, WeatherTileMeters) - Half,
-                WrapPositive(Drop.Z - Seconds * (bSnow ? 1.3 : 7.5), WeatherHeightMeters));
-            WeatherTransforms[Index] = FTransform(Rotation, 100 * Meters, Scale);
-        }
-        Precipitation->BatchUpdateInstancesTransforms(0, WeatherTransforms, false, false, true);
-        Precipitation->MarkRenderInstancesDirty();
+        WeatherMaterial->SetScalarParameterValue(TEXT("PreviousWeatherTime"), WeatherTime);
+        WeatherMaterial->SetVectorParameterValue(TEXT("PreviousWeatherEye"), FLinearColor(WeatherEye.X, WeatherEye.Y, 0));
+        WeatherMaterial->SetScalarParameterValue(TEXT("WeatherTime"), Seconds);
+        WeatherMaterial->SetVectorParameterValue(TEXT("WeatherEye"), FLinearColor(CameraMeters.X, CameraMeters.Y, 0));
+        Precipitation->SetWorldLocation(FVector(Eye.X, Eye.Y, 0));
+        WeatherTime = Seconds;
+        WeatherEye = CameraMeters;
     }
 
     bool Update(const FJsonObject& State)
@@ -460,7 +513,15 @@ private:
         Capture->SetActorLocationAndRotation(Eye, Rotation);
         Sensor->FOVAngle = Camera.GetNumberField(TEXT("fov"));
         Sensor->MaxViewDistanceOverride = Camera.GetNumberField(TEXT("far")) * 100;
-        UpdateWeather(Eye, Tick * .05);
+        // Offscreen, on-demand captures don't register a viewport with the
+        // texture streamer. Feed the sensor pose so nearby maps retain detail.
+        IStreamingManager::Get().AddViewInformation(Eye, Width,
+            Width / FMath::Tan(FMath::DegreesToRadians(Sensor->FOVAngle * .5f)), 1.f, true, 1.f);
+        Materials.UpdateStreaming();
+        double RenderTime = Tick * .05;
+        State.TryGetNumberField(TEXT("renderTime"), RenderTime);
+        UpdateWeather(Eye, RenderTime);
+        UpdateStreetShadows(Eye);
         if (Robot)
         {
             Robot->SetWorldLocationAndRotation(Eye, Rotation);
@@ -482,7 +543,11 @@ private:
             Actor->Root->SetWorldLocationAndRotation(Position, Facing);
             if (Actor->Walk.Num())
             {
-                const int32 Pose = Row.GetIntegerField(TEXT("walkPose"));
+                double Phase = 0;
+                const int32 LegacyPose = Row.GetIntegerField(TEXT("walkPose"));
+                const int32 Pose = Row.TryGetNumberField(TEXT("walkPhase"), Phase)
+                    ? 1 + FMath::Clamp(static_cast<int32>(Phase * 24), 0, 23)
+                    : LegacyPose == 0 ? 0 : 1 + (LegacyPose - 1) * 3;
                 if (!Actor->Walk.IsValidIndex(Pose))
                 {
                     return false;
@@ -532,6 +597,7 @@ private:
             Viewport->SetRealtime(false);
         }
         IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"))->Set(120, ECVF_SetByCode);
+        GEditor->SmoothedFrameRateRange = FFloatRange::All();
         Capture = World->SpawnActor<ASceneCapture2D>();
         auto* Camera = Capture->GetCaptureComponent2D();
         Camera->bCaptureEveryFrame = false;
@@ -541,6 +607,10 @@ private:
         Camera->PostProcessBlendWeight = 1;
         Camera->ShowFlags.SetEyeAdaptation(true);
         Camera->ShowFlags.SetAtmosphere(true);
+        Camera->ShowFlags.SetTemporalAA(true);
+        // Aperture also controls manual exposure. Keep it without introducing
+        // cinematic near-field blur into a navigation sensor when TAA is enabled.
+        Camera->ShowFlags.SetDepthOfField(false);
         Camera->bOverride_CustomNearClippingPlane = true;
         Camera->CustomNearClippingPlane = 5.5f;
         Camera->TextureTarget = NewObject<UTextureRenderTarget2D>(Capture);
@@ -586,6 +656,11 @@ private:
         const ssize_t Available = recv(Socket, &Size, sizeof(Size), MSG_DONTWAIT | MSG_PEEK);
         if (Available < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
         {
+            if (bFastTicks && FPlatformTime::Seconds() - LastCaptureTime > .2)
+            {
+                IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"))->Set(120, ECVF_SetByCode);
+                bFastTicks = false;
+            }
             return true;
         }
         if (Available == 0 || Available < 0 || Size > MaxControlBytes)
@@ -596,6 +671,13 @@ private:
         if (Available != sizeof(Size))
         {
             return true;
+        }
+        if (!bFastTicks)
+        {
+            // Bound CPU use between on-demand captures while keeping socket
+            // polling within 4.2 ms. Idle polling returns to 120 Hz above.
+            IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"))->Set(240, ECVF_SetByCode);
+            bFastTicks = true;
         }
         Transfer(Socket, &Size, sizeof(Size), false);
         TArray<ANSICHAR> Text;
@@ -635,11 +717,14 @@ private:
             auto* Camera = Capture->GetCaptureComponent2D();
             if (bSceneChanged)
             {
+                Camera->bCameraCutThisFrame = true;
                 FAssetCompilingManager::Get().FinishAllCompilation();
                 if (GShaderCompilingManager)
                 {
                     GShaderCompilingManager->FinishAllCompilation();
                 }
+                IStreamingManager::Get().StreamAllResources(1.f);
+                Materials.WarmStreaming();
             }
             FReadSurfaceDataFlags Flags(RCM_UNorm);
             Flags.SetLinearToGamma(false);
@@ -647,8 +732,21 @@ private:
             const int32 Captures = bSceneChanged ? 3 : 1;
             for (int32 Pass = 0; Pass < Captures; ++Pass)
             {
+                // There is no main viewport to advance the renderer's scene
+                // frame. SceneCapture otherwise reuses one frame number:
+                // Lumen's global-distance-field dirty bounds accumulate while
+                // its per-frame update/clear is skipped, eventually copying GB.
+                // Temporal caches also need a distinct frame for each capture.
+                World->Scene->IncrementFrameNumber();
                 Camera->CaptureScene();
                 bRead = Camera->TextureTarget->GameThread_GetRenderTargetResource()->ReadPixels(Pixels, Flags);
+                if (bSceneChanged && Pass == 0)
+                {
+                    // The first draw initializes freshly imported GPU texture
+                    // resources. Retry residency after that synchronization so
+                    // the first returned image has the same detail as later ones.
+                    Materials.WarmStreaming();
+                }
             }
             if (!bRead || Pixels.Num() != Width * Height)
             {
@@ -656,31 +754,37 @@ private:
                 Reply->SetStringField(TEXT("error"), TEXT("Unreal scene capture did not return RGB"));
             }
             Reply->SetNumberField(TEXT("state"), (Updated - Start) * 1000);
-            Reply->SetNumberField(TEXT("gpu"), (FPlatformTime::Seconds() - Updated) * 1000);
+            Reply->SetNumberField(TEXT("renderReadback"), (FPlatformTime::Seconds() - Updated) * 1000);
             Reply->SetNumberField(TEXT("actors"), Actors.Num());
             Reply->SetNumberField(TEXT("signals"), Signals.Num());
         }
+        LastCaptureTime = FPlatformTime::Seconds();
         return Send(Reply, &Pixels);
     }
 
     int32 Socket = -1;
+    bool bFastTicks = false;
+    double LastCaptureTime = 0;
     bool bReady = false;
     FTSTicker::FDelegateHandle Ticker;
     AUsdStageActor* Stage = nullptr;
     ASceneCapture2D* Capture = nullptr;
+    FCityNavMaterials Materials;
     AExponentialHeightFog* Fog = nullptr;
     ASkyAtmosphere* Sky = nullptr;
     ASkyLight* Ambient = nullptr;
     ADirectionalLight* Fill = nullptr;
     TArray<ADirectionalLight*> SkyFill;
     TArray<APointLight*> PracticalLights;
+    int32 StreetShadowCount = 0;
     TArray<TPair<UPointLightComponent*, float>> LegacyLights;
     UInstancedStaticMeshComponent* Precipitation = nullptr;
     USceneComponent* Robot = nullptr;
     TMap<FString, FCityActor> Actors;
     TArray<FCitySignal> Signals;
-    TArray<FVector> Drops;
-    TArray<FTransform> WeatherTransforms;
+    UMaterialInstanceDynamic* WeatherMaterial = nullptr;
+    double WeatherTime = 0;
+    FVector WeatherEye = FVector::ZeroVector;
     bool bSnow = false;
     double Wind = 0.0;
     double PreviousTick = 0.0;

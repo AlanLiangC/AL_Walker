@@ -2,25 +2,30 @@
   "asset": "bistro/exterior.usdc",
   "looks": {
     "daylight": {
-      "exposure": -0.66,
-      "shadowGamma": 1.16,
-      "midtoneGamma": 1.08,
-      "fillLux": 218,
-      "sideLux": 247,
+      "exposure": -0.45,
+      "shadowGamma": 1.05,
+      "midtoneGamma": 1.02,
+      "fillLux": 170,
+      "sideLux": 150,
       "sidePitch": -14,
-      "skyIntensity": 2.31,
+      "skyIntensity": 2.0,
       "gain": [
-        1.08,
-        1.012,
-        0.934
+        1.025,
+        1.0,
+        0.985
       ],
       "firstSideScale": 0.11,
       "sideYawOffset": -27,
-      "blackPaintRoughness": 0.61,
+      "blackPaintRoughness": 0.42,
       "blackPaintAlbedo": [
         0.027,
         0.031,
         0.034
+      ],
+      "foliageTint": [
+        0.6,
+        0.78,
+        0.54
       ]
     },
     "rainy-night": {
@@ -42,11 +47,17 @@
       "sideYawOffset": 10,
       "pavingRoughness": 0.084,
       "curbRoughness": 0.17,
-      "blackPaintRoughness": 0.61,
+      "blackPaintRoughness": 0.42,
       "blackPaintAlbedo": [
         0.027,
         0.031,
         0.034
+      ],
+      "shadowedStreetLights": 1,
+      "foliageTint": [
+        0.6,
+        0.78,
+        0.54
       ]
     }
   },

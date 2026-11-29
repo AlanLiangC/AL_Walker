@@ -1,0 +1,28 @@
+{
+  "license": "MIT",
+  "poses": 25,
+  "avatars": [
+    {
+      "file": "m-walker.usdc",
+      "source": "Male_Adult_01",
+      "poses": 25,
+      "height": 1.76,
+      "materials": [
+        "m002_body",
+        "m002_head",
+        "m002_opacity"
+      ]
+    },
+    {
+      "file": "f-walker.usdc",
+      "source": "Female_Adult_01",
+      "poses": 25,
+      "height": 1.76,
+      "materials": [
+        "f001_body",
+        "f001_head",
+        "f001_opacity"
+      ]
+    }
+  ]
+}

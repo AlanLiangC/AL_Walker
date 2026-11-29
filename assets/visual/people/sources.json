@@ -1,0 +1,20 @@
+{
+  "repository": "https://github.com/microsoft/Microsoft-Rocketbox",
+  "commit": "0943055db6ec570bcef9f2c8b41c9e5467c808f9",
+  "license": "MIT",
+  "avatars": [
+    "Male_Adult_01",
+    "Female_Adult_01"
+  ],
+  "animations": [
+    "m_walk_neutral.max.fbx",
+    "f_walk_neutral.max.fbx"
+  ],
+  "conversion": {
+    "up": "USD +Z",
+    "forward": "USD +Y",
+    "sourceForward": "FBX -Y",
+    "rotationDegrees": 180,
+    "alphaMaskThreshold": 0.4
+  }
+}

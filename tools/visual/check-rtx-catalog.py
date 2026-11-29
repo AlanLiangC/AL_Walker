@@ -71,6 +71,8 @@ def check(args):
         records = []
         for case in info["cases"]:
             category, name, state = case["group"], case["key"], case["state"]
+            if args.group and category not in args.group:
+                continue
             if args.families_only and category == "layout" and case["family"] in samples:
                 continue
             key = str(uuid4())
@@ -113,4 +115,5 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--method", choices=("city-rtx", "city-ue"), default="city-rtx")
     parser.add_argument("--families-only", action="store_true")
+    parser.add_argument("--group", action="append", choices=("layout", "classic-task", "domain", "look", "seed"))
     check(parser.parse_args())

@@ -2,6 +2,7 @@ import { box } from './city.mjs';
 import { authoredStreet } from './authored-street.mjs';
 import { clamp, distance, randomSource } from './math.mjs';
 import { findScene, sceneFamilies, sceneVariants } from './scene-families.mjs';
+import { designUrbanBlocks } from './urban-design.mjs';
 
 const cols=5,rows=4;
 const types={
@@ -221,7 +222,8 @@ export function getUrbanScene(sceneId) {
   const bounds=box(xs[0]-7,zs[0]-7,xs.at(-1)+7,zs.at(-1)+8);
   const roads=buildRoads(family,xs,zs,bounds,scene.variant-1);
   const graph=network(family,variant,xs,zs,roads,scene);
-  const detail=scenery(family,scene,xs,zs,roads,bounds,graph,rand);
+  const detail=designUrbanBlocks(family,scene,xs,zs,roads,
+    scenery(family,scene,xs,zs,roads,bounds,graph,rand));
   const routes=makeRoutes(graph.nodes,graph.edges,scene.seed);
   const posts=graph.crossings.flatMap(c=>{
     return roads.find(r=>r.id===c.road).axis==='h'

@@ -6,6 +6,11 @@ episode="${CITYNAV_JUNCTION_EPISODE:-boulevard-09-x06}"
 junction="$CITYNAV_EDEN_ROOT/junction"
 unreal="$(realpath -m -- "${CITYNAV_UE_ROOT:-../../pure_projects/UE_5.9.0-preview-2}")"
 ue_module="$CITYNAV_EDEN_ROOT/unreal/project/Binaries/Linux/libUnrealEditor-CityNavUE.so"
+prepare_ue() {
+  if [ ! -s "$ue_module" ] || [ -n "$(find tools/visual/unreal -type f -newer "$ue_module" -print -quit)" ]; then
+    bash tools/visual/prepare-ue.sh
+  fi
+}
 rtx_ready() {
   [ -d "$junction/python/ovrtx" ] && [ -d "$junction/python/ovstage" ] && [ -d "$junction/usd/pxr" ]
 }
@@ -18,14 +23,12 @@ if [ "${1:-}" = --junction ]; then
 fi
 if [ "${1:-}" = --unreal ]; then
   shift
-  episode="${CITYNAV_JUNCTION_EPISODE:-bistro-01-e02}"
-  if [ ! -s "$ue_module" ] || [ -n "$(find tools/visual/unreal -type f -newer "$ue_module" -print -quit)" ]; then
-    bash tools/visual/prepare-ue.sh
-  fi
+  episode="${CITYNAV_JUNCTION_EPISODE:-boulevard-01-e02}"
+  prepare_ue
   comparison=()
   if rtx_ready; then comparison=(--photo-rtx-catalog "$junction"); fi
   exec bash tools/eden/run.sh passthrough --port 8771 --photo-unreal "$unreal" "${comparison[@]}" \
-    --initial-episode "$episode" "$@"
+    --initial-episode "$episode" --initial-renderer city-ue "$@"
 fi
 runtime="$CITYNAV_EDEN_ROOT/visual"
 blender="$runtime/bin/blender-4.5.17-linux-x64/blender"
@@ -51,6 +54,7 @@ if rtx_ready; then
   args+=(--photo-rtx-catalog "$junction")
 fi
 if [ -s "$ue_module" ] && [ -x "$unreal/Engine/Binaries/Linux/UnrealEditor" ]; then
+  prepare_ue
   args+=(--photo-unreal "$unreal")
 fi
 if [[ "$profile" != passthrough && " $* " != *" --gpu "* && " $* " != *" --gpu="* ]]; then

@@ -1,0 +1,11 @@
+{
+  "pavement_cobblestone_small_blendshader": {
+    "diffuseColor": "slate-paving.png"
+  },
+  "master_concrete_plaster": {
+    "diffuseColor": "limestone-plaster.png"
+  },
+  "master_concrete_plaster1_blendshader": {
+    "diffuseColor": "limestone-plaster.png"
+  }
+}

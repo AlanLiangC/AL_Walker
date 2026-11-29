@@ -1,0 +1,22 @@
+{
+  "pavement_curbstones": {
+    "diffuseColor": "Pavement_Curbstones_diffuseColor.png",
+    "normal": "Pavement_Curbstones_normal.png"
+  },
+  "pavement_cobblestone_wet_blendshader": {
+    "diffuseColor": "Pavement_Cobblestone_Wet_BLENDSHADER_diffuseColor.png",
+    "normal": "Pavement_Cobblestone_Wet_BLENDSHADER_normal.png"
+  },
+  "pavement_ground_wet": {
+    "diffuseColor": "Pavement_Ground_Wet_diffuseColor.png",
+    "normal": "Pavement_Ground_Wet_normal.png"
+  },
+  "pavement_cobblestone_small_blendshader": {
+    "diffuseColor": "Pavement_Cobblestone_Small_BLENDSHADER_diffuseColor.png",
+    "normal": "Pavement_Cobblestone_Small_BLENDSHADER_normal.png"
+  },
+  "master_concrete_plaster": {
+    "diffuseColor": "MASTER_Concrete_Plaster_diffuseColor.png",
+    "normal": "MASTER_Concrete_Plaster_normal.png"
+  }
+}

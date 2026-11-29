@@ -28,12 +28,14 @@
   },
   "tree": {
     "dimensions": [
-      2.9268412590026855,
-      4.29574728012085,
-      4.569646835327148
+      4.74666166305542,
+      4.816953182220459,
+      5.022371768951416
     ],
-    "triangles": 55000,
-    "file": "tree.usdc"
+    "triangles": 95770,
+    "file": "../urban-kit/tree-island.usdc",
+    "leafCards": 44168,
+    "leafMaterial": "island_tree_01_leaves"
   },
   "bench": {
     "dimensions": [

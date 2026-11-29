@@ -43,43 +43,102 @@ export class PhotoView {
     this.revision=0;
     this.phase='off';
     this.frame=null;
+    this.requests=new Set();
+    this.lastPresentedAt=-Infinity;
+    this.queue=[];
   }
 
   invalidate() {
     this.revision++;
     this.frame=null;
     this.phase='off';
+    for (const entry of this.queue) entry.image.close();
+    this.queue=[];
+    this.nextPresent=null;
+    this.nextCapture=null;
   }
 
   ready(tick) {
     return this.frame?.tick===tick;
   }
 
-  capture(engine,request) {
-    if (this.pending||this.ready(engine.ticks)||this.phase==='error') return;
-    this.pending=this.paintNext(engine,request).finally(()=>{
-      this.pending=null;
+  get bufferDepth() {
+    const roundTrip=Math.max(this.frame?.requestMs??0,this.queue.at(-1)?.frame.requestMs??0);
+    return roundTrip>100?3:2;
+  }
+
+  capture(engine,request,{realtime=false,now=0}={}) {
+    // Cover the measured round trip when the browser uses a remote GPU server;
+    // retain a hard bound so a slow renderer cannot grow an unlimited backlog.
+    const roundTrip=Math.max(this.frame?.requestMs??60,this.queue.at(-1)?.frame.requestMs??0);
+    const capacity=Math.max(3,Math.min(8,Math.ceil(roundTrip/(1000/30))+1));
+    if ((!realtime&&this.pending)||realtime&&this.requests.size>=capacity||
+        (!realtime&&this.ready(engine.ticks))||this.phase==='error'||realtime&&now+1<(this.nextCapture??0)||
+        realtime&&this.queue.length>=this.bufferDepth+1) return;
+    if (realtime) {
+      // Refill after network jitter; once buffered, backpressure limits capture
+      // to presentation cadence instead of permanently losing the jitter buffer.
+      const period=1000/(this.queue.length<this.bufferDepth?40:30);
+      this.nextCapture=Math.max((this.nextCapture??now)+period,now);
+    }
+    const operation=this.paintNext(engine,request,realtime);
+    this.requests.add(operation);
+    this.pending=Promise.allSettled([...this.requests]);
+    operation.finally(()=>{
+      this.requests.delete(operation);
+      this.pending=this.requests.size?Promise.allSettled([...this.requests]):null;
       this.changed();
     });
   }
 
-  async paintNext(engine,request) {
+  async paintNext(engine,request,realtime=false) {
     const revision=this.revision;
     this.phase='waiting';
     this.changed();
     try {
       const frame=await request();
       const image=await createImageBitmap(frame.image);
+      let retained=false;
       try {
-        if (this.revision!==revision||frame.tick!==engine.ticks) return;
+        if (this.revision!==revision||(!realtime&&frame.tick!==engine.ticks)||
+            realtime&&(frame.tick>engine.ticks||engine.ticks-frame.tick>10||frame.capturedAt<this.lastPresentedAt)) return;
+        if (realtime) {
+          this.queue.push({image,frame});
+          this.queue.sort((a,b)=>a.frame.capturedAt-b.frame.capturedAt);
+          while (this.queue.length>this.bufferDepth+2) this.queue.shift().image.close();
+          retained=true;
+          return;
+        }
         this.paint(image,frame);
         this.frame=frame;
         this.phase='ready';
       } finally {
-        image.close();
+        if (!retained) image.close();
       }
     } catch {
       if (this.revision===revision) this.phase='error';
+    }
+  }
+
+  present(engine,now) {
+    if (!this.queue.length) return;
+    if (this.nextPresent==null) {
+      if (this.queue.length<this.bufferDepth) return;
+      this.nextPresent=now;
+    }
+    if (now+1<this.nextPresent) return;
+    this.nextPresent=Math.max(this.nextPresent+1000/30,now-1000/30);
+    while (this.queue.length) {
+      const {image,frame}=this.queue.shift();
+      try {
+        if (frame.capturedAt<this.lastPresentedAt||frame.tick>engine.ticks||engine.ticks-frame.tick>10) continue;
+        this.paint(image,frame);
+        this.lastPresentedAt=frame.capturedAt;
+        this.frame={...frame,presentedAt:now};
+        this.phase='ready';
+        this.changed();
+        return;
+      } finally { image.close(); }
     }
   }
 }

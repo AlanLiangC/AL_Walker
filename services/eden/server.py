@@ -300,6 +300,7 @@ def main():
     parser.add_argument("--profile", choices=[p.stem for p in sorted(PROFILES.glob("*.json"))], default="passthrough")
     parser.add_argument("--capacity", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--initial-episode")
+    parser.add_argument("--initial-renderer", choices=("original", "city-ue", "city-rtx", "city-path"))
     parser.add_argument("--gpu", action="append", default=[])
     parser.add_argument("--regen-gpu")
     parser.add_argument("--source", type=Path)
@@ -333,8 +334,10 @@ def main():
     launch = {"eden": "/eden", "view": "robot"}
     if args.initial_episode:
         launch["episode"] = args.initial_episode
+    if args.initial_renderer:
+        launch["renderer"] = args.initial_renderer
     async def launch_city(req):
-        selected = {key: req.query[key] for key in ("edenCompare", "edenDiagnostics", "view", "episode", "scene")
+        selected = {key: req.query[key] for key in ("edenCompare", "edenDiagnostics", "view", "episode", "scene", "renderer", "capture")
                     if key in req.query}
         return web.HTTPFound("/src/?" + urlencode(launch | selected))
 
