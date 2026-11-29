@@ -107,7 +107,7 @@ export class CityEngine {
     this.actors = this.world.advanceTraffic(this.actors,previous,this.time,dt,this.domain);
     const r = this.robot.radius;
     const contacts = new Set();
-    const objects = [...colliders,...this.actors.map(trafficBox)];
+    const objects = [...colliders,...this.actors.map(actor=>trafficBox(actor,!!this.world.layout?.authored))];
     for (const item of objects) {
       if (item.solid === false || contacts.has(item.id) || !intersects(item,next.x,next.z,r)) continue;
       contacts.add(item.id);
@@ -116,7 +116,8 @@ export class CityEngine {
       const code = ['car','bike','pedestrian'].includes(kind) ? 'collision-'+kind : 'collision-static';
       this.penalize(code,collisionLabels[kind],next);
     }
-    const out = next.x-r < bounds.x1 || next.x+r > bounds.x2 || next.z-r < bounds.z1 || next.z+r > bounds.z2;
+    const out = next.x-r < bounds.x1 || next.x+r > bounds.x2 || next.z-r < bounds.z1 || next.z+r > bounds.z2
+      || this.world.traversable?.(next.x,next.z,r)===false;
     if (out) {
       contacts.add('bounds');
       if (!this.contacts.has('bounds')) this.penalize('collision-static',collisionLabels.bounds,next);

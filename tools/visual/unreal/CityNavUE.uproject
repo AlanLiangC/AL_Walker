@@ -1,0 +1,12 @@
+{
+  "FileVersion": 3,
+  "Category": "Simulation",
+  "Description": "CityNav robot camera rendered by Unreal Engine",
+  "DisableEnginePluginsByDefault": true,
+  "Modules": [
+    {"Name": "CityNavUE", "Type": "Editor", "LoadingPhase": "PostEngineInit"}
+  ],
+  "Plugins": [
+    {"Name": "USDImporter", "Enabled": true}
+  ]
+}

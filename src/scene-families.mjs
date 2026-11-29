@@ -13,6 +13,7 @@ export const sceneFamilies = [
   { id:'office', name:'办公区街网', h:[0,2],v:[1,3], modes:['signal'], edge:'bike', surface:'paving', density:7, color:'#9eadba', facility:'commercial' },
   { id:'campus', name:'校园共享通道', h:[],v:[], modes:[], edge:'shared', surface:'paving', density:3, color:'#bcb197', facility:'school' },
   { id:'depot', name:'物流园出入口', h:[1],v:[0,2], modes:['stop','yield'], edge:'loading', surface:'concrete', density:5, color:'#a6a6a0', facility:'works' },
+  { id:'bistro', name:'餐馆街区', authored:true, edge:'crowd', surface:'paving', density:8, color:'#b4a58e', facility:'commercial' },
 ];
 
 export const sceneVariants = [
@@ -49,9 +50,9 @@ export const scenarios = [
 const pad=(n,width=2)=>String(n).padStart(width,'0');
 export const benchmarkVersion='citynav-urban-v1';
 export const challengeVersion='citynav-extreme-v1';
-export const sceneCatalog=sceneFamilies.flatMap((family,f) => sceneVariants.map((variant,v) => ({
+export const sceneCatalog=sceneFamilies.flatMap((family,f) => (family.authored?sceneVariants.slice(0,1):sceneVariants).map((variant,v) => ({
   id:family.id+'-'+pad(v+1),name:family.name+' · '+variant.name,family:family.id,familyName:family.name,
-  variant:v+1,split:v<6?'train':v<7?'validation':'test',seed:15023+f*24179+v*6271,
+  variant:v+1,split:family.authored?'test':v<6?'train':v<7?'validation':'test',seed:15023+f*24179+v*6271,
 })));
 
 export const episodeCatalog=sceneCatalog.flatMap((scene,index) => Array.from({length:20},(_,i) => {

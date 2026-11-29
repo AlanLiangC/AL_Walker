@@ -26,6 +26,13 @@ export function drawMap(canvas,scaleLabel,engine,mode) {
   const toY=z => (z-cz)*s+h/2;
   const area=(rect,fill) => {
     ctx.fillStyle=fill;
+    if (rect.polygon) {
+      ctx.beginPath();
+      for (const [i,[x,z]] of rect.polygon.entries()) ctx[i?'lineTo':'moveTo'](toX(x),toY(z));
+      ctx.closePath();
+      ctx.fill();
+      return;
+    }
     ctx.fillRect(toX(rect.x1),toY(rect.z1),(rect.x2-rect.x1)*s,(rect.z2-rect.z1)*s);
   };
   const grid=scan ? 2 : 10;
@@ -38,11 +45,21 @@ export function drawMap(canvas,scaleLabel,engine,mode) {
   if (layout) {
     for (const item of layout.zones) area(item,'#6c6351');
     for (const item of layout.water) area(item,'#3f7278');
-    for (const edge of layout.edges) {
-      const a=layout.nodes[edge.from],b=layout.nodes[edge.to];
-      area({x1:a.x-1.7,z1:a.z-1.7,x2:b.x+1.7,z2:b.z+1.7},'#64766c');
+    if (layout.authored) {
+      ctx.lineWidth=2.7*s;
+      ctx.strokeStyle='#64766c';
+      for (const path of layout.authored.sidewalks) {
+        ctx.beginPath();
+        for (const [i,[x,z]] of path.entries()) ctx[i?'lineTo':'moveTo'](toX(x),toY(z));
+        ctx.stroke();
+      }
+    } else {
+      for (const edge of layout.edges) {
+        const a=layout.nodes[edge.from],b=layout.nodes[edge.to];
+        area({x1:a.x-1.7,z1:a.z-1.7,x2:b.x+1.7,z2:b.z+1.7},'#64766c');
+      }
     }
-    for (const road of layout.roads) area(road,'#43504c');
+    for (const road of (layout.authored?.strips??layout.roads)) area(road,'#43504c');
     for (const lane of layout.cycleLanes) area(lane,'#487765');
     for (const crossing of layout.crossings) {
       const signal=engine.world.crossingSignal(engine.time,crossing).state;

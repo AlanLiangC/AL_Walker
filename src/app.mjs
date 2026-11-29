@@ -11,7 +11,7 @@ import { benchmarkVersion, challengeCatalog, challengeVersion, episodeCatalog, f
 import { describeUrbanEpisode } from './urban-episode.mjs';
 import { bindViewControls } from './view-controls.mjs';
 import { bindEdenView } from './eden-view.mjs';
-import { visualWeather } from './visual-state.mjs';
+import { visualScene,visualWeather } from './visual-state.mjs';
 
 const $=id => document.getElementById(id);
 const label=(id,text) => {
@@ -26,8 +26,9 @@ async function boot() {
   const source=document.body.hasAttribute('data-source');
   const query=new URLSearchParams(location.search);
   const scan=document.body.dataset.world==='scan' || source&&query.get('scene')==='scan';
+  const classic=source&&query.get('scene')==='classic-city';
   const initialEpisode=source ? findEpisode(query.get('episode'))?.id : null;
-  const engine=new CityEngine({ recordTrajectory:true,episodeId:scan?undefined:initialEpisode??'boulevard-01-e02' },
+  const engine=new CityEngine({ recordTrajectory:true,episodeId:scan||classic?undefined:initialEpisode??'boulevard-01-e02' },
     scan?alleyWorld:undefined);
   const sceneSwitch=$('scene-switch');
   if (scan) {
@@ -60,7 +61,8 @@ async function boot() {
 
   function updateEden(reset=false) {
     eden?.update({ view,mode,reset,episodeId:engine.world.episode?.id??engine.task.id,
-      sceneId:engine.world.episode?.sceneId,seed:engine.seed,robotId:engine.robotId,weather:visualWeather(engine.domain) });
+      sceneId:visualScene(engine.world),seed:engine.seed,robotId:engine.robotId,domain:engine.domain.id,
+      weather:visualWeather(engine.domain) });
   }
 
   function resetView() {
@@ -454,15 +456,17 @@ async function boot() {
     try {
       const camera=renderer.displayCamera(engine,'robot',null,{yaw:0,pitch:0,zoom:1});
       const session=renderedWorld&&(!method||method===renderedWorld.method)?renderedWorld:null;
-      const frame=style!==undefined?await eden.requestWorld(engine,camera,{method,style,styleSeed}):
+      const staged=method==='city-rtx'||method==='city-path'||method==='city-ue';
+      const frame=staged?await eden.requestPhoto(engine,camera,method,renderedStream??=crypto.randomUUID(),style):
+        style!==undefined?await eden.requestWorld(engine,camera,{method,style,styleSeed}):
         session?await eden.requestWorld(engine,camera,session):
           await eden.requestPhoto(engine,camera,method,renderedStream??=crypto.randomUUID());
       requireExternal();
       if (worldRevision!==revision||engine.ticks!==tick) throw new Error('渲染期间仿真状态已改变');
-      renderedLease={id:frame.key,tick,revision,method:frame.method};
+      renderedLease={id:frame.key,tick,revision,method:frame.method,style:staged?style:undefined};
       renderedWorld=frame.sessionId?{method:frame.method,sessionId:frame.sessionId,
         referenceSha256:frame.referenceSha256}:null;
-      return { observationId:frame.key,simTick:tick,camera,method:frame.method,renderMs:frame.renderMs,
+      return { observationId:frame.key,simTick:tick,camera,method:frame.method,renderMs:frame.renderMs,timings:frame.timings,
         image:frame.image,observation:policyObservation(),...(renderedWorld??{}) };
     } finally {
       renderedPending=false;
@@ -499,11 +503,11 @@ async function boot() {
         requireExternal();
         if (!observationId||observationId!==renderedLease?.id||renderedLease.tick!==engine.ticks||
             renderedLease.revision!==worldRevision) throw new Error('写实观测已失效');
-        const {method}=renderedLease;
+        const {method,style}=renderedLease;
         engine.advanceSteps(action,ticks);
         renderedLease=null;
         dirty=true;
-        return renderedObservation({method});
+        return renderedObservation({method,style});
       },
     }),
     policy:Object.freeze({
@@ -531,7 +535,11 @@ async function boot() {
     last=now;
     if (mode==='running') {
       let ticks;
-      if (eden?.clocked) {
+      if (eden?.paced) {
+        accumulator+=elapsed;
+        ticks=Number(accumulator>=STEP_SECONDS&&eden.readyAt(engine.ticks));
+        accumulator=Math.min(STEP_SECONDS,accumulator-ticks*STEP_SECONDS);
+      } else if (eden?.clocked) {
         accumulator=0;
         ticks=eden.readyAt(engine.ticks)?2:0;
       } else {

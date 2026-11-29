@@ -8,6 +8,9 @@ import os
 from pathlib import Path
 import re
 import ssl
+import subprocess
+import sys
+from urllib.parse import urlencode
 import uuid
 
 from aiohttp import web
@@ -137,7 +140,7 @@ class Service:
             "Access-Control-Allow-Headers": "Authorization, Content-Type",
             "Access-Control-Expose-Headers": (
                 "X-CityNav-Frame, X-CityNav-Tick, X-CityNav-Render-Ms, X-CityNav-Method, "
-                "X-CityNav-Session, X-CityNav-Reference"
+                "X-CityNav-Session, X-CityNav-Reference, Server-Timing"
             ),
         }
         if origin:
@@ -161,7 +164,8 @@ class Service:
             config["bitrate"] = bitrate
         if profile.get("direct") and (profile["backend"] == "regen" or self.world and self.world.stream):
             config["direct"] = True
-        return web.json_response(config | {"photo": self.args.photo_scene is not None})
+        return web.json_response(config | {"photo": any((self.args.photo_scene, self.args.photo_rtx,
+                                                         self.args.photo_rtx_catalog, self.args.photo_unreal))})
 
     async def health(self, req):
         profile, workers = self.renderer(req.query.get("renderer"))
@@ -295,6 +299,7 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--profile", choices=[p.stem for p in sorted(PROFILES.glob("*.json"))], default="passthrough")
     parser.add_argument("--capacity", type=int, choices=range(1, 5), default=4)
+    parser.add_argument("--initial-episode")
     parser.add_argument("--gpu", action="append", default=[])
     parser.add_argument("--regen-gpu")
     parser.add_argument("--source", type=Path)
@@ -307,6 +312,9 @@ def main():
     parser.add_argument("--photo-gpu", default="0")
     parser.add_argument("--photo-compute", choices=("OPTIX", "CUDA", "CPU"), default="OPTIX")
     parser.add_argument("--photo-generative", type=Path)
+    parser.add_argument("--photo-rtx", type=Path, help="Prepared CityNav OpenUSD scene directory")
+    parser.add_argument("--photo-rtx-catalog", type=Path, help="CityNav OpenUSD catalog runtime directory")
+    parser.add_argument("--photo-unreal", type=Path, help="Installed Unreal Engine root")
     parser.add_argument("--photo-model-gpu", default="0")
     parser.add_argument("--public-models", type=Path)
     parser.add_argument("--reference-world", action="store_true")
@@ -322,7 +330,15 @@ def main():
     app = web.Application(middlewares=[service.guard], client_max_size=64_000)
     app.on_startup.append(service.start)
     app.on_cleanup.append(service.cleanup)
-    app.router.add_get("/", lambda req: web.HTTPFound("/src/?eden=/eden&view=robot"))
+    launch = {"eden": "/eden", "view": "robot"}
+    if args.initial_episode:
+        launch["episode"] = args.initial_episode
+    async def launch_city(req):
+        selected = {key: req.query[key] for key in ("edenCompare", "edenDiagnostics", "view", "episode", "scene")
+                    if key in req.query}
+        return web.HTTPFound("/src/?" + urlencode(launch | selected))
+
+    app.router.add_get("/", launch_city)
     app.router.add_get("/src/", lambda req: web.FileResponse(REPO / "src/index.html"))
     app.router.add_get("/style.css", lambda req: web.FileResponse(REPO / "style.css"))
     app.router.add_get("/artillery.html", lambda req: web.FileResponse(REPO / "artillery.html"))
@@ -346,6 +362,7 @@ def main():
         app.router.add_route("OPTIONS", "/eden/world/{path}", service.config)
         app.on_cleanup.append(world.cleanup)
     photo_paths = (args.photo_blender, args.photo_scene, args.photo_style)
+    photos = []
     if any(photo_paths):
         if not all(path is not None and path.is_file() for path in photo_paths):
             parser.error("Photo requires Blender, a CityNav scene manifest and a style JSON")
@@ -355,16 +372,82 @@ def main():
             root = Path(os.environ.get("CITYNAV_EDEN_ROOT", REPO / ".eden"))
             public = args.public_models or root / "models/visual"
             generative = GenerativeRenderer(REPO, root, public, args.photo_generative, args.photo_model_gpu)
-        photo = PhotoRenderer(blender, REPO / "tools/visual/cycles-worker.py", scene, style, args.photo_gpu,
-                              args.photo_compute, generative)
-        app.router.add_get("/eden/photo/config", photo.config)
-        app.router.add_post("/eden/photo/frame", photo.frame)
+        command = (blender, "--background", "--factory-startup", "--threads", "4", "--python-exit-code", "1",
+                   "--python", REPO / "tools/visual/cycles-worker.py", "--", scene, style, args.photo_compute)
+        photos.append(PhotoRenderer(command, scene, style, args.photo_gpu, generative))
+    eden_root = Path(os.environ.get("CITYNAV_EDEN_ROOT", REPO / ".eden"))
+    junction = eden_root / "junction"
+    catalog = None
+    if args.photo_rtx_catalog or args.photo_unreal:
+        catalog = json.loads(subprocess.check_output(
+            ["node", REPO / "tools/visual/export-scene.mjs", "--catalog"], cwd=REPO, text=True))
+    if args.photo_rtx or args.photo_rtx_catalog:
+        if args.photo_rtx and args.photo_rtx_catalog:
+            parser.error("Select a prepared RTX scene or the RTX catalog")
+        worker = (sys.executable, REPO / "tools/visual/rtx-worker.py")
+        if args.photo_rtx_catalog:
+            runtime = args.photo_rtx_catalog.resolve()
+            if not runtime.is_dir():
+                parser.error("Missing RTX catalog runtime directory")
+            photo = PhotoRenderer((*worker, "--catalog", runtime), None, REPO / "assets/visual/rain-junction.json",
+                                  args.photo_gpu, backend="rtx", catalog=catalog)
+        else:
+            root = args.photo_rtx.resolve()
+            scene, style, stage = (root / name for name in ("scene.json", "style.json", "junction.usdc"))
+            if not all(path.is_file() for path in (scene, style, stage)):
+                parser.error("RTX renderer needs scene.json, style.json and junction.usdc")
+            photo = PhotoRenderer((*worker, stage), scene, style, args.photo_gpu, backend="rtx")
+        photo.env["PYTHONPATH"] = os.pathsep.join((str(junction / "python"), str(junction / "usd"),
+                                                  photo.env.get("PYTHONPATH", "")))
+        xdg = junction / "runtime"
+        xdg.mkdir(parents=True, exist_ok=True, mode=0o700)
+        photo.env["XDG_RUNTIME_DIR"] = str(xdg)
+        temp = junction.parent / "tmp"
+        temp.mkdir(parents=True, exist_ok=True)
+        photo.env.setdefault("TMPDIR", str(temp))
+        photo.env.setdefault("XDG_CACHE_HOME", str(junction.parent / "cache"))
+        photos.append(photo)
+    if args.photo_unreal:
+        editor = args.photo_unreal.resolve() / "Engine/Binaries/Linux/UnrealEditor"
+        runtime = eden_root / "unreal"
+        module = runtime / "project/Binaries/Linux/libUnrealEditor-CityNavUE.so"
+        if not os.access(editor, os.X_OK) or not module.is_file():
+            parser.error("Build the project-local Unreal bridge with tools/visual/prepare-ue.sh")
+        cli = (sys.executable, REPO / "tools/visual/unreal-worker.py", editor, runtime, junction)
+        photo = PhotoRenderer(cli, None, REPO / "assets/visual/rain-junction.json", args.photo_gpu,
+                              backend="unreal", catalog=catalog)
+        photo.env["PYTHONPATH"] = os.pathsep.join((str(junction / "usd"), photo.env.get("PYTHONPATH", "")))
+        temp = eden_root / "tmp"
+        temp.mkdir(parents=True, exist_ok=True)
+        photo.env.setdefault("TMPDIR", str(temp))
+        photos.insert(0, photo)
+    if photos:
+        methods = {method["id"]: photo for photo in photos for method in photo.profiles()}
+
+        async def photo_config(_):
+            first = photos[0]
+            return web.json_response({"scene": first.scene.get("scene"), "weather": first.weather,
+                                      "width": first.style["width"], "height": first.style["height"],
+                                      "backend": first.backend,
+                                      "methods": [method for photo in photos for method in photo.profiles()]})
+
+        async def photo_frame(req):
+            try:
+                state = await req.json()
+                method = state.get("method", "cycles")
+                photo = methods[method]
+            except (ValueError, AttributeError, KeyError, TypeError):
+                raise web.HTTPBadRequest(reason="invalid or unsupported CityNav render state")
+            return await photo.frame(req, state, method)
 
         async def stop_photo(_):
-            await photo.stop()
-            if generative:
-                await generative.stop()
+            for photo in photos:
+                await photo.stop()
+                if photo.generative:
+                    await photo.generative.stop()
 
+        app.router.add_get("/eden/photo/config", photo_config)
+        app.router.add_post("/eden/photo/frame", photo_frame)
         app.on_cleanup.append(stop_photo)
     app.router.add_route("OPTIONS", "/eden/{path}", service.config)
     app.router.add_route("OPTIONS", "/eden/photo/{path}", service.config)

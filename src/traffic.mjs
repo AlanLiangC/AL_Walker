@@ -76,7 +76,7 @@ export function advanceTraffic(actors, player, time, dt, domain) {
   });
 }
 
-export function trafficBox(actor) {
+export function trafficBox(actor, oriented=false) {
   const [width, length, height] = ({
     car:[1.85,4.05,1.55], van:[2.05,4.7,2.28], bike:[.68,1.85,1.75], pedestrian:[.52,.5,1.78],
   })[actor.kind];
@@ -84,6 +84,12 @@ export function trafficBox(actor) {
   const cosine = Math.abs(Math.cos(actor.yaw));
   const halfX = (width*cosine+length*sine)/2;
   const halfZ = (width*sine+length*cosine)/2;
-  return { id:actor.id, kind:actor.kind, x1:actor.x-halfX, x2:actor.x+halfX,
+  const area = { id:actor.id, kind:actor.kind, x1:actor.x-halfX, x2:actor.x+halfX,
     z1:actor.z-halfZ, z2:actor.z+halfZ, y:actor.y, height };
+  if (oriented) {
+    const s=Math.sin(actor.yaw),c=Math.cos(actor.yaw);
+    area.polygon=[[-width,-length],[width,-length],[width,length],[-width,length]].map(([x,z])=>
+      [actor.x+(x*c+z*s)/2,actor.z+(x*s-z*c)/2]);
+  }
+  return area;
 }

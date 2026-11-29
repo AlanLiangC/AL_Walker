@@ -1,0 +1,88 @@
+{
+  "asset": "bistro/exterior.usdc",
+  "looks": {
+    "daylight": {
+      "exposure": -0.66,
+      "shadowGamma": 1.16,
+      "midtoneGamma": 1.08,
+      "fillLux": 218,
+      "sideLux": 247,
+      "sidePitch": -14,
+      "skyIntensity": 2.31,
+      "gain": [
+        1.08,
+        1.012,
+        0.934
+      ],
+      "firstSideScale": 0.11,
+      "sideYawOffset": -27,
+      "blackPaintRoughness": 0.61,
+      "blackPaintAlbedo": [
+        0.027,
+        0.031,
+        0.034
+      ]
+    },
+    "rainy-night": {
+      "exposure": -1.29,
+      "shadowGamma": 1.075,
+      "midtoneGamma": 1.01,
+      "fillLux": 1.6,
+      "sideLux": 2.65,
+      "sidePitch": -18,
+      "skyIntensity": 0.12,
+      "gain": [
+        1.055,
+        1.0,
+        1.015
+      ],
+      "practicalLumens": 2400,
+      "legacyLampScale": 0.45,
+      "firstSideScale": 0.45,
+      "sideYawOffset": 10,
+      "pavingRoughness": 0.084,
+      "curbRoughness": 0.17,
+      "blackPaintRoughness": 0.61,
+      "blackPaintAlbedo": [
+        0.027,
+        0.031,
+        0.034
+      ]
+    }
+  },
+  "streetFixtures": [
+    {"position": [7.293, 4.162, 5.253], "range": 8.5},
+    {"position": [2.865, 4.168, 3.502], "range": 8.5},
+    {"position": [-1.783, 4.158, -7.548], "range": 8.5},
+    {"position": [-3.394, 6.401, -29.25], "range": 10},
+    {"position": [-13.492, 6.141, -18.26], "range": 10},
+    {"position": [-19.101, 6.098, -15.39], "range": 10},
+    {"position": [-28.37, 6.103, -23.907], "range": 10},
+    {"position": [-43.026, 4.909, -33.695], "range": 10},
+    {"position": [-45.623, 4.909, -27.509], "range": 10},
+    {"position": [-39.336, 6.077, -18.895], "range": 10},
+    {"position": [-32.271, 6.098, -11.501], "range": 10},
+    {"position": [33.221, 6.124, 20.411], "range": 10},
+    {"position": [39.141, 7.007, 37.066], "range": 10},
+    {"position": [48.012, 6.124, 21.605], "range": 10},
+    {"position": [14.371, 6.921, -32.133], "range": 10},
+    {"position": [28.25, 6.806, -55.047], "range": 10},
+    {"position": [28.839, 6.806, -66.507], "range": 10},
+    {"position": [-27.611, 6.098, -6.058], "range": 10},
+    {"position": [-21.438, 6.098, 1.941], "range": 10},
+    {"position": [62.077, 6.698, 54.314], "range": 10},
+    {"position": [53.289, 6.698, 38.558], "range": 10},
+    {"position": [34.527, 6.698, 30.111], "range": 10},
+    {"position": [12.503, 6.698, 13.854], "range": 10},
+    {"position": [-2.811, 6.698, 16.064], "range": 10},
+    {"position": [-3.341, 6.698, 7.441], "range": 10},
+    {"position": [-15.444, 6.698, 3.34], "range": 10},
+    {"position": [-33.309, 6.698, -29.183], "range": 10},
+    {"position": [56.163, 6.698, 29.315], "range": 10},
+    {"position": [78.924, 6.698, 54.972], "range": 10},
+    {"position": [5.977, 6.698, -34.014], "range": 10},
+    {"position": [-6.932, 6.69, -6.705], "range": 10},
+    {"position": [-0.053, 4.113, -11.575], "range": 8.5},
+    {"position": [11.737, 4.132, 6.701], "range": 8.5}
+  ]
+}

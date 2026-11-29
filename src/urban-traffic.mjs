@@ -1,6 +1,7 @@
-import { clamp, distance, intersects, randomSource } from './math.mjs';
+import { areaDistance, clamp, distance, heading, intersects, lerp, randomSource } from './math.mjs';
 
-const palette=['#c58758','#7e9bb1','#83958a','#d4c8b1','#ae776e','#8591a7'];
+export const trafficPalette=['#c58758','#7e9bb1','#83958a','#d4c8b1','#ae776e','#8591a7'];
+const palette=trafficPalette;
 const center=c=>[(c.x1+c.x2)/2,(c.z1+c.z2)/2];
 const streamOffsets=[-3,-2,-1,0,1,2,3];
 
@@ -111,8 +112,74 @@ function crossingStreams(layout,route,count,random) {
   return result;
 }
 
+function motionPath(points,lateral=0) {
+  const lane=points.map(([x,z],i)=>{
+    const [a,b]=points[Math.max(0,i-1)],[p,q]=points[Math.min(i+1,points.length-1)];
+    const length=Math.hypot(p-a,q-b);
+    return [x-(q-b)*lateral/length,z+(p-a)*lateral/length];
+  });
+  let length=0;
+  const segments=lane.slice(1).map((to,i)=>{
+    const from=lane[i],span=distance(from,to);
+    const segment={from,to,at:length,span,yaw:heading(from,to)};
+    length+=span;
+    return segment;
+  });
+  return {segments,length};
+}
+
+function pathDistance(segments,point) {
+  let at=0,nearest=Infinity;
+  for (const {from,to,at:start,span} of segments) {
+    const dx=to[0]-from[0],dz=to[1]-from[1];
+    const ratio=clamp(((point[0]-from[0])*dx+(point[1]-from[1])*dz)/(span*span),0,1);
+    const gap=distance(point,[lerp(from[0],to[0],ratio),lerp(from[1],to[1],ratio)]);
+    if (gap<nearest) {
+      at=start+span*ratio;
+      nearest=gap;
+    }
+  }
+  return at;
+}
+
+function authoredTracks(layout,scenario,rand) {
+  const road=layout.roads[0];
+  const motors=[false,true].flatMap((reverse,lane)=>{
+    const track=motionPath(reverse?road.path.toReversed():road.path,1.36);
+    const count=scenario.queueSize??Math.max(2,Math.round(scenario.density*2.05));
+    const stops=layout.crossings.map(crossing=>({
+      crossing,at:pathDistance(track.segments,crossing.center)-4.5,
+    }));
+    return Array.from({length:count},(_,i)=>({
+      ...track,id:'curve-'+lane+'-'+i,leader:'curve-'+lane+'-'+((i+1)%count),
+      kind:i%4===3?'van':'car',color:palette[(i+lane*2)%palette.length],
+      speed:3.65+rand()*.8,initial:track.length*(i+.26+lane*.17)/count,
+      stops,surfaceAt:layout.surfaceAt,
+    }));
+  });
+  const plazas=[
+    [[-21.0,-.4],[-23.0,-6.0],[-19.8,-10.0]],
+    [[-22.1,1.1],[-19.8,3.4]],
+    [[23.2,16.6],[29.1,18.7],[31.5,19.9]],
+    [[5.5,24.1],[9.8,25.8],[14.6,27.4]],
+  ];
+  const walkers=plazas.map((points,i)=>{
+    const lane=motionPath(points);
+    return {...lane,id:'bistro-walk-'+i,kind:'pedestrian',color:palette[i],
+      speed:.82+rand()*.32,initial:rand()*lane.length,bounce:true,stops:[],surfaceAt:layout.surfaceAt};
+  });
+  return [...motors,...walkers];
+}
+
 function place(track,progress,speed) {
   const offset=track.bounce&&progress>track.length ? track.length*2-progress : track.stream?Math.max(0,progress):progress;
+  if (track.segments) {
+    const segment=track.segments.findLast(section=>offset>=section.at)??track.segments[0];
+    const ratio=clamp((offset-segment.at)/segment.span,0,1);
+    const x=lerp(segment.from[0],segment.to[0],ratio),z=lerp(segment.from[1],segment.to[1],ratio);
+    return {id:track.id,kind:track.kind,color:track.color,x,z,y:track.surfaceAt(x,z),
+      yaw:segment.yaw+(track.bounce&&progress>track.length?Math.PI:0),progress,speed};
+  }
   const distanceAlong=track.start+track.dir*offset;
   const dir=track.bounce&&progress>track.length?-track.dir:track.dir;
   const [x,z]=track.axis===0?[distanceAlong,track.lane]:[track.lane,distanceAlong];
@@ -121,13 +188,14 @@ function place(track,progress,speed) {
 }
 
 function distanceToArea(player,area) {
-  return Math.hypot(player.x-clamp(player.x,area.x1,area.x2),player.z-clamp(player.z,area.z1,area.z2));
+  return areaDistance(area,player.x,player.z);
 }
 
 export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
   const rand=randomSource(seed^0x8cffc7);
-  const tracks=[...motors(layout,episode,scenario,rand),...walkers(layout,scenario,rand),
-    ...crossingStreams(layout,route,scenario.streams??0,rand)];
+  const tracks=layout.authored?authoredTracks(layout,scenario,rand):
+    [...motors(layout,episode,scenario,rand),...walkers(layout,scenario,rand),
+      ...crossingStreams(layout,route,scenario.streams??0,rand)];
   const indexes=new Map(tracks.map((track,i)=>[track.id,i]));
   return {
     population:{

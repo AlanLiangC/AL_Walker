@@ -1,6 +1,6 @@
 export const material = Object.freeze({
   plain:0, asphalt:1, paving:2, grass:3, brick:4, bark:5, concrete:6,
-  roadPaint:7, glass:8, enamel:9, metal:10, leaves:11, water:12, sign:13, emitter:14, streetlamp:15,
+  roadPaint:7, glass:8, enamel:9, metal:10, leaves:11, water:12, sign:13, emitter:14, streetlamp:15, streetBrick:28,
 });
 
 const filenames=['surfaces.webp','surface-relief.webp','leaves.webp','sky.jpg'];

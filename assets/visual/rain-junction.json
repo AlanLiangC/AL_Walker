@@ -1,0 +1,15 @@
+{
+  "weather": "night",
+  "width": 960,
+  "height": 540,
+  "sky": [0.49, 0.59, 0.76],
+  "skyIntensity": 4.5,
+  "horizonIntensity": 0.32,
+  "streetlightColor": [1.0, 0.74, 0.46],
+  "streetlightIntensity": 3600,
+  "headlightIntensity": 1000,
+  "wetRoadRoughness": 0.18,
+  "exposure": {"iso": 1600, "aperture": 2.0, "seconds": 0.025},
+  "storefronts": ["storefront/bistro-corner.usdz"],
+  "pathSamples": 32
+}

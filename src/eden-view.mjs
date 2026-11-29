@@ -1,8 +1,8 @@
 import { configuredEden,EdenSession } from './eden-session.mjs';
 import { guidance } from './navigation.mjs';
-import { PhotoView,photoProfile,renderPhoto } from './photo-view.mjs';
+import { PhotoView,photoProfile,photoSupports,renderPhoto } from './photo-view.mjs';
 import { worldProfile,worldContext,worldFrame } from './reference-world.mjs';
-import { referenceStyles } from './reference-styles.mjs';
+import { referenceStyles,resolveRtxLook } from './reference-styles.mjs';
 import { LiveObservation } from './live-observation.mjs';
 import { visualState } from './visual-state.mjs';
 
@@ -20,6 +20,7 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
   const layer=document.getElementById('eden-output');
   const draft=document.getElementById('eden-draft');
   const main=document.getElementById('eden-main');
+  const pairedDraft=document.createElement('canvas');
   const query=new URLSearchParams(location.search);
   const legacy=!!config&&query.get('edenLegacy')==='1';
   const benchmark=!!config&&query.has('renderBench');
@@ -31,14 +32,15 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
   const contexts=[draft,main].map(canvas=>canvas.getContext('2d',{alpha:false}));
   let mode='original',cameraMode='chase',runMode='ready',scene={},state='off',lastMeta=null;
   let times=[],originalTick=null,profile,world,stream;
-  let methods=[],customStyle='';
+  let methods=[],customStyle='',rtxLook;
   let reference=null,appearanceGeneration=0,pendingStyle=null,liveStarted=false;
   let externalLive=null;
+  const baselineMethods=()=>cameraMode==='robot'?(profile?.methods??[]).filter(method=>
+    (benchmark||method.interactive)&&photoSupports(method,scene)):[];
   const parallel=()=>cameraMode!=='overhead'&&(mode==='parallel'||query.has('edenCompare')&&
-    (liveReference()||regenSelected()||stepReference()));
-  const baselineAvailable=()=>cameraMode==='robot'&&(scan||
-    benchmark&&profile&&profile.scene===scene.sceneId&&profile.weather===scene.weather&&
-    profile.methods.some(method=>method.available));
+    (liveReference()||regenSelected()||stepReference()||showPhoto()&&
+      baselineMethods().some(method=>method.id===methodSelect.value&&method.interactive)));
+  const baselineAvailable=()=>cameraMode==='robot'&&(scan||baselineMethods().some(method=>method.available));
   const referenceAvailable=()=>cameraMode!=='overhead'&&methods.some(method=>method.available&&referenceMethod(method.id));
   const referenceMethod=id=>world?.methods.find(method=>method.id===id);
   const canShowPhoto=()=>runMode!=='external'&&(baselineAvailable()||referenceAvailable());
@@ -50,11 +52,14 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
   const projectedSelected=()=>showPhoto()&&methodSelect.value==='projected-photo';
   const projectedReference=()=>projectedSelected()&&reference?.method==='projected-photo';
   const photoLabel=scan?'实景闭环':'写实闭环';
-  async function requestPhoto(engine,camera,id,requestStream) {
+  async function requestPhoto(engine,camera,id,requestStream,look) {
     if (scan) return renderer.capturePhoto(engine.ticks,camera);
     const method=profile?.methods.find(item=>item.id===id);
-    if (!method?.available) throw new Error('当前写实渲染器不可用');
-    return renderPhoto(config,{...visualState(engine,camera),method:id,stream:requestStream},
+    const state=visualState(engine,camera);
+    if (!photoSupports(method,state)) {
+      throw new Error('当前场景或环境没有可用的写实渲染器');
+    }
+    return renderPhoto(config,{...state,method:id,stream:requestStream,look},
       AbortSignal.timeout((method.timeout+130)*1000));
   }
   const modelLabel=()=>lastMeta?.backend==='passthrough'?'回显':'写实';
@@ -64,19 +69,24 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
   const styleSelect=document.getElementById('reference-style');
   const prompt=document.getElementById('reference-prompt');
   const referenceStart=document.getElementById('reference-start');
+  const domainStyle=new Option('跟随仿真环境','domain');
+  styleSelect.add(domainStyle,1);
   styleSelect.append(...referenceStyles.map(([id,label])=>new Option(label,id)));
   photoButton.textContent=photoLabel;
+  const hasRtxLooks=()=>methods.find(method=>method.id===methodSelect.value)?.looks?.length>0;
   function updateReferenceStart() {
-    referenceStart.disabled=!prompt.value.trim()||photo.phase==='waiting';
+    referenceStart.disabled=photo.phase==='waiting'||(!prompt.value.trim()&&!(hasRtxLooks()&&styleSelect.value==='domain'));
   }
   function photoUpdated() {
     const withReference=!!referenceMethod(methodSelect.value)&&!regenSelected();
+    const withLook=hasRtxLooks();
     photoButton.hidden=!scan&&!methods.some(method=>method.available);
     photoButton.disabled=!canShowPhoto();
     methodSelect.hidden=!showPhoto()||methodSelect.options.length<2;
-    referenceControls.hidden=!showPhoto()||!withReference;
+    referenceControls.hidden=!showPhoto()||!(withReference||withLook);
+    domainStyle.hidden=!withLook;
     updateReferenceStart();
-    referenceStart.textContent=reference?'重新生成参考帧':'生成参考帧';
+    referenceStart.textContent=withLook?'应用场景风格':reference?'重新生成参考帧':'生成参考帧';
     if (!showPhoto()||regenSelected()) return;
     if (liveReference()&&photo.phase==='ready'&&!client.context) {
       client.start({...scene,cameraMode,referenceId:reference.sessionId,referenceSha256:reference.referenceSha256});
@@ -103,12 +113,20 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
         (photo.frame.renderMs>0?' · '+Math.round(photo.frame.renderMs)+' ms':''):
         withReference&&!reference?'输入场景风格并生成参考帧':photoLabel;
     if (photo.phase==='ready') {
-      const {tick,key,method,renderMs,capturedAt,captureMs,requestMs}=photo.frame;
-      emit('photo-present',{simTick:tick,frameId:key,method,renderMs,capturedAt,captureMs,requestMs,at:performance.now()});
+      const {tick,key,method,renderMs,timings,capturedAt,captureMs,requestMs,paired}=photo.frame;
+      emit('photo-present',{simTick:tick,frameId:key,method,renderMs,capturedAt,captureMs,requestMs,
+        timings,...(paired?{originalTick:tick}:{}),at:performance.now()});
     }
     onChange();
   }
-  const photo=new PhotoView(photoUpdated,image=>{
+  const photo=new PhotoView(photoUpdated,(image,frame)=>{
+    if (frame.paired) {
+      if (draft.width!==pairedDraft.width||draft.height!==pairedDraft.height) {
+        draft.width=pairedDraft.width;
+        draft.height=pairedDraft.height;
+      }
+      contexts[0].drawImage(pairedDraft,0,0);
+    }
     if (main.width!==image.width||main.height!==image.height) {
       main.width=image.width;
       main.height=image.height;
@@ -128,8 +146,9 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
   function options() {
     const before=methodSelect.value;
     const referenceMethods=world?.methods??[];
-    methods=benchmark?[...referenceMethods.filter(method=>method.id!=='projected-photo'||renderer.photoSupported),
-      ...(profile?.methods??[])]:referenceMethods.filter(method=>interactiveMethods.has(method.id)&&method.available);
+    const shown=benchmark?referenceMethods.filter(method=>method.id!=='projected-photo'||renderer.photoSupported):
+      referenceMethods.filter(method=>interactiveMethods.has(method.id)&&method.available);
+    methods=[...shown,...baselineMethods()];
     methodSelect.replaceChildren(...methods.map(method=>{
       const item=new Option(method.label+(method.available?'':'（未就绪）'),method.id);
       item.disabled=!method.available;
@@ -149,9 +168,11 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
     viewport.toggleAttribute('data-eden-parallel',sideBySide);
     layer.dataset.mode=sideBySide?'parallel':mode;
     layer.hidden=projectedReference()||!(sideBySide||lastMeta||showPhoto()&&photo.frame);
-    draft.nextElementSibling.textContent=sideBySide?'CityNav 原画 · 实时':'源帧';
+    const paired=sideBySide&&photo.frame?.paired;
+    draft.nextElementSibling.textContent=sideBySide?(paired?'CityNav 原画 · 第 '+photo.frame.tick+' 步':'CityNav 原画 · 实时'):'源帧';
     main.nextElementSibling.textContent=sideBySide&&stepReference()&&photo.frame?
       referenceMethod(methodSelect.value).label+' · 第 '+photo.frame.tick+' 步':
+      paired?methods.find(method=>method.id===photo.frame.method).label+' · 第 '+photo.frame.tick+' 步':
       lastMeta?(sideBySide?modelLabel():lastMeta.backend==='passthrough'?'回显':'增强'):
       runMode==='paused'?'增强已暂停':state==='fallback'?'增强暂不可用':'等待增强画面';
   }
@@ -240,18 +261,38 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
   }
   methodSelect.addEventListener('change',()=>{
     clearReference();
+    if (hasRtxLooks()) {
+      styleSelect.value=rtxLook??'domain';
+      prompt.value=referenceStyles.find(([id])=>id===rtxLook)?.[2]??'';
+    } else if (styleSelect.value==='domain') styleSelect.value='';
     if (showPhoto()) restart();
   });
   styleSelect.addEventListener('change',()=>{
-    prompt.value=referenceStyles.find(([id])=>id===styleSelect.value)?.[2]??customStyle;
+    prompt.setCustomValidity('');
+    prompt.value=styleSelect.value==='domain'?'':referenceStyles.find(([id])=>id===styleSelect.value)?.[2]??customStyle;
     updateReferenceStart();
   });
   prompt.addEventListener('input',()=>{
     customStyle=prompt.value;
     styleSelect.value='';
+    prompt.setCustomValidity('');
     updateReferenceStart();
   });
   referenceStart.addEventListener('click',()=>{
+    if (showPhoto()&&hasRtxLooks()) {
+      const followDomain=styleSelect.value==='domain';
+      const look=followDomain?undefined:resolveRtxLook(prompt.value);
+      if (!followDomain&&!look) {
+        prompt.setCustomValidity('请输入可映射的光照或天气，例如金色夕照、阴天、雨后湿路或薄雪。');
+        prompt.reportValidity();
+        return;
+      }
+      rtxLook=look;
+      stream=null;
+      photo.invalidate();
+      photoUpdated();
+      return;
+    }
     if (!showPhoto()||!referenceMethod(methodSelect.value)?.available||!prompt.value.trim()) return;
     clearReference();
     if (client?.context) client.stop();
@@ -291,16 +332,18 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
     update(next) {
       const startsDriving=runMode==='ready'&&next.mode==='running';
       const contextChanged=scene.episodeId!==next.episodeId||scene.seed!==next.seed||cameraMode!==next.view||
-        scene.weather!==next.weather||scene.robotId!==next.robotId||next.reset;
+        scene.weather!==next.weather||scene.domain!==next.domain||scene.robotId!==next.robotId||next.reset;
       const changed=contextChanged||runMode!==next.mode&&!startsDriving;
       if (contextChanged) {
         clearReference();
         externalLive?.close();
         externalLive=null;
       }
-      scene={ episodeId:next.episodeId,seed:next.seed,weather:next.weather,robotId:next.robotId,sceneId:next.sceneId };
+      scene={ episodeId:next.episodeId,seed:next.seed,weather:next.weather,domain:next.domain,
+        robotId:next.robotId,sceneId:next.sceneId };
       cameraMode=next.view;
       runMode=next.mode;
+      if (contextChanged) options();
       if (changed) restart();
     },
     invalidate() { if (mode!=='original'&&cameraMode!=='overhead') restart(); },
@@ -311,11 +354,14 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
       photoUpdated();
     },
     get clocked() { return showPhoto()&&!regenSelected()&&!projectedReference()&&(!liveSelected()||!liveStarted); },
+    get paced() { return showPhoto()&&['city-rtx','city-ue'].includes(methodSelect.value); },
     readyAt(tick) { return !liveSelected()&&photo.ready(tick); },
-    async requestPhoto(engine,camera,id,renderStream) {
+    async requestPhoto(engine,camera,id,renderStream,style) {
       await photo.pending;
       await profileReady;
-      return requestPhoto(engine,camera,id??'cycles',renderStream);
+      const look=style===undefined?undefined:resolveRtxLook(style);
+      if (style!==undefined&&!look) throw new Error('无法将风格映射为 RTX 环境');
+      return requestPhoto(engine,camera,id??'cycles',renderStream,look);
     },
     async requestWorld(engine,camera,request) {
       await photo.pending;
@@ -396,8 +442,23 @@ export function bindEdenView(renderer,onChange,{scan=false}={}) {
             return value;
           });
         } else if (baselineAvailable()) {
-          photo.capture(engine,()=>requestPhoto(engine,renderer.displayCamera(engine,cameraMode,sensor,view),
-            method,stream??=crypto.randomUUID()));
+          photo.capture(engine,async()=>{
+            const capturedAt=performance.now();
+            const camera=renderer.displayCamera(engine,cameraMode,sensor,view);
+            const paired=parallel();
+            if (paired) {
+              const {width,height}=profile.methods.find(item=>item.id===method);
+              renderer.renderDisplay(engine,camera,{width,height,showRobot:false,showRoute:false});
+              if (pairedDraft.width!==width||pairedDraft.height!==height) {
+                pairedDraft.width=width;
+                pairedDraft.height=height;
+              }
+              pairedDraft.getContext('2d',{alpha:false}).drawImage(renderer.canvas,0,0);
+            }
+            const requestedAt=performance.now();
+            const frame=await requestPhoto(engine,camera,method,stream??=crypto.randomUUID(),hasRtxLooks()?rtxLook:undefined);
+            return {...frame,paired,capturedAt,captureMs:requestedAt-capturedAt,requestMs:performance.now()-requestedAt};
+          });
         }
         return;
       }

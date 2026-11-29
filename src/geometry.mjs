@@ -262,7 +262,7 @@ function urbanTree(mesh,x,z,index,rng) {
   }
 }
 
-export function cityMesh() {
+export function cityMesh({streetKit=false}={}) {
   const m = new Mesh();
   const rng=randomSource(66);
   m.flat(-205,-180,205,180,-.083,'#8c9369',material.grass);
@@ -313,8 +313,8 @@ export function cityMesh() {
   for (const x of [-18.2,18.2]) m.flat(x-.10,x<0 ? -5.72 : .34,x+.10,x<0 ? -.34 : 5.72,.023,'#e3dfc5',material.roadPaint);
   for (const z of [-18.2,18.2]) m.flat(z<0 ? -5.72 : .34,z-.1,z<0 ? -.34 : 5.72,z+.1,.023,'#e3dfc5',material.roadPaint);
 
-  for (const building of buildings) architecture(m,building,rng);
-  for (const [index,[x,z]] of trees.entries()) urbanTree(m,x,z,index,rng);
+  for (const building of streetKit?[]:buildings) architecture(m,building,rng);
+  if (!streetKit) for (const [index,[x,z]] of trees.entries()) urbanTree(m,x,z,index,rng);
   streetDetails(m);
   for (const [x,z,w,h] of [[82,-13,12,32],[97,-25,18,24],[105,-49,15,44],[110,5,18,36],
       [128,-33,13,51],[132,15,22,27],[151,5,24,52],[119,31,12,34],[94,30,14,23],[-76,-36,12,27]]) {
@@ -335,7 +335,9 @@ export function cityMesh() {
     m.block(x-.21,y+2.37,z-.21,x+.21,y+3.14,z+.21,'#263f42');
     m.block(x-.15,y+2.30,z-.15,x+.15,y+2.39,z+.15,'#849593');
   }
-  for (const item of furniture) furnish(m,item);
+  for (const item of furniture) {
+    if (!streetKit||!['bench','planter','bin'].includes(item.kind)) furnish(m,item);
+  }
   return m;
 }
 

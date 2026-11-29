@@ -21,3 +21,22 @@ export const referenceStyles = [
   ['dry-night','暖色夜街',
     'Photoreal dry urban street at night. Warm street lighting, dark but readable shadows, matte dry asphalt, and realistic highlights on glass and metal.'],
 ];
+
+const lookTerms=[
+  ['rainy-night',/雨夜|night.{0,20}rain|rain.{0,20}night/i],
+  ['light-snow',/雪|snow/i],
+  ['morning-mist',/雾|mist|fog/i],
+  ['after-rain',/湿路|雨后|wet pavement|after rain/i],
+  ['golden-hour',/夕照|黄昏|日落|golden hour|sunset/i],
+  ['blue-hour',/暮色|蓝调|blue hour|twilight/i],
+  ['midday',/正午|中午|midday|noon/i],
+  ['overcast',/阴天|阴云|overcast|cloudy/i],
+  ['dry-night',/夜|night/i],
+  ['daylight',/白天|日光|晴|daylight|sunny/i],
+];
+
+export function resolveRtxLook(value) {
+  const text=value.trim();
+  return referenceStyles.find(([id,label,prompt])=>[id,label,prompt].includes(text))?.[0]??
+    lookTerms.find(([,terms])=>terms.test(text))?.[0];
+}

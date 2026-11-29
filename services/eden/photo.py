@@ -1,10 +1,12 @@
 """A persistent geometry renderer which consumes an immutable CityNav snapshot."""
 import asyncio
 from collections import deque
+from contextlib import nullcontext
 import json
 import math
 import os
 from pathlib import Path
+import signal
 import tempfile
 import uuid
 
@@ -16,47 +18,81 @@ def finite(value):
 
 
 class PhotoRenderer:
-    def __init__(self, blender, worker, scene, style, gpu, compute, generative=None):
-        self.command = (
-            str(blender), "--background", "--factory-startup", "--threads", "4", "--python-exit-code", "1",
-            "--python", str(worker), "--", str(scene), str(style), compute,
-        )
+    def __init__(self, command, scene, style, gpu, generative=None, *, backend="cycles", catalog=None):
+        self.command = tuple(map(str, command))
         self.env = {**os.environ, "CUDA_VISIBLE_DEVICES": gpu}
-        self.scene = json.loads(scene.read_text())
+        self.scene = json.loads(scene.read_text()) if scene else {}
         self.style = json.loads(style.read_text())
+        self.backend = backend
+        self.stream_png = backend != "cycles"
+        self.timeout = {"cycles": 120, "rtx": 300, "unreal": 900}[backend]
+        self.catalog = catalog
+        self.actor_keys = frozenset(catalog["actorKeys"] if catalog else self.scene.get("actors", ()))
+        self.weather = self.style.get("weather", "day")
+        self.instances = {actor["id"]: actor["mesh"] for actor in self.scene.get("instances", [])}
         self.generative = generative
         self.process = None
+        self.worker_dir = None
         self.lock = asyncio.Lock()
         self.recent_log = deque(maxlen=10)
 
-    async def config(self, _):
-        methods = [{"id": "cycles", "label": "Blender Cycles", "timeout": 120, "available": True}]
+    def profiles(self):
+        context = {"width": self.style["width"], "height": self.style["height"]}
+        if self.catalog:
+            context |= {key: self.catalog[key] for key in ("scenes", "domains", "looks")}
+            context["interactive"] = True
+        else:
+            context.update(scene=self.scene["scene"], weather=self.weather)
+        if self.stream_png and not self.catalog:
+            context |= {"episode": self.scene["episode"], "seed": self.scene["seed"], "interactive": True}
+        options = {
+            "rtx": [("city-rtx", "Omniverse RTX · 交互光追"), ("city-path", "Omniverse RTX · 路径追踪")],
+            "unreal": [("city-ue", "Unreal Engine 5 · Lumen")],
+            "cycles": [("cycles", "Blender Cycles")],
+        }
+        methods = [{"id": method, "label": label, "timeout": self.timeout, "available": True}
+                   for method, label in options[self.backend]]
         if self.generative:
             methods.extend(self.generative.profiles())
-        return web.json_response({
-            "scene": self.scene["scene"], "width": self.style["width"], "height": self.style["height"],
-            "weather": "day", "backend": "cycles", "methods": methods,
-        })
+        return [{**method, **context} for method in methods]
+
+    def valid_context(self, state):
+        if self.catalog:
+            look = state.get("look")
+            return (
+                isinstance(state["scene"], str) and self.catalog["episodes"].get(state["episodeId"]) == state["scene"]
+                and type(state["seed"]) is int and 0 <= state["seed"] <= 0xFFFFFFFF
+                and state["domain"] in self.catalog["domains"]
+                and (look is None or look in self.catalog["looks"])
+                and len(state["signals"]) <= 256 and all(type(v) is bool for v in state["signals"].values())
+            )
+        return (
+            state["scene"] == self.scene["scene"] and state["weather"] == self.weather
+            and (not self.stream_png or (state["episodeId"], state["seed"]) == (self.scene["episode"], self.scene["seed"]))
+            and all(type(state["signals"][p["crossing"]]) is bool for p in self.scene["posts"])
+        )
 
     def valid(self, state):
         try:
             camera = state["camera"]
             eye, target = camera["eye"], camera["target"]
             return (
-                state["scene"] == self.scene["scene"] and state["weather"] == "day"
+                self.valid_context(state)
                 and type(state["tick"]) is int and state["tick"] >= 0
                 and len(eye) == len(target) == 3 and all(finite(v) for v in [*eye, *target]) and eye != target
                 and finite(camera["fov"]) and 20 <= camera["fov"] <= 150
                 and finite(camera["far"]) and 1 < camera["far"] <= 300
                 and len(state["actors"]) <= 500 and len({a["id"] for a in state["actors"]}) == len(state["actors"])
-                and all(isinstance(a["id"], str) and 0 < len(a["id"]) <= 100 and a["mesh"] in self.scene["actors"]
+                and all(isinstance(a["id"], str) and 0 < len(a["id"]) <= 100 and a["mesh"] in self.actor_keys
+                        and (not self.stream_png or self.catalog or self.instances.get(a["id"]) == a["mesh"])
                         and all(finite(a[key]) for key in ("x", "y", "z", "yaw"))
                         and ((type(a["stride"]) is int and -2 <= a["stride"] <= 2) if a["mesh"].startswith("pedestrian:")
                              else "stride" not in a)
+                        and (not self.stream_png or not a["mesh"].startswith("pedestrian:") or
+                             type(a["walkPose"]) is int and 0 <= a["walkPose"] <= 8)
                         for a in state["actors"])
-                and all(type(state["signals"][p["crossing"]]) is bool for p in self.scene["posts"])
             )
-        except (KeyError, TypeError, IndexError, OverflowError):
+        except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
             return False
 
     async def read_reply(self):
@@ -64,60 +100,85 @@ class PhotoRenderer:
             if line.startswith(b"CITYNAV "):
                 return json.loads(line[8:])
             self.recent_log.append(line.decode(errors="replace").strip())
-        raise RuntimeError("Blender exited: " + " ".join(self.recent_log))
+        raise RuntimeError("Renderer exited: " + " ".join(self.recent_log))
 
     async def start(self):
         if self.process is None:
             self.recent_log.clear()
+            env = self.env
+            if self.catalog:
+                self.worker_dir = tempfile.TemporaryDirectory(prefix=f"citynav-{self.backend}-", dir=self.env["TMPDIR"])
+                env = {**env, "CITYNAV_STAGE_DIR": self.worker_dir.name}
             self.process = await asyncio.create_subprocess_exec(
-                *self.command, env=self.env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
+                *self.command, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=None if self.stream_png else asyncio.subprocess.STDOUT,
+                start_new_session=self.backend == "unreal",
             )
             if not (await self.read_reply()).get("ready"):
-                raise RuntimeError("Blender did not initialize")
+                raise RuntimeError("Renderer did not initialize")
 
     async def stop(self):
         if self.process is not None:
             if self.process.returncode is None:
-                try:
-                    self.process.kill()
-                except ProcessLookupError:
-                    pass
+                if self.backend == "unreal":
+                    self.process.stdin.close()
+                    try:
+                        await asyncio.wait_for(self.process.wait(), 8)
+                    except TimeoutError:
+                        try:
+                            os.killpg(self.process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                else:
+                    try:
+                        self.process.kill()
+                    except ProcessLookupError:
+                        pass
             await self.process.wait()
             self.process = None
+        if self.worker_dir:
+            self.worker_dir.cleanup()
+            self.worker_dir = None
 
-    async def frame(self, req):
+    async def frame(self, req, state, method):
         try:
-            state = await req.json()
-            key, method = state["key"], state.get("method", "cycles")
-            methods = self.generative.style["methods"] if self.generative else {}
+            key = state["key"]
             stream = state.get("stream", key)
-            if (str(uuid.UUID(key)) != key or str(uuid.UUID(stream)) != stream
-                    or (method != "cycles" and method not in methods) or not self.valid(state)):
+            if str(uuid.UUID(key)) != key or str(uuid.UUID(stream)) != stream or not self.valid(state):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
             raise web.HTTPBadRequest(reason="invalid or unsupported CityNav render state")
-        enhanced = method != "cycles"
+        enhanced = not self.stream_png and method != "cycles"
         if enhanced and not self.generative.available(method):
             raise web.HTTPServiceUnavailable(reason="local renderer weights or runtime are missing")
         async with self.lock:
-            with tempfile.TemporaryDirectory(prefix="citynav-photo-") as directory:
-                target = Path(directory) / "frame.png"
+            with (nullcontext() if self.stream_png else tempfile.TemporaryDirectory(prefix="citynav-photo-")) as directory:
+                target = Path(directory) / "frame.png" if directory else None
                 try:
-                    async with asyncio.timeout(120):
+                    async with asyncio.timeout(self.timeout):
                         await self.start()
-                        job = {"state": state, "output": str(target), "id": key, "controls": enhanced}
+                        job = {"state": {**state, "stream": stream}, "id": key, "method": method}
+                        if target is not None:
+                            job.update(output=str(target), controls=enhanced)
                         self.process.stdin.write((json.dumps(job, allow_nan=False) + "\n").encode())
                         await self.process.stdin.drain()
                         result = await self.read_reply()
                         if result.get("id") != key or "error" in result:
-                            raise RuntimeError(result.get("error", "unexpected Blender response"))
-                        data = target.read_bytes()
-                except (OSError, RuntimeError, TimeoutError, asyncio.CancelledError) as error:
+                            raise RuntimeError(result.get("error", "unexpected renderer response"))
+                        if result.get("invalid"):
+                            raise web.HTTPBadRequest(reason="CityNav actor or signal does not match the selected episode")
+                        if self.stream_png:
+                            length = result.get("bytes")
+                            if type(length) is not int or not 0 < length <= 32 * 1024 * 1024:
+                                raise RuntimeError("invalid PNG size from renderer")
+                            data = await self.process.stdout.readexactly(length)
+                        else:
+                            data = target.read_bytes()
+                except (OSError, RuntimeError, TimeoutError, asyncio.IncompleteReadError, asyncio.CancelledError) as error:
                     await self.stop()
                     if isinstance(error, asyncio.CancelledError):
                         raise
-                    req.app.logger.error("Cycles renderer failed: %s", error)
+                    req.app.logger.error("%s renderer failed: %s", method, error)
                     raise web.HTTPServiceUnavailable(reason="scene renderer failed")
                 if enhanced:
                     try:
@@ -133,7 +194,10 @@ class PhotoRenderer:
                             raise
                         req.app.logger.error("%s renderer failed: %s", method, error)
                         raise web.HTTPServiceUnavailable(reason=f"{method} renderer failed")
-        return web.Response(body=data, content_type="image/png", headers={
+        headers = {
             "X-CityNav-Frame": key, "X-CityNav-Tick": str(state["tick"]),
             "X-CityNav-Method": method, "X-CityNav-Render-Ms": f'{result["ms"]:.1f}',
-        })
+        }
+        if "timings" in result:
+            headers["Server-Timing"] = ", ".join(f"{name};dur={ms}" for name, ms in result["timings"].items())
+        return web.Response(body=data, content_type="image/png", headers=headers)

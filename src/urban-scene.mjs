@@ -1,4 +1,5 @@
 import { box } from './city.mjs';
+import { authoredStreet } from './authored-street.mjs';
 import { clamp, distance, randomSource } from './math.mjs';
 import { findScene, sceneFamilies, sceneVariants } from './scene-families.mjs';
 
@@ -208,6 +209,12 @@ export function getUrbanScene(sceneId) {
   if (!scene) throw new RangeError('未知城市场景 '+sceneId);
   const family=sceneFamilies.find(item=>item.id===scene.family);
   const variant=sceneVariants[scene.variant-1];
+  if (family.authored) {
+    const result=authoredStreet(scene,family,variant);
+    result.routes=makeRoutes(result.nodes,result.edges,scene.seed);
+    cache.set(sceneId,result);
+    return result;
+  }
   const rand=randomSource(scene.seed);
   const xs=[-50,-26,0,26,50].map(x=>x*variant.stretch[0]+(rand()-.5)*3.5);
   const zs=[-39,-13,13,39].map(z=>z*variant.stretch[1]+(rand()-.5)*3.5);

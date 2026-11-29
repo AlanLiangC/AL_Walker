@@ -9,6 +9,14 @@ export async function photoProfile(config) {
   if ((await jsonConfig(config,'/config')).photo) return jsonConfig(config,'/photo/config');
 }
 
+export function photoSupports(method,context) {
+  const scene=context.sceneId??context.scene;
+  return !!method?.available&&(method.scenes?
+    method.scenes.includes(scene)&&method.domains.includes(context.domain):
+    method.scene===scene&&method.weather===context.weather&&
+      (method.episode===undefined||method.episode===context.episodeId&&method.seed===context.seed));
+}
+
 export async function renderPhoto(config,state,signal) {
   const key=crypto.randomUUID();
   const headers={'Content-Type':'application/json'};
@@ -22,7 +30,10 @@ export async function renderPhoto(config,state,signal) {
       method!==state.method) {
     throw Error('渲染帧与仿真状态不匹配');
   }
-  return { key,tick:state.tick,method,renderMs:Number(res.headers.get('X-CityNav-Render-Ms')),image:await res.blob() };
+  const timings=Object.fromEntries([...(res.headers.get('Server-Timing')??'').matchAll(/(\w+);dur=([\d.]+)/g)]
+    .map(([,name,value])=>[name,Number(value)]));
+  return { key,tick:state.tick,method,renderMs:Number(res.headers.get('X-CityNav-Render-Ms')),
+    timings,image:await res.blob() };
 }
 
 export class PhotoView {
@@ -61,7 +72,7 @@ export class PhotoView {
       const image=await createImageBitmap(frame.image);
       try {
         if (this.revision!==revision||frame.tick!==engine.ticks) return;
-        this.paint(image);
+        this.paint(image,frame);
         this.frame=frame;
         this.phase='ready';
       } finally {

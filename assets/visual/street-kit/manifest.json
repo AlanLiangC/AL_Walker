@@ -1,0 +1,74 @@
+{
+  "apartments": {
+    "dimensions": [
+      6.660000801086426,
+      6.660000324249268,
+      10.449999809265137
+    ],
+    "triangles": 113329,
+    "file": "apartments.usdc"
+  },
+  "corner-apartments": {
+    "dimensions": [
+      9.65999984741211,
+      6.660000801086426,
+      13.449999809265137
+    ],
+    "triangles": 188083,
+    "file": "corner-apartments.usdc"
+  },
+  "rowhouses": {
+    "dimensions": [
+      9.65999984741211,
+      6.660000801086426,
+      7.450000286102295
+    ],
+    "triangles": 96784,
+    "file": "rowhouses.usdc"
+  },
+  "tree": {
+    "dimensions": [
+      2.9268412590026855,
+      4.29574728012085,
+      4.569646835327148
+    ],
+    "triangles": 55000,
+    "file": "tree.usdc"
+  },
+  "bench": {
+    "dimensions": [
+      2.45219087600708,
+      0.6703939437866211,
+      0.8669141530990601
+    ],
+    "triangles": 12500,
+    "file": "bench.usdc"
+  },
+  "bin": {
+    "dimensions": [
+      0.7780094742774963,
+      0.556289792060852,
+      0.9061599969863892
+    ],
+    "triangles": 6428,
+    "file": "bin.usdc"
+  },
+  "lamp": {
+    "dimensions": [
+      0.38649314641952515,
+      0.8067892789840698,
+      1.675041913986206
+    ],
+    "triangles": 20338,
+    "file": "lamp.usdc"
+  },
+  "planter": {
+    "dimensions": [
+      0.7011570334434509,
+      0.6573866009712219,
+      0.8411787152290344
+    ],
+    "triangles": 69806,
+    "file": "planter.usdc"
+  }
+}

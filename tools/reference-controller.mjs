@@ -1,11 +1,16 @@
 import { CityEngine } from '../src/engine.mjs';
-import { clamp, contains, heading, wrap } from '../src/math.mjs';
+import { areaDistance, clamp, contains, distance, heading, wrap } from '../src/math.mjs';
 
 function segmentCrossings(route,world) {
   return route.segments.map(segment=>{
     const [a,b]=segment.from,[u,v]=segment.to;
     const horizontal=b===v;
     return world.crossings.filter(c=>{
+      if (c.routeEndpoints) {
+        const [from,to]=c.routeEndpoints;
+        return (distance(from,[a,b])<.01&&distance(to,[u,v])<.01)
+          || (distance(from,[u,v])<.01&&distance(to,[a,b])<.01);
+      }
       const x=(c.x1+c.x2)/2,z=(c.z1+c.z2)/2;
       return horizontal ? Math.abs(z-b)<.25&&x>Math.min(a,u)&&x<Math.max(a,u)
         : Math.abs(x-a)<.25&&z>Math.min(b,v)&&z<Math.max(b,v);
@@ -14,6 +19,7 @@ function segmentCrossings(route,world) {
 }
 
 function crossingOccupied(c,actors) {
+  if (c.polygon) return actors.some(actor=>actor.kind!=='pedestrian'&&areaDistance(c,actor.x,actor.z)<2.45);
   const horizontalRoad=c.x2-c.x1<c.z2-c.z1;
   return actors.some(actor=>{
     if (actor.kind==='pedestrian') return false;
@@ -54,9 +60,10 @@ function routeAction(engine,segment,crossings) {
     const horizontal=Math.abs(course[0])>.5;
     const along=horizontal?p.x:p.z;
     const dir=horizontal?course[0]:course[1];
+    const projection=c.polygon?.map(([x,z])=>(x-p.x)*course[0]+(z-p.z)*course[1]);
     const [minimum,maximum]=horizontal?[c.x1,c.x2]:[c.z1,c.z2];
-    const ahead=dir>0?minimum-along:along-maximum;
-    const after=dir>0?along-maximum:minimum-along;
+    const ahead=projection?Math.min(...projection):dir>0?minimum-along:along-maximum;
+    const after=projection?-Math.max(...projection):dir>0?along-maximum:minimum-along;
     if (after>.4||ahead>3) continue;
     desired=Math.min(desired,c.speed-.09);
     if (ahead<=0) continue;

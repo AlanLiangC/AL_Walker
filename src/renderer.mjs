@@ -85,7 +85,8 @@ function* crossingLamps(engine,world) {
     if (!crossing||crossing.mode==='stop'||crossing.mode==='yield') continue;
     const walk=(world?.crossingSignal??crossingSignal)(engine.time,crossing).state==='walk';
     const y=(world?.surfaceAt??surfaceAt)(x,z);
-    yield {x,z,walk,high:y+(world?.layout?2.40:2.83),low:y+(world?.layout?2.12:2.44)};
+    yield {x,z,walk,high:y+(world?.layout?.authored?2.45:world?.layout?2.40:2.83),
+      low:y+(world?.layout?.authored?2.18:world?.layout?2.12:2.44)};
   }
 }
 
@@ -176,8 +177,12 @@ export class CityRenderer {
     if (this.urbanCity) this.gl.deleteBuffer(this.urbanCity.buffer);
     this.layout=layout;
     this.urbanCity=layout ? this.upload(urbanMesh(layout,{semantic:true})) : null;
-    this.urbanLanterns=layout ? new Float32Array(Array.from({length:streetLamps.length},(_,i)=>
-      layout.lamps[i] ? [layout.lamps[i][0],4.51,layout.lamps[i][1]-.25] : [0,-1000,0]).flat()) : null;
+    this.urbanLanterns=layout ? new Float32Array(Array.from({length:streetLamps.length},(_,i)=>{
+      const lamp=layout.lamps[i];
+      if (!lamp) return [0,-1000,0];
+      const [x,z]=lamp;
+      return [x,layout.surfaceAt(x,z)+4.51,z-.25];
+    }).flat()) : null;
   }
 
   pathBuffer(task,world) {

@@ -1,11 +1,11 @@
 import { OPEN_SPEED } from './rules.mjs';
-import { contains, clamp } from './math.mjs';
+import { areaDistance, contains } from './math.mjs';
 import { benchmarkVersion, challengeVersion, findEpisode, scenarios } from './scene-families.mjs';
 import { getUrbanScene } from './urban-scene.mjs';
 import { trafficThreat, urbanSignal, urbanTraffic } from './urban-traffic.mjs';
 
 const restrictionText={ 'work-zone':'围挡内施工区','loading-zone':'装卸作业区' };
-const zoneDistance=(actor,box)=>Math.hypot(actor.x-clamp(actor.x,box.x1,box.x2),actor.z-clamp(actor.z,box.z1,box.z2));
+const zoneDistance=(actor,box)=>areaDistance(box,actor.x,actor.z);
 
 function trackRule(engine,code,active,dt,threshold,player,detail) {
   const before=engine.ruleExposure[code]??0;
@@ -28,7 +28,7 @@ function checkUrbanRules(engine,player,actors,dt) {
   const {x,z}=player;
   const inside=area=>contains(area,x,z);
   const crossing=world.crossings.find(inside);
-  const road=world.layout.roads.find(inside);
+  const road=world.layout.roadAt ? world.layout.roadAt(x,z) : world.layout.roads.find(inside);
   const lane=world.layout.cycleLanes.some(inside)&&!crossing;
   const restricted=world.layout.restricted.find(inside);
   const speedZone=world.layout.zones.find(inside);
@@ -92,7 +92,7 @@ export function urbanEpisode(episodeId,seedOverride) {
   };
   return {
     id:'urban',episode:{ ...episode,routeIndex },scenario,layout,tasks:[task],bounds:layout.bounds,colliders:layout.colliders,
-    crossings:layout.crossings,surfaceAt:layout.surfaceAt,paved:()=>true,goalRadius:1.18,
+    crossings:layout.crossings,surfaceAt:layout.surfaceAt,traversable:layout.traversable,paved:()=>true,goalRadius:1.18,
     crossingSignal:(time,crossing)=>urbanSignal(time,crossing,phase),
     checkRules:checkUrbanRules,...urbanTraffic(layout,episode,scenario,seed,phase,route),
   };

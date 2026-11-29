@@ -1,0 +1,2 @@
+*.usdc filter=lfs diff=lfs merge=lfs -text
+artillery.html filter=lfs diff=lfs merge=lfs -text
