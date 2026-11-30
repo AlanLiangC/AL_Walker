@@ -1,51 +1,402 @@
 import { box } from './city.mjs';
-import { randomSource } from './math.mjs';
+import { clamp, randomSource } from './math.mjs';
 
-export const urbanDesignVersion='urban-district-v2';
+export const urbanDesignVersion='urban-district-v3';
 
-// Traffic lanes, crossings and the navigation graph remain authoritative. The
-// new parcels live between them and are also used by the collision world.
-export function designUrbanBlocks(family,scene,xs,zs,roads,detail) {
-  if (!['commercial','transit','clinic','market','works'].includes(family.facility)) return detail;
+const rect=(x,z,w,d)=>box(x-w/2,z-d/2,x+w/2,z+d/2);
+const pick=(items,rand)=>items[Math.floor(rand()*items.length)];
+
+const palettes={
+  commercial:['#b8b0a2','#b19f91','#a7aca8','#c3b6a4','#9ea6ae'],
+  transit:['#a4aeb8','#b3b6b8','#99a5b1','#bab8b0'],
+  clinic:['#bec4c2','#b4bcba','#c5c7c4','#adb7b8'],
+  market:['#c7ac92','#be9c82','#c9b69b','#b4937a'],
+  works:['#aba598','#9d9b94','#b5aa98','#8f9396'],
+  school:['#c2a588','#b69278','#c7b39b','#a89886'],
+  park:['#b8b49f','#adb5a0','#c2b8a3','#a4ae9b'],
+  water:['#b3c0be','#c0bdb2','#a4b5b8','#c4b7a3'],
+};
+
+function boxesOverlap(a,b,margin=0) {
+  return a.x1-margin<b.x2&&a.x2+margin>b.x1&&a.z1-margin<b.z2&&a.z2+margin>b.z1;
+}
+
+function pointToBoxDist(px,pz,b) {
+  const dx=px<b.x1?b.x1-px:px>b.x2?px-b.x2:0;
+  const dz=pz<b.z1?b.z1-pz:pz>b.z2?pz-b.z2:0;
+  return Math.hypot(dx,dz);
+}
+
+// Exact distance from an axis-aligned segment [a,b] to an axis-aligned box.
+function segmentToBoxDist(a,b,area) {
+  if (Math.abs(a.x-b.x)<1e-6) {
+    const x=a.x, zLo=Math.min(a.z,b.z), zHi=Math.max(a.z,b.z);
+    const dx=x<area.x1?area.x1-x:x>area.x2?x-area.x2:0;
+    const dz=zHi<area.z1?area.z1-zHi:zLo>area.z2?zLo-area.z2:0;
+    return Math.hypot(dx,dz);
+  }
+  if (Math.abs(a.z-b.z)<1e-6) {
+    const z=a.z, xLo=Math.min(a.x,b.x), xHi=Math.max(a.x,b.x);
+    const dx=xHi<area.x1?area.x1-xHi:xLo>area.x2?xLo-area.x2:0;
+    const dz=z<area.z1?area.z1-z:z>area.z2?z-area.z2:0;
+    return Math.hypot(dx,dz);
+  }
+  // General fallback for non-orthogonal segments.
+  const len=Math.hypot(b.x-a.x,b.z-a.z), steps=Math.max(1,Math.ceil(len/.4));
+  let best=Infinity;
+  for (let i=0;i<=steps;i++) {
+    const t=i/steps;
+    best=Math.min(best,pointToBoxDist(a.x+(b.x-a.x)*t,a.z+(b.z-a.z)*t,area));
+  }
+  return best;
+}
+
+function subtractBox(parcels,cut,minSpan=3.8) {
+  return parcels.flatMap(p=>{
+    if (!boxesOverlap(p,cut,0)) return [p];
+    const parts=[
+      {...p,x2:Math.min(p.x2,cut.x1)},
+      {...p,x1:Math.max(p.x1,cut.x2)},
+      {...p,x1:Math.max(p.x1,cut.x1),x2:Math.min(p.x2,cut.x2),z2:Math.min(p.z2,cut.z1)},
+      {...p,x1:Math.max(p.x1,cut.x1),x2:Math.min(p.x2,cut.x2),z1:Math.max(p.z1,cut.z2)},
+    ];
+    return parts.filter(q=>q.x2-q.x1>=minSpan&&q.z2-q.z1>=minSpan);
+  });
+}
+
+// Traffic lanes, crossings and the navigation graph remain authoritative.
+// Parcels, pocket plazas, alleys, curbside bays and dense street furniture
+// live strictly outside every walkway, crossing and driving corridor.
+export function designUrbanBlocks(family,scene,xs,zs,roads,graph,bounds,detail) {
   const random=randomSource(scene.seed^0x6ad321);
+  const { nodes,edges,crossings,barriers,restricted,plazas=[],medians=[] }=graph;
   const buildings=[];
-  const clearance=3.2;
+  const trees=[];
+  const props=[];
+  const water=[...(detail.water??[])];
+  const zones=[...(detail.zones??[])];
+  const alleyEdges=edges.filter(e=>e.alley||e.plaza);
+
+  const openFacility=['park','water'].includes(family.facility);
+  const semiOpen=['school','market'].includes(family.facility)&&family.id!=='school';
+  const parcelInset=family.id==='oldtown'?2.75:family.id==='market'?2.9:3.1;
+  const wallPalette=palettes[family.facility]??palettes.commercial;
+
+  // Build carved building parcels across all 12 synthetic families.
   for (let j=0;j<zs.length-1;j++) for (let i=0;i<xs.length-1;i++) {
-    let parcels=[box(xs[i]+clearance,zs[j]+clearance,xs[i+1]-clearance,zs[j+1]-clearance)];
+    const blockId=j*(xs.length-1)+i;
+    const x1=xs[i]+parcelInset, z1=zs[j]+parcelInset;
+    const x2=xs[i+1]-parcelInset, z2=zs[j+1]-parcelInset;
+    if (x2-x1<4.2||z2-z1<4.2) continue;
+
+    // Keep open scenic quadrants in parks / waterfront / campus plazas.
+    const isParkOpen=openFacility&&((i+j+scene.variant)%3!==0);
+    const isWaterBasin=family.facility==='water'&&j===zs.length-2&&i%2===1;
+    const isCampusOpen=family.id==='campus'&&((i+j+scene.variant)%3===1);
+    if (isWaterBasin) {
+      const basin=box(x1+1.5,z1+1.5,x2-1.5,z2-1.5);
+      if (basin.x2-basin.x1>=4&&basin.z2-basin.z1>=4&&
+        !roads.some(r=>boxesOverlap(basin,r,1.8))&&
+        !alleyEdges.some(e=>segmentToBoxDist(nodes[e.from],nodes[e.to],basin)<1.8)) {
+        water.push({...basin,kind:'water',height:.3});
+        continue;
+      }
+    }
+    if (isParkOpen||isCampusOpen) {
+      // Leave green courtyard / lawn with grove trees instead of solid buildings.
+      continue;
+    }
+
+    let parcels=[box(x1,z1,x2,z2)];
     for (const road of roads) {
       const alongX=road.axis==='h',lo=alongX?'z1':'x1',hi=alongX?'z2':'x2';
-      const cutLo=Math.min(road[lo],road.cycle?.[lo]??Infinity)-1.6;
-      const cutHi=Math.max(road[hi],road.cycle?.[hi]??-Infinity)+1.6;
+      const cutLo=Math.min(road[lo],road.cycle?.[lo]??Infinity)-1.75;
+      const cutHi=Math.max(road[hi],road.cycle?.[hi]??-Infinity)+1.75;
       parcels=parcels.flatMap(parcel=>{
         if (parcel[hi]<=cutLo||parcel[lo]>=cutHi) return [parcel];
         return [{...parcel,[hi]:Math.min(parcel[hi],cutLo)},
-          {...parcel,[lo]:Math.max(parcel[lo],cutHi)}].filter(p=>p.x2-p.x1>3.6&&p.z2-p.z1>3.6);
+          {...parcel,[lo]:Math.max(parcel[lo],cutHi)}].filter(p=>p.x2-p.x1>=3.8&&p.z2-p.z1>=3.8);
       });
+      for (const bay of road.bays??[]) {
+        parcels=subtractBox(parcels,{x1:bay.x1-1.15,z1:bay.z1-1.15,x2:bay.x2+1.15,z2:bay.z2+1.15},3.8);
+      }
     }
+    for (const plaza of plazas) {
+      parcels=subtractBox(parcels,{x1:plaza.x1-.4,z1:plaza.z1-.4,x2:plaza.x2+.4,z2:plaza.z2+.4},3.8);
+    }
+    for (const edge of alleyEdges) {
+      const a=nodes[edge.from],b=nodes[edge.to];
+      const cut=box(Math.min(a.x,b.x)-2.45,Math.min(a.z,b.z)-2.45,Math.max(a.x,b.x)+2.45,Math.max(a.z,b.z)+2.45);
+      parcels=subtractBox(parcels,cut,3.8);
+    }
+
+    // Carve an authentic corner pocket plaza cutout on selected commercial/market/civic blocks.
+    if (!openFacility&&!semiOpen&&(i+j*2+scene.variant)%4===0&&parcels.length) {
+      const target=parcels[0];
+      const w=target.x2-target.x1, d=target.z2-target.z1;
+      if (w>10.5&&d>10.5) {
+        const cw=clamp(w*.38,4.6,6.8), cd=clamp(d*.38,4.6,6.8);
+        const cx1=(i+scene.variant)%2===0?target.x1:target.x2-cw;
+        const cz1=(j+scene.variant)%2===0?target.z1:target.z2-cd;
+        const pocket=box(cx1,cz1,cx1+cw,cz1+cd);
+        plazas.push({...pocket,surface:family.surface==='brick'?'brick':'stone',corner:true});
+        zones.push({...pocket,name:family.facility==='market'?'市集转角广场':'街角休憩广场',speed:1.02,kind:'plaza'});
+        parcels=subtractBox(parcels,pocket,3.8);
+      }
+    }
+
+    // In market squares, keep central blocks lower & more open for stalls.
+    if (family.facility==='market'&&i===1&&j===1) continue;
+
     for (const parcel of parcels) {
       const width=parcel.x2-parcel.x1,depth=parcel.z2-parcel.z1;
-      if (Math.min(width,depth)<3.6) continue;
-      const floors=Math.min(width,depth)<6?2:family.facility==='works'?2:3+Math.floor(random()*3);
-      buildings.push({...parcel,kind:'building',height:3.5+(floors-1)*3.15,
-        floors,storefront:family.facility!=='works',color:['#b5b0a2','#b1a093','#a8ada9'][Math.floor(random()*3)],
-        facade:family.facility==='works'?'industrial':random()<.52?'brick':'stone',block:j*4+i});
+      if (Math.min(width,depth)<3.8) continue;
+      if (water.some(w=>boxesOverlap(parcel,w,1.0))) continue;
+      if (edges.some(e=>segmentToBoxDist(nodes[e.from],nodes[e.to],parcel)<1.55)) continue;
+      const maxFloors=family.id==='office'?7:family.id==='boulevard'?5:family.id==='oldtown'?4
+        :family.facility==='works'||openFacility?2:4;
+      const minFloors=Math.min(width,depth)<6?2:family.id==='office'?4:2;
+      const floors=minFloors+Math.floor(random()*Math.max(1,maxFloors-minFloors+1));
+      const height=3.5+(floors-1)*3.15;
+      const storefront=!['works','park','clinic'].includes(family.facility)||(family.facility==='clinic'&&random()>.55);
+      const facade=family.facility==='works'?'industrial':family.id==='office'?'glass'
+        :family.id==='oldtown'?(random()<.55?'plaster':'brick'):random()<.5?'brick':'stone';
+      buildings.push({
+        ...parcel,kind:'building',height,floors,storefront,
+        color:pick(wallPalette,random),facade,block:blockId,
+      });
     }
   }
-  const overlap=(x,z,r)=>buildings.some(b=>x+r>b.x1&&x-r<b.x2&&z+r>b.z1&&z-r<b.z2)
-    || roads.some(b=>x+r>b.x1&&x-r<b.x2&&z+r>b.z1&&z-r<b.z2);
-  const trees=[],props=[];
-  for (let j=0;j<zs.length;j++) for (let i=0;i<xs.length;i++) {
-    const x=xs[i]+2.48,z=zs[j]+2.48;
-    if ((i+j+scene.variant)%3!==0&&!overlap(x,z,.4)) {
-      trees.push({...box(x-.23,z-.23,x+.23,z+.23),x,z,kind:'tree',height:4.8,
-        scale:.90+random()*.22});
+
+  // Strict geometric clearance check: guarantees no prop/tree ever blocks any
+  // robot spawn, route segment, crossing, driving lane, or clips another object.
+  const canPlace=(area,{
+    edgeClear=1.55, nodeClear=1.78, roadClear=.32, buildClear=.25,
+    propClear=.32, allowMedian=false, allowInBay=false,
+  }={})=>{
+    if (area.x1<bounds.x1+1||area.x2>bounds.x2-1||area.z1<bounds.z1+1||area.z2>bounds.z2-1) return false;
+    if (!allowMedian) {
+      for (const r of roads) {
+        if (boxesOverlap(area,r,allowInBay?.08:roadClear)) return false;
+        if (r.cycle&&boxesOverlap(area,r.cycle,roadClear)) return false;
+      }
     }
-    const px=xs[i]-2.25,pz=zs[j]+2.55;
-    if ((i+j)%3===0&&!overlap(px,pz,1.0)) {
-      const kind=family.facility==='transit'?'shelter':family.facility==='market'?'stall':'bench';
-      props.push({...box(px-1.04,pz-.35,px+1.04,pz+.35),kind,
-        height:kind==='bench'?.82:2.5,color:'#82715d'});
+    for (const c of crossings) if (boxesOverlap(area,c,1.55)) return false;
+    for (const e of edges) if (segmentToBoxDist(nodes[e.from],nodes[e.to],area)<edgeClear) return false;
+    for (const n of nodes) if (pointToBoxDist(n.x,n.z,area)<nodeClear) return false;
+    for (const b of barriers) if (boxesOverlap(area,b,.35)) return false;
+    for (const w of water) if (boxesOverlap(area,w,.45)) return false;
+    for (const b of buildings) if (boxesOverlap(area,b,buildClear)) return false;
+    for (const t of trees) if (boxesOverlap(area,t,propClear)) return false;
+    for (const p of props) if (boxesOverlap(area,p,propClear)) return false;
+    return true;
+  };
+
+  const addProp=(area,kind,height,color,extra={},opts={})=>{
+    if (!canPlace(area,opts)) return false;
+    props.push({...area,kind,height,color,...extra});
+    return true;
+  };
+
+  const addTree=(x,z,scale,opts={})=>{
+    const area=rect(x,z,.52,.52);
+    if (!canPlace(area,{edgeClear:1.48,nodeClear:1.85,buildClear:.95,propClear:.65,...opts})) return false;
+    trees.push({...area,x,z,kind:'tree',height:4.4*scale,scale});
+    return true;
+  };
+
+  // 1. Curbside bus bays & delivery-van loading bays (creates authentic curbside occlusion!).
+  for (const road of roads) {
+    const alongX=road.axis==='h';
+    for (const bay of road.bays??[]) {
+      const cx=(bay.x1+bay.x2)/2, cz=(bay.z1+bay.z2)/2;
+      if (bay.kind==='loading') {
+        const w=alongX?4.55:2.02, d=alongX?2.02:4.55;
+        const yaw=alongX?(bay.side>0?Math.PI/2:-Math.PI/2):(bay.side>0?0:Math.PI);
+        const vanColor=pick(['#d6d9dc','#c58758','#6e869c','#d3c6ab'],random);
+        if (addProp(rect(cx,cz,w,d),'parked_van',2.25,vanColor,{yaw},{allowInBay:true,edgeClear:1.45,buildClear:.35})) {
+          // Place reflective traffic cones guarding rear/front corner of delivery bay.
+          const offset=alongX?[w/2+.55,0]:[0,d/2+.55];
+          addProp(rect(cx+offset[0],cz+offset[1],.36,.36),'cone',.72,'#e66b28',{},{allowInBay:true,edgeClear:1.28,propClear:.2});
+          addProp(rect(cx-offset[0],cz-offset[1],.36,.36),'cone',.72,'#e66b28',{},{allowInBay:true,edgeClear:1.28,propClear:.2});
+        }
+      } else {
+        const w=alongX?3.1:1.35, d=alongX?1.35:3.1;
+        if (addProp(rect(cx,cz,w,d),'shelter',2.55,'#4c6670',{},{allowInBay:true,edgeClear:1.45,buildClear:.25})) {
+          const sx=alongX?2.2:0, sz=alongX?0:2.2;
+          addProp(rect(cx+sx,cz+sz,.58,.58),'bin',.92,'#4b5a58',{},{allowInBay:true,edgeClear:1.25,propClear:.2});
+          addProp(rect(cx-sx,cz-sz,alongX?2.0:.72,alongX?.72:2.0),'bike_rack',1.05,'#4a565d',{},{allowInBay:true,edgeClear:1.28,propClear:.25});
+        }
+      }
     }
   }
-  return {...detail,buildings,trees,props,designVersion:urbanDesignVersion};
+
+  // 2. Road medians: low planted dividers & end-cap bollards strictly between crossings.
+  for (const med of medians) {
+    if (med.island) {
+      zones.push({...med,name:'过街安全岛',speed:1.12,kind:'median'});
+      continue;
+    }
+    const alongX=med.axis==='h';
+    const lo=alongX?med.x1:med.z1, hi=alongX?med.x2:med.z2;
+    const mid=alongX?(med.z1+med.z2)/2:(med.x1+med.x2)/2;
+    if (hi-lo<3.2) continue;
+    for (const endPos of [lo+.35,hi-.35]) {
+      const bx=alongX?endPos:mid, bz=alongX?mid:endPos;
+      addProp(rect(bx,bz,.24,.24),'bollard',.85,'#4a5258',{},{allowMedian:true,edgeClear:1.2,propClear:.18});
+    }
+    for (let p=lo+1.6;p<hi-1.2;p+=3.8) {
+      const px=alongX?p:mid, pz=alongX?mid:p;
+      const w=alongX?1.8:.64, d=alongX?.64:1.8;
+      addProp(rect(px,pz,w,d),'planter',.72,'#8d8576',{},{allowMedian:true,edgeClear:1.2,propClear:.22});
+    }
+  }
+
+  // 3. Crosswalk corner bollards (authentic urban pedestrian protection at major intersections).
+  for (const [ci,c] of crossings.entries()) {
+    const road=roads.find(r=>r.id===c.road);
+    if (!road) continue;
+    const alongX=road.axis==='h';
+    const spots=alongX
+      ? [[c.x1-1.35,c.z1-1.15],[c.x2+1.35,c.z2+1.15]]
+      : [[c.x1-1.15,c.z1-1.35],[c.x2+1.15,c.z2+1.35]];
+    if (ci%2===0) {
+      for (const [bx,bz] of spots) {
+        addProp(rect(bx,bz,.24,.24),'bollard',.85,'#3d4449',{},{edgeClear:1.22,nodeClear:1.45,roadClear:.22,propClear:.22});
+      }
+    }
+  }
+
+  // 4. Construction / work-zone cones, utility boxes & material containers near barriers.
+  for (const [idx,b] of barriers.entries()) {
+    const cx=(b.x1+b.x2)/2, cz=(b.z1+b.z2)/2;
+    const horizontal=b.x2-b.x1>b.z2-b.z1;
+    const offsets=horizontal?[[-1.4,-.9],[0,-1.05],[1.4,-.9]]:[[-.9,-1.4],[-1.05,0],[-.9,1.4]];
+    for (const [ox,oz] of offsets) {
+      addProp(rect(cx+ox,cz+oz,.36,.36),'cone',.72,'#e66b28',{},{edgeClear:1.22,nodeClear:1.4,propClear:.18});
+    }
+    if ((family.facility==='works'||idx===0)&&restricted.length) {
+      const dx=horizontal?0:2.6, dz=horizontal?2.6:0;
+      addProp(rect(cx+dx,cz+dz,3.6,2.2),'container',2.35,'#a45135',{},{edgeClear:1.45,buildClear:.4});
+    }
+  }
+
+  // 5. Pocket plazas, market squares & outdoor cafe seating zones!
+  let kioskCount=0, cafeCount=0, bikeRackCount=0, utilityCount=0;
+  for (const [idx,plaza] of plazas.entries()) {
+    const cx=(plaza.x1+plaza.x2)/2, cz=(plaza.z1+plaza.z2)/2;
+    const pw=plaza.x2-plaza.x1, pd=plaza.z2-plaza.z1;
+    // Place a central or corner kiosk / market stall cluster.
+    if (family.facility==='market') {
+      for (const [sx,sz] of [[-pw*.28,-pd*.26],[pw*.28,pd*.26],[-pw*.28,pd*.26]]) {
+        addProp(rect(cx+sx,cz+sz,2.6,1.55),'stall',2.55,'#b5694e',{},{edgeClear:1.38,propClear:.45});
+      }
+    } else if (pw>6.5&&pd>6.5&&kioskCount<2) {
+      const kx=cx+(idx%2===0?-pw*.26:pw*.26), kz=cz+(idx%3===0?-pd*.26:pd*.26);
+      if (addProp(rect(kx,kz,2.35,1.65),'kiosk',2.65,'#4c5c64',{},{edgeClear:1.4,propClear:.45})) kioskCount++;
+    }
+    // Cafe seating tables & umbrellas in commercial/market/waterfront/boulevard/oldtown/office plazas.
+    if (['commercial','market','water'].includes(family.facility)||family.id==='park'||family.id==='campus') {
+      const cafeSpots=[
+        [cx-pw*.26,cz-pd*.24],[cx+pw*.26,cz-pd*.24],
+        [cx-pw*.26,cz+pd*.24],[cx+pw*.26,cz+pd*.24],
+      ];
+      let placedCafe=0;
+      for (const [tx,tz] of cafeSpots) {
+        if (cafeCount>=6) break;
+        if (addProp(rect(tx,tz,1.35,1.35),'cafe_table',2.35,pick(['#b45a46','#497562','#4b6285','#c29248'],random),
+          {},{edgeClear:1.35,propClear:.55})) { placedCafe++; cafeCount++; }
+        if (placedCafe>=2) break;
+      }
+      if (placedCafe>0&&!plaza.corner) {
+        zones.push({...plaza,name:'露天餐饮休闲区',speed:.95,kind:'cafe'});
+      }
+    }
+    // Plaza perimeter benches, planters, bins, bollards & shade trees.
+    for (const [dx,dz] of [[-pw*.36,0],[0,-pd*.36]]) {
+      const bx=cx+dx, bz=cz+dz;
+      if (Math.abs(dx)>Math.abs(dz)) {
+        addProp(rect(bx,bz,.78,1.95),'bench',.84,'#826a52',{},{edgeClear:1.35,propClear:.4});
+      } else {
+        addProp(rect(bx,bz,1.95,.78),'bench',.84,'#826a52',{},{edgeClear:1.35,propClear:.4});
+      }
+    }
+    for (const [sx,sz] of [[-1,-1],[1,1]]) {
+      const px=cx+sx*(pw*.42), pz=cz+sz*(pd*.42);
+      if (!addProp(rect(px,pz,.92,.92),'planter',.72,'#9c9382',{},{edgeClear:1.3,propClear:.35})) {
+        addProp(rect(px,pz,.24,.24),'bollard',.85,'#42494d',{},{edgeClear:1.22,propClear:.22});
+      }
+    }
+    addProp(rect(cx+pw*.32,cz+pd*.34,.58,.58),'bin',.92,'#4b5a58',{},{edgeClear:1.25,propClear:.25});
+    addTree(cx-pw*.34,cz+pd*.34,.92+random()*.22);
+  }
+
+  // 6. Purposeful, balanced street-edge furniture rhythm along unblocked walkway edges (~65-95 props/scene).
+  for (const [edgeIdx,edge] of edges.entries()) {
+    if (edge.crossing) continue;
+    const a=nodes[edge.from], b=nodes[edge.to];
+    const span=Math.hypot(b.x-a.x,b.z-a.z);
+    if (span<9.5) continue;
+    const alongX=Math.abs(a.z-b.z)<1e-6;
+    const steps=span>21?[.30,.68]:[.50];
+    for (const [si,t] of steps.entries()) {
+      const mx=a.x+(b.x-a.x)*t, mz=a.z+(b.z-a.z)*t;
+      const side=((edgeIdx+si+scene.variant)%2===0)?1:-1;
+      const offset=edge.alley?1.92:2.48;
+      const fx=alongX?mx:mx+side*offset;
+      const fz=alongX?mz+side*offset:mz;
+      const roll=(edgeIdx*5+si*3+scene.variant)%10;
+      if (roll===0||roll===5) {
+        addTree(fx+(alongX?0:side*.28),fz+(alongX?side*.28:0),.86+random()*.28);
+      } else if (roll===1) {
+        const w=alongX?1.95:.74, d=alongX?.74:1.95;
+        if (addProp(rect(fx,fz,w,d),'bench',.84,'#826a52',{},{edgeClear:1.55})&&edgeIdx%2===0) {
+          const bx=alongX?fx+1.35:fx, bz=alongX?fz:fz+1.35;
+          addProp(rect(bx,bz,.56,.56),'bin',.92,'#4b5a58',{},{edgeClear:1.50,propClear:.18});
+        }
+      } else if (roll===2) {
+        const kind=family.facility==='transit'?'shelter':family.facility==='market'?'stall'
+          :family.facility==='works'?'utility_box':'planter';
+        const dims=kind==='shelter'?(alongX?[2.8,1.15]:[1.15,2.8])
+          :kind==='stall'?(alongX?[2.4,1.35]:[1.35,2.4])
+          :kind==='utility_box'?(alongX?[.95,.55]:[.55,.95])
+          :(alongX?[1.45,.72]:[.72,1.45]);
+        addProp(rect(fx,fz,dims[0],dims[1]),kind,kind==='shelter'||kind==='stall'?2.55:kind==='utility_box'?1.38:.72,
+          kind==='stall'?'#a86048':'#7e776a',{},{edgeClear:1.55,buildClear:.18});
+      } else if (roll===3&&bikeRackCount<4&&['boulevard','office','transit','school','campus','park','waterfront'].includes(family.id)) {
+        const w=alongX?2.05:.72, d=alongX?.72:2.05;
+        if (addProp(rect(fx,fz,w,d),'bike_rack',1.05,'#4c585f',{},{edgeClear:1.52,buildClear:.18})) bikeRackCount++;
+      } else if (roll===4&&cafeCount<6&&['commercial','market','water'].includes(family.facility)) {
+        if (addProp(rect(fx+(alongX?0:side*.32),fz+(alongX?side*.32:0),1.32,1.32),'cafe_table',2.35,
+          pick(['#b45a46','#497562','#4b6285','#c29248'],random),{},{edgeClear:1.56,buildClear:.22})) cafeCount++;
+      } else if (roll===6&&utilityCount<5) {
+        const w=alongX?.95:.55, d=alongX?.55:.95;
+        if (addProp(rect(fx+(alongX?0:side*.24),fz+(alongX?side*.24:0),w,d),'utility_box',1.38,'#788184',
+          {},{edgeClear:1.52,buildClear:.14})) utilityCount++;
+      } else if (roll===7) {
+        addProp(rect(fx,fz,.58,.58),'bin',.92,'#4b5a58',{},{edgeClear:1.50,buildClear:.16});
+      } else if (roll===8) {
+        const step=alongX?[1.2,0]:[0,1.2];
+        addProp(rect(fx-step[0]/2,fz-step[1]/2,.24,.24),'bollard',.85,'#42494d',{},{edgeClear:1.48,propClear:.22});
+        addProp(rect(fx+step[0]/2,fz+step[1]/2,.24,.24),'bollard',.85,'#42494d',{},{edgeClear:1.48,propClear:.22});
+      } else if (roll===9&&kioskCount<3&&['commercial','transit','market','school'].includes(family.facility)) {
+        const w=alongX?2.25:1.55, d=alongX?1.55:2.25;
+        if (addProp(rect(fx+(alongX?0:side*.42),fz+(alongX?side*.42:0),w,d),'kiosk',2.65,'#4d5e66',
+          {},{edgeClear:1.58,buildClear:.25})) kioskCount++;
+      }
+    }
+  }
+
+  // 7. Park / Waterfront / Campus / Open-block tree groves & scenic overlook benches.
+  for (let j=0;j<zs.length-1;j++) for (let i=0;i<xs.length-1;i++) {
+    const mx=(xs[i]+xs[i+1])/2, mz=(zs[j]+zs[j+1])/2;
+    const w=xs[i+1]-xs[i], d=zs[j+1]-zs[j];
+    const groveDensity=openFacility?6:family.id==='campus'||family.id==='school'?4:2;
+    for (let k=0;k<groveDensity;k++) {
+      const tx=mx+(random()-.5)*(w-9), tz=mz+(random()-.5)*(d-9);
+      addTree(tx,tz,.82+random()*.42);
+    }
+  }
+
+  return {...detail,buildings,trees,props,water,zones,plazas,medians,designVersion:urbanDesignVersion};
 }

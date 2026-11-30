@@ -7,13 +7,21 @@ export const socialScenarios=[
   {id:'social-occlusion',name:'遮挡后行人出现',encounter:'occlusion'},
   {id:'social-signal',name:'信控横道与来车',encounter:'signal'},
   {id:'social-yield',name:'无灯横道安全间隙',encounter:'yield'},
-].map(s=>({...s,density:1.3,slack:1.65,social:true}));
-
-export const nativeSocialScenarios=[
   {id:'social-merge',name:'侧向人流并入',encounter:'merge',participants:2},
   {id:'social-stop-resume',name:'前方行人突然驻足',encounter:'stop-resume'},
   {id:'social-bidirectional',name:'双向人流交会',encounter:'bidirectional',participants:4},
-].map(s=>({...s,density:1.4,slack:1.75,social:true}));
+  {id:'social-stop',name:'停牌横道停稳礼让',encounter:'stop'},
+  {id:'social-guard',name:'学区护学横道通行',encounter:'guard'},
+  {id:'social-chat-circle',name:'驻足交谈圈绕行',encounter:'chat-circle',participants:3},
+  {id:'social-hesitate-uturn',name:'行人犹豫折返避让',encounter:'hesitate-uturn'},
+  {id:'social-bottleneck',name:'窄道瓶颈交替通行',encounter:'bottleneck',participants:2},
+  {id:'social-cyclist-pass',name:'共享通道骑行者会车',encounter:'cyclist-pass'},
+  {id:'social-cafe-line',name:'沿街排队与慢行礼让',encounter:'cafe-line',participants:3},
+].map(s=>({...s,density:1.35,slack:1.72,social:true}));
+
+export const nativeSocialScenarios=[];
+
+export const crossingEncounters=['signal','yield','stop','guard'];
 
 export const encounterMinimum=scenario=>scenario.participants??
-  ({'cross-flow':2,group:2,queue:3}[scenario.encounter]??1);
+  ({'cross-flow':2,group:2,queue:3,'chat-circle':3,bottleneck:2,'cafe-line':3}[scenario.encounter]??1);

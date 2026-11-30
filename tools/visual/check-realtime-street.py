@@ -4,23 +4,45 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 import numpy as np
 from playwright.async_api import async_playwright, expect
 
 
-def native_rss():
-    """Optional Linux metric for the local capture editor, independent of Chromium."""
-    project=str(Path(__file__).resolve().parents[2]/'.eden/unreal/project/CityNavUE.uproject').encode()
+def render_process(url, method):
+    """Find this service's capture engine on Linux, including custom port and runtime paths."""
+    endpoint=urlparse(url)
+    if endpoint.hostname not in ('localhost','127.0.0.1','::1'):
+        return None
+    executable={'city-native':b'CarlaUnreal-Linux-Shipping','city-ue':b'UnrealEditor'}.get(method)
+    if executable is None:
+        return None
+
+    def parent(proc):
+        pid=next(line.split()[1] for line in (proc/'status').read_text().splitlines() if line.startswith('PPid:'))
+        return Path('/proc')/pid
+
     for proc in Path('/proc').glob('[0-9]*'):
         try:
             command=(proc/'cmdline').read_bytes().split(b'\0')
-            if (project in command and command[0].endswith(b'/UnrealEditor')) or (
-                    command[0].endswith(b'/CarlaUnreal-Linux-Shipping') and any(b'24561' in a for a in command)):
-                return int(next(line.split()[1] for line in (proc/'status').read_text().splitlines()
-                                if line.startswith('VmRSS:')))/1024
-        except (OSError,StopIteration):
+            if command[0].rsplit(b'/',1)[-1]!=executable:
+                continue
+            service=(parent(parent(proc))/'cmdline').read_bytes().split(b'\0')
+            ports=[value for flag,value in zip(service,service[1:]) if flag==b'--port']
+            if b'services.eden.server' in service and ports and int(ports[-1])==endpoint.port:
+                return proc
+        except (OSError,StopIteration,ValueError):
             continue
+
+
+def renderer_rss(proc):
+    if proc is not None:
+        try:
+            return int(next(line.split()[1] for line in (proc/'status').read_text().splitlines()
+                            if line.startswith('VmRSS:')))/1024
+        except (OSError,StopIteration):
+            pass
 
 
 async def check(args):
@@ -60,14 +82,42 @@ async def check(args):
             await network.send('Network.emulateNetworkConditions',{'offline':False,'latency':args.latency_ms,
                 'downloadThroughput':64*1024*1024,'uploadThroughput':16*1024*1024})
         await page.locator('#run').click()
-        await page.keyboard.down('w')
+        if args.follow_route:
+            await page.evaluate("""episode=>{
+              const points=CityNav.catalog.describeEpisode(episode).points;
+              const viewport=document.querySelector('#viewport'),held=new Set();
+              const key=(code,down)=>{
+                if(down===held.has(code))return;
+                if(down)held.add(code);else held.delete(code);
+                viewport.dispatchEvent(new KeyboardEvent(down?'keydown':'keyup',{code,bubbles:true}));
+              };
+              let index=1;
+              const timer=setInterval(()=>{
+                const {player:p,navigation:{signal}}=CityNav.snapshot();
+                if(index<points.length-1&&Math.hypot(points[index][0]-p.x,points[index][1]-p.z)<.28)index++;
+                const [x,z]=points[index],desired=Math.atan2(x-p.x,p.z-z),error=desired-p.yaw;
+                const turn=Math.atan2(Math.sin(error),Math.cos(error));
+                const advance=Math.abs(turn)<.31&&!(signal?.state==='stop'&&signal.distance<1.2);
+                key('KeyW',advance);key('ShiftLeft',advance);key('Space',!advance);
+                key('KeyA',turn<-.10);key('KeyD',turn>.10);
+              },50);
+              window.stopBenchmarkDriving=()=>{clearInterval(timer);for(const code of held)key(code,false);};
+            }""", args.episode)
+        else:
+            await page.keyboard.down('w')
         await page.wait_for_timeout(3000)
-        start=await page.evaluate("({at:performance.now(),tick:CityNav.snapshot().time,from:framesUE.length,requests:requestsUE})")
-        rss_start=native_rss()
+        start=await page.evaluate("""(()=>{const s=CityNav.snapshot();return {at:performance.now(),
+          time:s.time,traveled:s.traveled,method:framesUE.at(-1).method,from:framesUE.length,requests:requestsUE};})()""")
+        process=render_process(args.url,start['method'])
+        rss_start=renderer_rss(process)
         await page.wait_for_timeout(args.seconds*1000)
-        end=await page.evaluate("({at:performance.now(),time:CityNav.snapshot().time,frames:framesUE,requests:requestsUE})")
-        rss_end=native_rss()
-        await page.keyboard.up('w')
+        end=await page.evaluate("""(()=>{const s=CityNav.snapshot();return {at:performance.now(),
+          time:s.time,traveled:s.traveled,frames:framesUE,requests:requestsUE};})()""")
+        rss_end=renderer_rss(process)
+        if args.follow_route:
+            await page.evaluate('stopBenchmarkDriving()')
+        else:
+            await page.keyboard.up('w')
         await page.locator('#run').click()
         await page.wait_for_function("document.querySelector('#eden-status').dataset.state==='ready'",timeout=120000)
         await page.screenshot(path=args.output/'driving.png')
@@ -75,7 +125,7 @@ async def check(args):
         intervals=np.diff([f['at'] for f in records])
         seconds=(end['at']-start['at'])/1000
         rate=len(records)/seconds
-        speed=(end['time']-start['tick'])/seconds
+        speed=(end['time']-start['time'])/seconds
         assert .95<speed<1.05,('simulation slowed down',speed)
         assert len({f['frameId'] for f in records})==len(records)
         assert any(f['presentationTime'] is not None for f in records)
@@ -86,12 +136,15 @@ async def check(args):
             'intervalMs':{'median':float(np.median(intervals)),'p95':float(np.percentile(intervals,95))},
             'renderMs':{'median':float(np.median([f['renderMs'] for f in records])),
                         'p95':float(np.percentile([f['renderMs'] for f in records],95))},
-            'simulationRate':speed,'pageErrors':errors,'records':records}
+            'simulationRate':speed,'traveledMeters':end['traveled']-start['traveled'],
+            'method':start['method'],'pageErrors':errors,'records':records}
         if rss_start is not None and rss_end is not None:
             result['nativeRssMiB']={'start':rss_start,'end':rss_end,'growth':rss_end-rss_start}
         (args.output/'realtime.json').write_text(json.dumps(result,indent=2)+'\n')
         print(json.dumps({k:v for k,v in result.items() if k!='records'}),flush=True)
         assert rate>=args.min_fps,('presented FPS below target',rate,args.min_fps)
+        if args.follow_route:
+            assert result['traveledMeters']>=args.seconds*.18,('robot stalled during the drive',result['traveledMeters'])
         assert np.percentile(intervals,95)<=50,('unstable frame pacing',np.percentile(intervals,95))
         if rss_start is not None and rss_end is not None:
             assert rss_end-rss_start<256,('native memory grows during continuous capture',rss_start,rss_end)
@@ -132,5 +185,6 @@ if __name__=='__main__':
     parser.add_argument('--look')
     parser.add_argument('--latency-ms',type=int,default=0)
     parser.add_argument('--min-fps',type=float,default=29.5)
+    parser.add_argument('--follow-route',action='store_true',help='Steer along episode waypoints during the capture')
     parser.add_argument('--output',type=Path,required=True)
     asyncio.run(run(parser.parse_args()))

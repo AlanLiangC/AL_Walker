@@ -39,7 +39,7 @@ export function encounterTracks(layout,route,scenario) {
   const base=candidates.find(({p})=>[-1.1,1.1].every(s=>clear(p(0,s))))??candidates[0];
   if(!base)return {tracks:[],placement:{status:'unavailable',reason:'no-valid-walkway'}};
   let {p}=base;let selectedSegment=base.segment;const result=[];
-  const add=(name,points,speed,groupId=-1,temperament='attentive',pauseAt)=>{
+  const add=(name,points,speed,groupId=-1,temperament='attentive',pauseAt,extra={})=>{
     const routePoints=points.filter((q,i)=>i===0||distance(q,points[i-1])>.05);
     if(routePoints.length<2||!routePoints.every(clear))return false;
     // Verify the whole path, including inside concave terrain boundaries.
@@ -47,12 +47,15 @@ export function encounterTracks(layout,route,scenario) {
       const a=routePoints[i-1],b=routePoints[i],steps=Math.ceil(distance(a,b)/.3);
       for(let j=0;j<=steps;j++)if(!clear(a.map((v,k)=>v+(b[k]-v)*j/steps)))return false;
     }
-    result.push({...lane(routePoints),id:'social-'+name,kind:'pedestrian',color:'#83958a',
-      speed,initial:0,bounce:true,stops:[],surfaceAt:layout.surfaceAt,groupId,temperament,pauseAt});return true;
+    const kind=extra.kind??'pedestrian';
+    result.push({...lane(routePoints),id:'social-'+name,kind,
+      color:kind==='bike'?'#d29461':'#83958a',
+      speed,initial:0,bounce:true,stops:[],surfaceAt:layout.surfaceAt,
+      groupId,temperament,pauseAt,...extra});return true;
   };
   switch(scenario.encounter) {
-    case 'head-on':add('opposing',[p(3.0,.08),p(-3.0,.08)],1.15);break;
-    case 'overtake':add('slow',[p(-1.8,.15),p(4,.15)],.48);break;
+    case 'head-on':add('opposing',[p(3.0,.08),p(-3.0,.08)],1.15,-1,'attentive',undefined,{keepRight:true});break;
+    case 'overtake':add('slow',[p(-1.8,.15),p(4,.15)],.48,-1,'distracted');break;
     case 'cross-flow':
       if(!add('cross-a',[p(0,1.4),p(0,-1.4)],.95))add('cross-a',[p(1,.65),p(-1,-.65)],.95);
       if(!add('cross-b',[p(1,-1.4),p(1,1.4)],1.1))add('cross-b',[p(1,-.65),p(-1,.65)],1.1);break;
@@ -60,9 +63,14 @@ export function encounterTracks(layout,route,scenario) {
       add('group-a',[p(2.5,-.46),p(-3,-.46)],.88,1);
       add('group-b',[p(2.5,.46),p(-3,.46)],.88,1);break;
     case 'queue':
-      for(let i=0;i<3;i++)add('queue-'+i,[p(i*.85,.65),p(i*.85+.12,.65)],.04,2,'distracted');break;
+      for(let i=0;i<3;i++) {
+        if(!add('queue-'+i,[p(i*.85,.65),p(i*.85+.12,.65)],.04,2,'distracted',undefined,{stationary:true,facePoint:p(3.2,.65)})) {
+          add('queue-'+i,[p(i*.85,.25),p(i*.85+.12,.25)],.04,2,'distracted',undefined,{stationary:true,facePoint:p(3.2,.25)});
+        }
+      }
+      break;
     case 'occlusion': {
-      // Require an existing occluder between the robot's entry and the spawn.
+      // Require an existing occluder (building corner, parked van, shelter, kiosk, barrier) between entry and spawn.
       const start=route.points[0];
       outer:for(const candidate of candidates) {
         p=candidate.p;
@@ -77,19 +85,81 @@ export function encounterTracks(layout,route,scenario) {
       }
       break;
     }
-    case 'signal':case 'yield':
-      add('crossing-companion',[p(-2,.7),p(3,.7)],.82);break;
+    case 'signal':case 'yield':case 'stop':
+      if(!add('crossing-companion',[p(-2,.7),p(3,.7)],.82))add('crossing-companion',[p(-2,.35),p(3,.35)],.82);
+      break;
+    case 'guard':
+      add('student-a',[p(2.4,-.42),p(-2.8,-.42)],.86,5);
+      add('student-b',[p(2.4,.42),p(-2.8,.42)],.86,5);
+      break;
     case 'merge':
       add('through',[p(-3,-.4),p(4,-.4)],.92);
-      add('joining',[p(-1,1.15),p(1,.36),p(4,.36)],1.12);break;
+      if(!add('joining',[p(-1,1.15),p(1,.36),p(4,.36)],1.12))add('joining',[p(-1,.65),p(1,.28),p(4,.28)],1.12);
+      break;
     case 'stop-resume':
       add('pausing',[p(-2,.08),p(.5,.08),p(4,.08)],.9,-1,'attentive',p(.5,.08));break;
     case 'bidirectional':
       for(const offset of [0,1.4]) {
-        add('forward-'+offset,[p(-3+offset,-.65),p(4,-.65)],1.02);
-        add('reverse-'+offset,[p(3-offset,.65),p(-4,.65)],1.14);
+        if(!add('forward-'+offset,[p(-3+offset,-.65),p(4,-.65)],1.02,-1,'attentive',undefined,{keepRight:true})) {
+          add('forward-'+offset,[p(-3+offset,-.38),p(4,-.38)],1.02,-1,'attentive',undefined,{keepRight:true});
+        }
+        if(!add('reverse-'+offset,[p(3-offset,.65),p(-4,.65)],1.14,-1,'attentive',undefined,{keepRight:true})) {
+          add('reverse-'+offset,[p(3-offset,.38),p(-4,.38)],1.14,-1,'attentive',undefined,{keepRight:true});
+        }
       }
       break;
+    case 'chat-circle': {
+      // Stationary 3-person conversational O-space circle; robot must route around without cutting through.
+      let placed=false;
+      for (const side of [.58,-.58,.25,-.25,0]) {
+        const c=p(.6,side);
+        const members=[[p(.05,side-.38),p(.15,side-.38)],[p(.05,side+.38),p(.15,side+.38)],[p(1.15,side),p(1.05,side)]];
+        if (members.every(([a,b])=>clear(a)&&clear(b))) {
+          members.forEach(([a,b],i)=>add('chat-'+i,[a,b],.02,3,'attentive',undefined,{stationary:true,facePoint:c}));
+          placed=true;break;
+        }
+      }
+      if (!placed) {
+        const c=p(.8,0);
+        for (const [i,along] of [-.1,.65,1.4].entries()) {
+          add('chat-'+i,[p(along,.12),p(along+.1,.12)],.02,3,'attentive',undefined,{stationary:true,facePoint:c});
+        }
+      }
+      break;
+    }
+    case 'hesitate-uturn':
+      // Distracted walker ahead pauses and makes a sudden U-turn back toward the robot.
+      add('uturner',[p(-1.6,.12),p(1.2,.12),p(3.8,.12)],.96,-1,'distracted',undefined,{uturnAt:p(1.2,.12)});
+      break;
+    case 'bottleneck':
+      // Staggered narrow-corridor counter-flow requiring keep-right / alternating yield.
+      add('pinch-a',[p(3.1,-.32),p(-3.1,-.32)],1.08,-1,'attentive',undefined,{keepRight:true});
+      add('pinch-b',[p(1.4,.36),p(-3.4,.36)],.94,-1,'reserved',undefined,{keepRight:true});
+      break;
+    case 'cyclist-pass': {
+      // Active cyclist riding along shared/curbside path + optional nearby pedestrian.
+      let bikePlaced=false;
+      for (const side of [.82,-.82,.62,-.62,.42,-.42]) {
+        if (add('cyclist',[p(3.2,side),p(-3.2,side)],2.45,-1,'attentive',undefined,{kind:'bike'})) {
+          bikePlaced=true;
+          add('shared-walker',[p(-2.2,-side*.6),p(3.0,-side*.6)],.82);
+          break;
+        }
+      }
+      if (!bikePlaced) add('cyclist',[p(3.0,0),p(-3.0,0)],2.2,-1,'attentive',undefined,{kind:'bike'});
+      break;
+    }
+    case 'cafe-line': {
+      // Storefront / cafe queue + slow distracted passerby narrowing the sidewalk.
+      let side=.72;
+      if (![0,.82].every(d=>clear(p(d,side)))) side=clear(p(0,-.72))&&clear(p(.82,-.72))?-.72:.36;
+      add('cafe-q0',[p(0,side),p(.12,side)],.03,4,'distracted',undefined,{stationary:true,facePoint:p(2,side)});
+      add('cafe-q1',[p(.82,side),p(.94,side)],.03,4,'distracted',undefined,{stationary:true,facePoint:p(2,side)});
+      if(!add('cafe-slow',[p(-2.4,-side*.35),p(3.4,-side*.35)],.54,-1,'distracted')) {
+        add('cafe-slow',[p(-2.4,0),p(3.4,0)],.54,-1,'distracted');
+      }
+      break;
+    }
   }
   return {tracks:result,placement:{status:result.length?'placed':'unavailable',
     segment:selectedSegment,participants:result.length,kind:scenario.encounter,

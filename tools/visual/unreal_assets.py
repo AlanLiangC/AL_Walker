@@ -313,14 +313,32 @@ def adapt_stage(target, bundle, style, storefronts, district_look=None, texture_
                              "tint": [.76, .94, .72], "luminanceMask": 0, "snowWeight": snow_coat})
         elif item["asset"] == "lamp":
             profiles.append({"path": root + "StreetlampEmissive", "kind": "lamp-glow", "glow": lamp_glow})
-    for name, metallic, roughness in (("Surface_16", 0, .18), ("Surface_25", 0, .06), ("Surface_27", 1, .16)):
+        elif item["asset"] == "bus_shelter":
+            profiles.append({"path": root + "ShelterAd", "kind": "lamp-glow",
+                             "glow": 2.4 if is_night else (1.8 if is_dusk else 0.5)})
+        elif item["asset"] == "kiosk":
+            profiles.append({"path": root + "KioskGlow", "kind": "lamp-glow",
+                             "glow": 4.0 if is_night else (2.5 if is_dusk else 0.8)})
+        elif item["asset"] == "barricade":
+            profiles.append({"path": root + "HazardBeacon", "kind": "lamp-glow",
+                             "glow": 14.0 if (is_night or is_dusk or rain_int > 0.2) else 4.5})
+    for name, metallic, roughness in (("Surface_16", 0.24, .14), ("Surface_17", 0.0, .68),
+                                      ("Surface_25", 0.08, .04), ("Surface_27", 0.94, .14)):
         shader = UsdShade.Shader.Get(stage, f"/Materials/{name}/Surface")
         if shader:
             shader.GetInput("metallic").Set(metallic)
             shader.GetInput("roughness").Set(roughness)
             if name == "Surface_16":
-                shader.CreateInput("clearcoat", Sdf.ValueTypeNames.Float).Set(.82)
-                shader.CreateInput("clearcoatRoughness", Sdf.ValueTypeNames.Float).Set(.08)
+                shader.CreateInput("clearcoat", Sdf.ValueTypeNames.Float).Set(.90)
+                shader.CreateInput("clearcoatRoughness", Sdf.ValueTypeNames.Float).Set(.06)
+    # Vehicle headlights & taillights: subtle crisp running lamps in daylight, bright glow at dusk/night/rain!
+    hl_scale = 26.0 if is_night else (16.0 if is_dusk or rain_int > 0.2 else 2.2)
+    tl_scale = 20.0 if is_night else (12.0 if is_dusk or rain_int > 0.2 else 2.8)
+    for name, emit in (("VehicleHeadlight", (1.0 * hl_scale, 0.95 * hl_scale, 0.84 * hl_scale)),
+                       ("VehicleTaillight", (1.0 * tl_scale, 0.05 * tl_scale, 0.03 * tl_scale))):
+        surface = UsdShade.Shader.Get(stage, f"/Materials/{name}/Surface")
+        if surface:
+            surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*emit))
     if not style["headlightIntensity"]:
         for name, color in (("Red", (110, .16, .10)), ("Green", (.12, 96, .54))):
             surface = UsdShade.Shader.Get(stage, f"/Materials/{name}/Surface")

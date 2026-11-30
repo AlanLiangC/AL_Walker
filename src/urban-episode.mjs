@@ -4,7 +4,7 @@ import { benchmarkVersion, challengeVersion, findEpisode, scenarios } from './sc
 import { getUrbanScene } from './urban-scene.mjs';
 import { trafficThreat, urbanSignal, urbanTraffic } from './urban-traffic.mjs';
 import { encounterTracks } from './social-encounters.mjs';
-import { encounterMinimum } from './social-scenarios.mjs';
+import { crossingEncounters, encounterMinimum } from './social-scenarios.mjs';
 
 const restrictionText={ 'work-zone':'围挡内施工区','loading-zone':'装卸作业区' };
 const zoneDistance=(actor,box)=>areaDistance(box,actor.x,actor.z);
@@ -60,6 +60,8 @@ function checkUrbanRules(engine,player,actors,dt) {
   }
   trackRule(engine,'cycle-lane',lane,dt,.65,player,'沿道路设置的专用非机动车道');
   trackRule(engine,'no-yield',yieldTarget&&speed>.88,dt,.4,player);
+  trackRule(engine,'group-cut',(engine.socialMetrics?.activeGroups?.size??0)>0&&speed>.25,dt,.35,player,'穿行同行群体或交谈圈');
+  trackRule(engine,'personal-space',engine.socialMetrics?.insidePersonalSpace&&speed>.88,dt,.35,player);
   trackRule(engine,'speeding',speed>speedLimit+.10,dt,.70,player,crossing?.name??speedZone?.name);
   return { speedLimit,yieldTarget,crossing:crossing?.id??null,zone:speedZone?.name??null,
     stopReady:!!stop?.stopped };
@@ -90,7 +92,7 @@ export function urbanEpisode(episodeId,seedOverride) {
     const choices=layout.routes.map((r,index)=>({route:r,index}));
     choices.sort((a,b)=>((a.index-episode.routeIndex+20)%20)-((b.index-episode.routeIndex+20)%20));
     const match=choices.find(({route:r})=>{
-      if(['signal','yield'].includes(scenario.encounter)&&
+      if(crossingEncounters.includes(scenario.encounter)&&
         !r.crossings.some(id=>layout.crossings.find(c=>c.id===id)?.mode===scenario.encounter))return false;
       const placement=encounterTracks(layout,r,scenario).placement;
       return placement?.status==='placed'&&placement.participants>=encounterMinimum(scenario);

@@ -147,6 +147,14 @@ def materials(stage, style, leaves):
             reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("displayColor")
             color.ConnectToSource(reader.CreateOutput("result", Sdf.ValueTypeNames.Float3))
         result[kind] = mat
+    for name, color, emit in (
+        ("VehicleHeadlight", (1.0, 0.96, 0.86), (1.6, 1.5, 1.3)),
+        ("VehicleTaillight", (0.95, 0.06, 0.04), (1.8, 0.10, 0.06)),
+    ):
+        mat = UsdShade.Material.Define(stage, f"/Materials/{name}")
+        sh = shader(stage, mat, 0.08, 0.0, emission=emit)
+        sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*color))
+        result[name] = mat
     return result
 
 
@@ -220,9 +228,68 @@ def storefronts(stage, manifest, style):
         building.AddScaleOp().Set(Gf.Vec3f(item["x2"]-item["x1"], item["z2"]-item["z1"], item["height"]))
 
 
+def _vehicle_lamps(stage, path, kind, surface):
+    """Append flush front headlight & rear taillight lenses contoured to the car/van fascia."""
+    if kind == "car":
+        # Twin round OEM-fitted headlight discs sitting flush in the E30 round bezels (|X|<=0.71)
+        pts, norms, counts = [], [], []
+        segs = 12
+        for side in (-1, 1):
+            for cx, cy, r in ((0.47, 1.878, 0.064), (0.63, 1.852, 0.064)):
+                x0 = side * cx
+                base = len(pts)
+                for k in range(segs):
+                    a0 = 2.0 * np.pi * k / segs
+                    a1 = 2.0 * np.pi * (k + 1) / segs
+                    pts.append((x0, cy, 0.655))
+                    pts.append((x0 + r * np.cos(a0), cy, 0.655 + r * np.sin(a0)))
+                    pts.append((x0 + r * np.cos(a1), cy, 0.655 + r * np.sin(a1)))
+                    norms.extend([(0.0, 1.0, 0.0)] * 3)
+                    counts.append(3)
+        hl = UsdGeom.Mesh.Define(stage, f"{path}/Headlights")
+        hl.CreateSubdivisionSchemeAttr("none")
+        hl.CreateDoubleSidedAttr(True)
+        hl.CreatePointsAttr(Vt.Vec3fArray(pts))
+        hl.CreateNormalsAttr(Vt.Vec3fArray(norms))
+        hl.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+        hl.CreateFaceVertexCountsAttr(Vt.IntArray(counts))
+        hl.CreateFaceVertexIndicesAttr(Vt.IntArray(range(len(pts))))
+        UsdShade.MaterialBindingAPI.Apply(hl.GetPrim()).Bind(surface["VehicleHeadlight"])
+        quad_specs = (("Taillights", "VehicleTaillight", 0.42, 0.69, -1.930, -1.916, 0.64, 0.75, False),)
+    else:
+        # Van body at lamp height: |X|<=0.80, front fascia y~2.24..2.25, rear vertical lamps y~-2.292
+        quad_specs = (
+            ("Headlights", "VehicleHeadlight", 0.48, 0.74, 2.256, 2.238, 0.69, 0.81, True),
+            ("Taillights", "VehicleTaillight", 0.63, 0.74, -2.298, -2.298, 0.76, 1.03, False),
+        )
+    for name, mat_key, x_in, x_out, y_in, y_out, z_lo, z_hi, front in quad_specs:
+        pts, norms = [], []
+        for side in (-1, 1):
+            xi, xo = side * x_in, side * x_out
+            if (side > 0) == front:
+                quad = ((xi, y_in, z_lo), (xo, y_out, z_lo), (xo, y_out, z_hi), (xi, y_in, z_hi))
+            else:
+                quad = ((xo, y_out, z_lo), (xi, y_in, z_lo), (xi, y_in, z_hi), (xo, y_out, z_hi))
+            pts.extend(quad)
+            nx = side * (y_in - y_out) if front else side * (y_out - y_in)
+            ny = (x_out - x_in) if front else -(x_out - x_in)
+            ln = max(1e-6, float(np.hypot(nx, ny)))
+            norms.extend([(nx / ln, ny / ln, 0.0)] * 4)
+        mesh = UsdGeom.Mesh.Define(stage, f"{path}/{name}")
+        mesh.CreateSubdivisionSchemeAttr("none")
+        mesh.CreateDoubleSidedAttr(True)
+        mesh.CreatePointsAttr(Vt.Vec3fArray(pts))
+        mesh.CreateNormalsAttr(Vt.Vec3fArray(norms))
+        mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+        mesh.CreateFaceVertexCountsAttr(Vt.IntArray([4, 4]))
+        mesh.CreateFaceVertexIndicesAttr(Vt.IntArray(range(8)))
+        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(surface[mat_key])
+
+
 def actor_prototypes(stage, manifest, source, surface):
     prototypes = {}
     model = {name: detailed_rows(VISUAL / "vehicles" / f"{name}.f32.gz") for name in ("car", "van")}
+    cyclist_asset = VISUAL / "urban-kit/cyclist.usdc"
     walker = detailed_rows(VISUAL / "casual-walker.f32.gz").reshape(9, -1, 3, 12)
     people_path = VISUAL / "people/manifest.json"
     people = json.loads(people_path.read_text())["avatars"] if people_path.is_file() else []
@@ -245,6 +312,7 @@ def actor_prototypes(stage, manifest, source, surface):
                 pose = walker[a]*(1-phase%1)+walker[b]*(phase%1)
                 meshes(stage, f"/Library/Walker{variety}_{i}", pose, surface, generated=False, jacket=jacket)
     prototypes["_walkerCount"] = variety_count
+    root_dir = Path(stage.GetRootLayer().realPath).parent
     for key, file in manifest["actors"].items():
         kind, color = key.split(":")
         if kind == "pedestrian":
@@ -253,6 +321,10 @@ def actor_prototypes(stage, manifest, source, surface):
         if kind in model:
             paint = srgb(np.array([int(color[j:j+2], 16)/255 for j in (1, 3, 5)]))
             meshes(stage, path, model[kind], surface, generated=False, tint=paint)
+            _vehicle_lamps(stage, path, kind, surface)
+        elif kind == "bike" and cyclist_asset.is_file():
+            ref = UsdGeom.Xform.Define(stage, path)
+            ref.GetPrim().GetReferences().AddReference(os.path.relpath(cyclist_asset, root_dir), "/Actor")
         else:
             meshes(stage, path, rows(source / file), surface)
         prototypes[key] = path
@@ -272,6 +344,15 @@ def actor_instances(stage, manifest, prototypes):
                 reference(stage, f"{path}/P{pose}", f"/Library/Walker{h}_{pose}")
         else:
             reference(stage, f"{path}/Body", prototypes[actor["mesh"]])
+    for i, veh in enumerate(manifest.get("parkedVehicles", ())):
+        key = f"{veh['kind']}:{veh['color']}"
+        proto = prototypes.get(key) or next((v for k, v in prototypes.items() if k.startswith(veh["kind"] + ":")), None)
+        if not proto:
+            continue
+        anchor = UsdGeom.Xform.Define(stage, f"{WORLD}/Parked/V{i}")
+        anchor.AddTranslateOp().Set(Gf.Vec3d(veh["x"], -veh["z"], veh.get("y", 0.0)))
+        anchor.AddRotateZOp().Set(float(-veh.get("yaw", 0.0) * 180.0 / np.pi))
+        reference(stage, f"{WORLD}/Parked/V{i}/Body", proto)
 
 
 def lights(stage, manifest, style):
@@ -408,12 +489,23 @@ def static_meshes(stage, manifest, style, source, surface):
         root = Path(stage.GetRootLayer().realPath).parent
         asset_files = json.loads((STREET_KIT / "manifest.json").read_text())
         for i, item in enumerate(assets):
+            if item["asset"] not in asset_files:
+                continue
             model = STREET_KIT / asset_files[item["asset"]]["file"]
             asset = UsdGeom.Xform.Define(stage, WORLD + f"/StreetAssets/A{i}")
             asset.GetPrim().GetReferences().AddReference(os.path.relpath(model, root), "/Asset")
             asset.GetPrim().SetInstanceable(True)
-            asset.AddTranslateOp().Set(Gf.Vec3d(item["x1"], -item["z2"], item["y"]))
-            asset.AddScaleOp().Set(Gf.Vec3f(item["x2"]-item["x1"], item["z2"]-item["z1"], item["height"]))
+            dx, dy = item["x2"] - item["x1"], item["z2"] - item["z1"]
+            if "yaw" in item:
+                cx = (item["x1"] + item["x2"]) * 0.5
+                cy = -(item["z1"] + item["z2"]) * 0.5
+                asset.AddTranslateOp().Set(Gf.Vec3d(cx, cy, item["y"]))
+                asset.AddRotateZOp().Set(float(item["yaw"]))
+                asset.AddScaleOp().Set(Gf.Vec3f(float(item.get("w", dx)), float(item.get("d", dy)), float(item["height"])))
+                asset.AddTranslateOp(opSuffix="center").Set(Gf.Vec3d(-0.5, -0.5, 0.0))
+            else:
+                asset.AddTranslateOp().Set(Gf.Vec3d(item["x1"], -item["z2"], item["y"]))
+                asset.AddScaleOp().Set(Gf.Vec3f(dx, dy, item["height"]))
 
 
 def library_scope(stage):

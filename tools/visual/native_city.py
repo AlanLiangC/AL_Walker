@@ -30,7 +30,7 @@ def carla_module(root):
 
 class NativeServer:
     def __init__(self, root, gpu="3", port=24561, town="Town10HD_Opt"):
-        self.root, self.port = Path(root), port
+        self.root, self.port = Path(root).resolve(), port
         self.carla = carla_module(self.root)
         package = self.root/"release"
         executable = next(package.glob("**/CarlaUnreal/Binaries/Linux/CarlaUnreal-Linux-Shipping"),None)
@@ -38,7 +38,10 @@ class NativeServer:
             executable = next(package.glob("**/CarlaUnreal/Binaries/Linux/CarlaUnreal"),None)
         if executable is None:
             raise FileNotFoundError("Prepared CARLA native executable is missing")
-        self.runtime = self.root/"runtime"
+        self.runtime = self.root/("runtime" if port==24561 else f"runtime-{port}")
+        self.runtime.mkdir(parents=True,exist_ok=True)
+        if os.getuid()==0:
+            os.chown(self.runtime,65534,65534)
         for name in ("saved","xdg-cache","xdg-config","xdg-data","xdg-runtime","tmp"):
             path=self.runtime/name
             path.mkdir(parents=True,exist_ok=True)
@@ -52,14 +55,29 @@ class NativeServer:
         # Use the generated user config under this runtime's explicit UserDir.
         config_dir=self.runtime/'saved/Saved/Config/Linux'
         config_dir.mkdir(parents=True,exist_ok=True)
-        settings={'r.VSync':0,'t.MaxFPS':240,'r.ViewDistanceScale':.8,
+        settings={
+            'r.VSync':0,'t.MaxFPS':240,
+            'r.ViewDistanceScale':1.0,
             'r.MotionBlurQuality':0,
-            'r.Shadow.Virtual.ResolutionLodBiasDirectional':0,'r.Shadow.Virtual.ResolutionLodBiasLocal':0,
+            'r.DepthOfFieldQuality':0,
+            'r.SceneColorFringeQuality':0,
+            'r.LensFlareQuality':0,
+            'r.Tonemapper.Sharpen':0.5,
+            'r.MaxAnisotropy':16,
+            'r.VT.MaxAnisotropy':16,
+            'r.MipMapLODBias':-0.25,
+            'r.Streaming.MipBias':0,
+            'r.Streaming.Boost':2,
+            'r.Shadow.Virtual.ResolutionLodBiasDirectional':0,
+            'r.Shadow.Virtual.ResolutionLodBiasLocal':0,
             'r.Shadow.DistanceScale':1,'r.Shadow.Virtual.UseFarShadowCulling':1,
-            'r.Streaming.PoolSize':8192,'r.Streaming.FullyLoadUsedTextures':0}
+            'r.Streaming.PoolSize':8192,'r.Streaming.FullyLoadUsedTextures':0,
+        }
         config=config_dir/'Engine.ini'
         config.write_text('[SystemSettings]\n'+''.join(f'{k}={v}\n' for k,v in settings.items()))
-        if os.getuid()==0:os.chown(config_dir,65534,65534);os.chown(config,65534,65534)
+        if os.getuid()==0:
+            for p in (self.runtime/'saved/Saved',self.runtime/'saved/Saved/Config',config_dir,config):
+                os.chown(p,65534,65534)
         args=[str(executable),"CarlaUnreal","-RenderOffScreen","-vulkan","-nosound","-unattended",
               "-NoSplash","-NoMessaging","-NoTraceServer","-nocrashreports","-corelimit=12","-quality-level=Epic",
               # Only the unused spectator viewport uses this size. Sensor
@@ -147,6 +165,10 @@ class NativeServer:
         if hasattr(self,"log"):self.log.close()
 
 
+def _wrap_deg(angle):
+    return ((angle + 180.0) % 360.0) - 180.0
+
+
 class NativeCity:
     def __init__(self, root, gpu="3", port=24561):
         self.server=NativeServer(root,gpu,port)
@@ -158,9 +180,14 @@ class NativeCity:
 
     def bind_world(self):
         self.world=self.server.world
+        self.carla_map=self.world.get_map()
         self.actors={};self.sensors=[];self.sensor_key=None;self.context=None
-        self.bone_rest={};self.last_pose={};self.last_transforms={}
-        self.new_walkers=set();self.pose_shown=set();self.light_states={}
+        self.episode_context=None
+        self.actor_motion={};self.last_transforms={};self.last_walker_cmd={}
+        self.ground_cache={}
+        self.road_height_offsets={}
+        self.light_states={};self.fixed_dt=1/30
+        self.night=False;self.weather_look="daylight";self.weather_domain="ideal"
         self.last_camera=None;self.settled_context=None
         self.lights=list(self.world.get_actors().filter("traffic.traffic_light*"))
         for light in self.lights:light.freeze(True)
@@ -209,12 +236,13 @@ class NativeCity:
         lidar_range=self.lidar_config['range'] if self.lidar_config else 35
         lidar_fov=self.lidar_config['fov'] if self.lidar_config else 240
         lidar_rays=self.lidar_config['rays'] if self.lidar_config else 91
-        screen_percentage=66.7 if native else 60
+        screen_percentage=100
         key=(camera["fov"],native,depth_fov,lidar_range,lidar_fov,lidar_rays,screen_percentage)
         if key==self.sensor_key:return
         self._destroy_sensors()
         capture_hz=20 if native else 30
-        settings=self.world.get_settings();settings.fixed_delta_seconds=1/capture_hz
+        self.fixed_dt=1/capture_hz
+        settings=self.world.get_settings();settings.fixed_delta_seconds=self.fixed_dt
         self.world.apply_settings(settings)
         transform=self._transform(camera["eye"],camera["target"])
         blueprint=self.blueprints.find("sensor.camera.rgb")
@@ -243,7 +271,7 @@ class NativeCity:
 
     def _set_weather(self,state):
         domain,look=state["domain"],state.get("look")
-        effective=look or (
+        effective=look or state.get("episodeLook") or (
             "rainy-night" if domain in ("night","storm-night") else
             "light-snow" if domain=="blizzard" else
             "morning-mist" if domain=="fog" else
@@ -251,6 +279,8 @@ class NativeCity:
         )
         night=effective in ("rainy-night","dry-night","blue-hour")
         self.night=night
+        self.weather_look=effective
+        self.weather_domain=domain
         presets={
             "daylight":     dict(cloudiness=22,sun_altitude_angle=42,sun_azimuth_angle=135,precipitation=0,precipitation_deposits=0,wetness=0,fog_density=2,fog_distance=65,fog_falloff=1.0,wind_intensity=10,scattering_intensity=1.0,mie_scattering_scale=0.03,rayleigh_scattering_scale=0.0331),
             "midday":       dict(cloudiness=8,sun_altitude_angle=76,sun_azimuth_angle=165,precipitation=0,precipitation_deposits=0,wetness=0,fog_density=1,fog_distance=80,fog_falloff=1.0,wind_intensity=8,scattering_intensity=0.8,mie_scattering_scale=0.015,rayleigh_scattering_scale=0.0331),
@@ -276,10 +306,63 @@ class NativeCity:
         weather=self.carla.WeatherParameters(**params)
         self.world.set_weather(weather)
 
+    def _ground_z(self,x,y,z,kind):
+        if kind=="pedestrian":return y
+        key=(round(x*2),round(z*2),round(y))
+        if key not in self.ground_cache:
+            c=self.carla
+            wp=self.carla_map.get_waypoint(c.Location(x=x,y=z,z=y),
+                project_to_road=True,lane_type=c.LaneType.Driving)
+            if wp is not None and math.hypot(wp.transform.location.x-x,wp.transform.location.y-z)<3.5:
+                gz=float(wp.transform.location.z)
+                surface=(wp.road_id,wp.lane_id,round(wp.s/4),round(gz))
+                if surface not in self.road_height_offsets:
+                    # OpenDRIVE and the rendered pavement can differ by several
+                    # centimeters. Calibrate each lane segment against its actual road mesh.
+                    hits=self.world.cast_ray(c.Location(x=x,y=z,z=gz+.35),c.Location(x=x,y=z,z=gz-.35))
+                    road_heights=[hit.location.z for hit in hits if hit.label in (c.CityObjectLabel.Roads,c.CityObjectLabel.RoadLines)]
+                    self.road_height_offsets[surface]=min(road_heights,key=lambda h:abs(h-gz))-gz if road_heights else 0.0
+                self.ground_cache[key]=gz+self.road_height_offsets[surface]
+            else:
+                self.ground_cache[key]=None
+        gz=self.ground_cache[key]
+        if gz is None:return y
+        return gz if abs(gz-y)<2.2 else y
+
+    def _vehicle_base_lights(self):
+        vls=self.carla.VehicleLightState
+        look,domain=self.weather_look,self.weather_domain
+        if self.night or domain in ("night","storm-night"):
+            bits=vls.Position|vls.LowBeam
+        elif look in ("morning-mist","light-snow") or domain in ("fog","blizzard"):
+            bits=vls.Position|vls.LowBeam|vls.Fog
+        elif look in ("after-rain","golden-hour") or domain in ("wet","storm"):
+            bits=vls.Position|vls.LowBeam
+        elif look=="overcast":
+            bits=vls.Position
+        else:
+            bits=vls.NONE
+        return int(bits)
+
     def _update_actors(self,state,commands):
         c=self.carla;wanted={a["id"] for a in state["actors"]}
         for key in list(self.actors):
-            if key not in wanted:self.actors.pop(key)[0].destroy()
+            if key not in wanted:
+                actor,_=self.actors.pop(key)
+                self.actor_motion.pop(key,None)
+                self.last_transforms.pop(actor.id,None)
+                self.last_walker_cmd.pop(actor.id,None)
+                actor.destroy()
+        cam_eye=state['camera']['eye']
+        cam_tgt=state['camera']['target']
+        cfx=cam_tgt[0]-cam_eye[0];cfz=cam_tgt[2]-cam_eye[2]
+        cfn=math.hypot(cfx,cfz) or 1.0
+        cfx/=cfn;cfz/=cfn
+        tick=state.get('tick',0)
+        render_time=state.get('renderTime')
+        base_lights=self._vehicle_base_lights()
+        vls=c.VehicleLightState
+        vwl=getattr(c,'VehicleWheelLocation',None)
         for row in state["actors"]:
             kind=row["mesh"].split(":",1)[0]
             if kind=="bike":
@@ -289,8 +372,9 @@ class NativeCity:
                 if not candidates:continue
             else:candidates=self.walkers if kind=="pedestrian" else self.cars
             stable=(sum((i+1)*ord(ch) for i,ch in enumerate(row["id"]))+state["seed"]*17)&0xffffffff
-            yaw=math.degrees(row["yaw"])-90
-            if row["id"] not in self.actors:
+            target_yaw=math.degrees(row["yaw"])-90.0
+            spawned=row["id"] not in self.actors
+            if spawned:
                 blueprint=candidates[stable%len(candidates)]
                 if row.get('nativeBlueprint'):
                     blueprint=next((b for b in candidates if b.id==row['nativeBlueprint']),None)
@@ -303,55 +387,158 @@ class NativeCity:
                 # transform in the batch below. Spawning above the destination
                 # can intersect a canopy/bridge before physics is disabled.
                 actor=self.world.try_spawn_actor(blueprint,c.Transform(c.Location(
-                    x=0,y=0,z=1000+len(self.actors)*10),c.Rotation(yaw=yaw)))
+                    x=0,y=0,z=1000+len(self.actors)*10),c.Rotation(yaw=target_yaw)))
                 if actor is None:raise RuntimeError(f"Unable to spawn native actor {row['id']}")
                 actor.set_simulate_physics(False)
-                if kind!='pedestrian' and hasattr(actor,'set_light_state'):
-                    actor.set_light_state(c.VehicleLightState(
-                        c.VehicleLightState.Position|c.VehicleLightState.LowBeam
-                        if self.night else c.VehicleLightState.NONE))
-                bottom=actor.bounding_box.location.z-actor.bounding_box.extent.z
-                offset=-bottom+(0 if kind=="pedestrian" else .015)
+                bb=actor.bounding_box
+                bottom=bb.location.z-bb.extent.z
+                if kind=="pedestrian":
+                    # Short/child rigs (0051/0052) have a higher capsule bottom offset (~29mm)
+                    # than adult rigs (~4mm). Subtract it so shoes stay flush on pavement.
+                    offset=-bottom-(0.029 if abs(bb.location.z)>=0.2 else 0.004)
+                elif kind=="bike":
+                    offset=max(0.0,-bottom)
+                else:
+                    offset=max(-0.005,-bottom-0.008)
+                wheel_radius=0.34
+                wheel_override=False
+                if kind not in ("pedestrian","bike") and hasattr(actor,"set_wheel_animation_override"):
+                    try:
+                        phys=actor.get_physics_control()
+                        if phys.wheels:
+                            r_cm=getattr(phys.wheels[0],"wheel_radius",getattr(phys.wheels[0],"radius",34.0))
+                            if r_cm>5.0:wheel_radius=r_cm/100.0
+                        actor.set_wheel_animation_override(True)
+                        wheel_override=True
+                    except (RuntimeError,AttributeError):
+                        wheel_override=False
+                if kind!="pedestrian" and hasattr(actor,"set_light_state"):
+                    commands.append(c.command.SetVehicleLightState(actor.id,vls(base_lights)))
                 self.actors[row["id"]]=(actor,offset)
-                if kind=='pedestrian':self.new_walkers.add(actor.id)
+                ground_y=self._ground_z(row["x"],row["y"],row["z"],kind)
+                self.actor_motion[row["id"]]={
+                    "x":row["x"],"y":ground_y,"z":row["z"],"yaw":target_yaw,
+                    "tick":tick,"render_time":render_time,
+                    "speed":0.0,"walk_speed":1.15 if (kind=="pedestrian" and row.get("walkPhase") is not None) else 0.0,
+                    "accel":0.0,"yaw_rate":0.0,"pitch":0.0,"roll":0.0,
+                    "steer_deg":0.0,"wheel_pitch":0.0,"last_steer":0.0,"last_wheel_pitch":0.0,
+                    "light_bits":base_lights,"wheel_radius":wheel_radius,"wheel_override":wheel_override,
+                    "idle_ticks":0,
+                }
             actor,offset=self.actors[row["id"]]
-            target=(row['x'],row['z'],row['y']+offset,yaw)
-            if self.last_transforms.get(actor.id)!=target:
-                commands.append(c.command.ApplyTransform(actor.id,c.Transform(c.Location(
-                    x=row["x"],y=row["z"],z=row["y"]+offset),c.Rotation(yaw=yaw))))
-                self.last_transforms[actor.id]=target
-            if kind=="pedestrian" and actor.id not in self.new_walkers:
-                distance=math.hypot(row['x']-state['camera']['eye'][0],row['z']-state['camera']['eye'][2])
-                if distance<35:self._pose(actor,row,16 if distance>12 else 32)
-
-    def _pose(self,actor,row,steps=32):
-        # Explicit bone poses keep the native people attached to canonical
-        # CityNav transforms instead of letting an independent walker AI move.
-        if actor.id not in self.bone_rest:
-            actor.get_pose_from_animation()
-            bones=actor.get_bones().bone_transforms
-            if not bones:return
-            self.bone_rest[actor.id]={b.name:b.relative for b in bones}
-        phase=row.get("walkPhase")
-        pose_key=None if phase is None else round(phase*steps)
-        if actor.id in self.last_pose and self.last_pose[actor.id]==pose_key:return
-        self.last_pose[actor.id]=pose_key
-        wave=0 if phase is None else math.sin(phase*math.tau)
-        changes=[];c=self.carla
-        for name,rest in self.bone_rest[actor.id].items():
-            lower=name.lower();angle=0
-            side=-1 if lower.endswith('__r') or lower.endswith('_r') else 1
-            if 'thigh' in lower:angle=wave*side*24
-            elif 'leg' in lower and 'thigh' not in lower:angle=max(0,-wave*side)*30
-            elif 'arm' in lower and 'fore' not in lower:angle=-wave*side*15
-            else:continue
-            rotation=c.Rotation(pitch=rest.rotation.pitch+angle,yaw=rest.rotation.yaw,roll=rest.rotation.roll)
-            changes.append((name,c.Transform(rest.location,rotation)))
-        if changes:
-            actor.set_bones(c.WalkerBoneControlIn(changes))
-            if actor.id not in self.pose_shown:
-                actor.show_pose()
-                self.pose_shown.add(actor.id)
+            motion=self.actor_motion[row["id"]]
+            dt=0.0
+            if not spawned:
+                if render_time is not None and motion["render_time"] is not None:
+                    cand=render_time-motion["render_time"]
+                    if 0.002<cand<0.5:dt=cand
+                if dt==0.0:
+                    cand=(tick-motion["tick"])*0.05
+                    if 0.002<cand<0.5:dt=cand
+            raw_y=self._ground_z(row["x"],row["y"],row["z"],kind)
+            dx=row["x"]-motion["x"];dz=row["z"]-motion["z"]
+            ds=math.hypot(dx,dz)
+            teleported=spawned or ds>(2.5 if kind=="pedestrian" else 4.0)
+            ground_y=raw_y if teleported else (0.5*motion["y"]+0.5*raw_y)
+            dy=ground_y-motion["y"]
+            if teleported:
+                disp_yaw=target_yaw
+                motion["speed"]=0.0;motion["accel"]=0.0;motion["yaw_rate"]=0.0
+                motion["pitch"]=0.0;motion["roll"]=0.0
+            else:
+                dyaw=_wrap_deg(target_yaw-motion["yaw"])
+                if dt>0.0:
+                    max_turn=(420.0 if kind=="pedestrian" else 180.0)*dt
+                    step_yaw=max(-max_turn,min(max_turn,dyaw))
+                    disp_yaw=_wrap_deg(motion["yaw"]+step_yaw)
+                    inst_speed=ds/dt
+                    inst_accel=(inst_speed-motion["speed"])/dt
+                    inst_yaw_rate=math.radians(dyaw)/dt
+                    motion["speed"]=0.35*motion["speed"]+0.65*inst_speed
+                    motion["accel"]=0.6*motion["accel"]+0.4*max(-8.0,min(6.0,inst_accel))
+                    motion["yaw_rate"]=0.55*motion["yaw_rate"]+0.45*max(-2.5,min(2.5,inst_yaw_rate))
+                else:
+                    disp_yaw=motion["yaw"] if abs(dyaw)<12.0 else target_yaw
+            if kind=="pedestrian":
+                phase=row.get("walkPhase")
+                if phase is None:
+                    motion["idle_ticks"]+=1
+                    target_walk=0.0
+                elif dt>0.0 and not teleported:
+                    # Couple AnimBlueprint stride speed 1:1 to actual ground displacement per CARLA tick.
+                    step_ratio=max(0.7,min(1.4,dt/max(self.fixed_dt,1e-3)))
+                    target_walk=min(2.4,(ds/dt)*step_ratio)
+                    motion["idle_ticks"]=0 if ds>0.002 else motion["idle_ticks"]+1
+                    if motion["idle_ticks"]>=2:target_walk=0.0
+                elif spawned:
+                    target_walk=1.15
+                else:
+                    target_walk=motion["walk_speed"]
+                if target_walk<0.05:
+                    motion["walk_speed"]=0.0 if motion["walk_speed"]<0.15 else motion["walk_speed"]*0.25
+                else:
+                    alpha=0.55 if target_walk>=motion["walk_speed"] else 0.7
+                    motion["walk_speed"]=(1.0-alpha)*motion["walk_speed"]+alpha*target_walk
+                target=(row['x'],row['z'],ground_y+offset,disp_yaw,0.0,0.0)
+                if self.last_transforms.get(actor.id)!=target:
+                    commands.append(c.command.ApplyTransform(actor.id,c.Transform(c.Location(
+                        x=row["x"],y=row["z"],z=ground_y+offset),c.Rotation(yaw=disp_yaw))))
+                    self.last_transforms[actor.id]=target
+                # Drive CARLA's native 35-bone mocap AnimBlueprint via batched WalkerControl.
+                # With simulate_physics=False this produces 0.000m position drift while rendering
+                # natural gait, knee/ankle articulation, arm swing, and smooth idle posture.
+                rad=math.radians(disp_yaw)
+                cmd_key=(round(disp_yaw,1),round(motion["walk_speed"],2))
+                if self.last_walker_cmd.get(actor.id)!=cmd_key:
+                    commands.append(c.command.ApplyWalkerControl(actor.id,c.WalkerControl(
+                        direction=c.Vector3D(math.cos(rad),math.sin(rad),0.0),
+                        speed=float(motion["walk_speed"]))))
+                    self.last_walker_cmd[actor.id]=cmd_key
+            else:
+                if not teleported and dt>0.0:
+                    slope_pitch=math.degrees(math.atan2(dy,ds)) if ds>0.03 else motion["pitch"]*0.85
+                    slope_pitch=max(-12.0,min(12.0,slope_pitch))
+                    dyn_pitch=max(-1.2,min(0.7,motion["accel"]*0.2))
+                    dyn_roll=max(-1.8,min(1.8,-motion["speed"]*motion["yaw_rate"]*0.28))
+                    motion["pitch"]=0.65*motion["pitch"]+0.35*(slope_pitch+dyn_pitch)
+                    motion["roll"]=0.65*motion["roll"]+0.35*dyn_roll
+                    target_steer=math.degrees(math.atan2(2.65*motion["yaw_rate"],max(motion["speed"],1.6)))
+                    target_steer=max(-30.0,min(30.0,target_steer))
+                    motion["steer_deg"]=0.55*motion["steer_deg"]+0.45*target_steer
+                    if ds>0.001:
+                        motion["wheel_pitch"]=(motion["wheel_pitch"]+math.degrees(ds/motion["wheel_radius"]))%360.0
+                target=(row['x'],row['z'],ground_y+offset,disp_yaw,round(motion["pitch"],2),round(motion["roll"],2))
+                if self.last_transforms.get(actor.id)!=target:
+                    commands.append(c.command.ApplyTransform(actor.id,c.Transform(c.Location(
+                        x=row["x"],y=row["z"],z=ground_y+offset),
+                        c.Rotation(pitch=motion["pitch"],yaw=disp_yaw,roll=motion["roll"]))))
+                    self.last_transforms[actor.id]=target
+                if hasattr(actor,"set_light_state"):
+                    lights=base_lights
+                    if (not spawned and dt>0.0 and motion["speed"]<0.35) or motion["accel"]<-0.65:
+                        lights|=int(vls.Brake)
+                    if motion["steer_deg"]>10.0:lights|=int(vls.RightBlinker)
+                    elif motion["steer_deg"]<-10.0:lights|=int(vls.LeftBlinker)
+                    if lights!=motion["light_bits"]:
+                        commands.append(c.command.SetVehicleLightState(actor.id,vls(lights)))
+                        motion["light_bits"]=lights
+                if motion["wheel_override"] and vwl is not None:
+                    rx=row['x']-cam_eye[0];rz=row['z']-cam_eye[2]
+                    dist=math.hypot(rx,rz)
+                    if dist<28.0 and (rx*cfx+rz*cfz)>-2.0:
+                        if abs(motion["steer_deg"]-motion["last_steer"])>0.6:
+                            actor.set_wheel_steer_direction(vwl.FL_Wheel,motion["steer_deg"])
+                            actor.set_wheel_steer_direction(vwl.FR_Wheel,motion["steer_deg"])
+                            motion["last_steer"]=motion["steer_deg"]
+                        if abs(_wrap_deg(motion["wheel_pitch"]-motion["last_wheel_pitch"]))>2.5:
+                            wp=motion["wheel_pitch"]
+                            actor.set_wheel_pitch_angle(vwl.FL_Wheel,wp)
+                            actor.set_wheel_pitch_angle(vwl.FR_Wheel,wp)
+                            actor.set_wheel_pitch_angle(vwl.BL_Wheel,wp)
+                            actor.set_wheel_pitch_angle(vwl.BR_Wheel,wp)
+                            motion["last_wheel_pitch"]=wp
+            motion["x"]=row["x"];motion["y"]=ground_y;motion["z"]=row["z"]
+            motion["yaw"]=disp_yaw;motion["tick"]=tick;motion["render_time"]=render_time
 
     @staticmethod
     def _matched(images,frame):
@@ -368,7 +555,8 @@ class NativeCity:
             self._destroy_sensors()
             self.server.load_town(town)
             self.bind_world()
-        context=(state["episodeId"],state["seed"],state["domain"],state.get("look"))
+        episode_context=(state["episodeId"],state["seed"])
+        context=(*episode_context,state["domain"],state.get("look"),state.get("episodeLook"))
         camera=state['camera']
         previous_key=self.sensor_key
         camera_cut=self.last_camera is None or math.dist(camera['eye'],self.last_camera['eye'])>3
@@ -383,14 +571,14 @@ class NativeCity:
                 self.server.stream_at(x,z,y)
         if context!=self.context:
             self._set_weather(state)
+            self.context=context
+        if episode_context!=self.episode_context:
             for actor,_ in self.actors.values():actor.destroy()
             self.actors.clear()
-            self.bone_rest.clear()
-            self.last_pose.clear()
+            self.actor_motion.clear()
             self.last_transforms.clear()
-            self.new_walkers.clear()
-            self.pose_shown.clear()
-            self.context=context
+            self.last_walker_cmd.clear()
+            self.episode_context=episode_context
         native=bool(state.get("nativeSensors"))
         self._configure_sensors(state["camera"],native,state.get('nativeRig',()))
         transform=self._transform(state["camera"]["eye"],state["camera"]["target"])
@@ -414,12 +602,6 @@ class NativeCity:
         errors=[r.error for r in self.client.apply_batch_sync(commands,False) if r.has_error()]
         if errors:raise RuntimeError(errors[0])
         frame=self.world.tick()
-        if self.new_walkers:
-            self.new_walkers.clear()
-            for row in state['actors']:
-                actor,_=self.actors.get(row['id'],(None,0))
-                if actor and row['mesh'].startswith('pedestrian:'):
-                    self._pose(actor,row)
         if camera_cut or previous_key!=self.sensor_key or context!=getattr(self,'settled_context',None):
             # Reset/teleport and sensor changes invalidate temporal history.
             # Settle without advancing the authoritative CityNav clock.

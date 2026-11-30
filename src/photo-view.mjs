@@ -44,6 +44,11 @@ export async function renderPhoto(config,state,signal) {
     timings,image,...(nativeSensors?{nativeSensors}:{}) };
 }
 
+function transportTime(frame) {
+  if (!frame) return 0;
+  return Math.max(0,(frame.requestMs??0)-(frame.renderMs??0)-(frame.timings?.queue??0));
+}
+
 export class PhotoView {
   constructor(changed,paint) {
     this.changed=changed;
@@ -71,18 +76,15 @@ export class PhotoView {
   }
 
   get bufferDepth() {
-    const roundTrip=Math.max(this.frame?.requestMs??0,this.queue.at(-1)?.frame.requestMs??0);
+    const roundTrip=Math.max(transportTime(this.frame),transportTime(this.queue.at(-1)?.frame));
     return roundTrip>100?3:2;
   }
 
   capture(engine,request,{realtime=false,now=0}={}) {
-    // Cover the measured round trip when the browser uses a remote GPU server;
-    // retain a hard bound so a slow renderer cannot grow an unlimited backlog.
-    const roundTrip=Math.max(this.frame?.requestMs??60,this.queue.at(-1)?.frame.requestMs??0);
-    // The native renderer is serial. Its own queued render time must not be
-    // mistaken for network latency and used to grow the request queue again.
-    const capacity=!this.frame?1:this.frame.method==='city-native'?3:
-      Math.max(3,Math.min(8,Math.ceil(roundTrip/(1000/30))+1));
+    // The capture engines are serial. Base the number of in-flight requests on
+    // transport time so a slow frame does not cause a growing renderer backlog.
+    const roundTrip=Math.max(transportTime(this.frame),transportTime(this.queue.at(-1)?.frame));
+    const capacity=!this.frame?1:Math.max(3,Math.min(8,Math.ceil(roundTrip/(1000/30))+2));
     if ((!realtime&&this.pending)||realtime&&this.requests.size>=capacity||
         (!realtime&&this.ready(engine.ticks))||this.phase==='error'||realtime&&now+1<(this.nextCapture??0)||
         realtime&&this.queue.length>=this.bufferDepth+1) return;

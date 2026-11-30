@@ -211,7 +211,8 @@ def main():
             try:
                 state = job["state"]
                 if catalog:
-                    next_context = (state["scene"], state["episodeId"], state["seed"], state["domain"], state.get("look"))
+                    next_context = (state["scene"], state["episodeId"], state["seed"], state["domain"],
+                                    state.get("look"), state.get("episodeLook"))
                     if next_context != context:
                         active.close()
                         root = active.enter_context(TemporaryDirectory(

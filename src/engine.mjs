@@ -15,6 +15,8 @@ const trajectoryColumns=['time','x','y','z','yaw','speed','yawRate','throttle','
   'appliedThrottle','appliedTurn','appliedBrake'];
 const collisionLabels = { tree:'树木', pole:'路灯或信号灯', building:'建筑', water:'水域',
   bench:'长椅', barrier:'施工围挡', cone:'锥桶', planter:'花箱', shelter:'公交站棚',
+  stall:'市集摊位', bollard:'防撞柱', cafe_table:'露天餐桌', kiosk:'街边亭台',
+  bike_rack:'自行车停放架', utility_box:'路边配电箱', parked_van:'路边停放厢货',
   container:'施工物料', bin:'垃圾桶', 'parked-car':'停放车辆', bounds:'场景边界', elevation:'台阶高差' };
 
 export class CityEngine {

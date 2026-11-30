@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import sys
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Quaternion, Vector
 
 AVATARS = (
     ("m", "Male_Adult_01", "m-walker.usdc", 1.79),
@@ -91,6 +91,62 @@ def person(source, target, sex, name, filename, target_height):
             mapping.inputs['Strength'].default_value = 0.65
             mat.node_tree.links.new(normal.outputs['Color'], mapping.inputs['Color'])
             mat.node_tree.links.new(mapping.outputs['Normal'], surface.inputs['Normal'])
+    def apply_world_rot(bone_name, axis, angle_deg):
+        pb = rig.pose.bones.get(bone_name)
+        if pb is None:
+            return
+        q_world = Quaternion(Vector(axis), math.radians(angle_deg))
+        # Convert world-space delta rotation into pose-bone local rotation
+        m_world = rig.matrix_world @ pb.matrix
+        rot_new = q_world.to_matrix().to_4x4() @ m_world.to_3x3().to_4x4()
+        m_new = Matrix.Translation(m_world.translation) @ rot_new
+        pb.matrix = rig.matrix_world.inverted() @ m_new
+        bpy.context.view_layer.update()
+
+    # Build Pose 0 (standing idle) directly from the clean upright rest rig:
+    # straight grounded legs, zero knee bend, relaxed lowered arms beside hips.
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    apply_world_rot('Bip01 L Clavicle', (0, 1, 0), 6.0)
+    apply_world_rot('Bip01 R Clavicle', (0, 1, 0), -6.0)
+    apply_world_rot('Bip01 L UpperArm', (0, 1, 0), 33.0)
+    apply_world_rot('Bip01 R UpperArm', (0, 1, 0), -33.0)
+    apply_world_rot('Bip01 L UpperArm', (1, 0, 0), -4.0)
+    apply_world_rot('Bip01 R UpperArm', (1, 0, 0), -4.0)
+    apply_world_rot('Bip01 L Forearm', (1, 0, 0), -10.0)
+    apply_world_rot('Bip01 R Forearm', (1, 0, 0), -10.0)
+    apply_world_rot('Bip01 L Forearm', (0, 1, 0), 4.0)
+    apply_world_rot('Bip01 R Forearm', (0, 1, 0), -4.0)
+    bpy.context.view_layer.update()
+
+    def capture_pose(pose_idx, ref_height):
+        evaluated = mesh.evaluated_get(depsgraph)
+        data = bpy.data.meshes.new_from_object(evaluated, preserve_all_data_layers=True, depsgraph=depsgraph)
+        pelvis = rig.matrix_world @ rig.pose.bones['Bip01 Pelvis'].matrix.translation
+        world = [mesh.matrix_world @ v.co for v in data.vertices]
+        data.transform(mesh.matrix_world)
+        ground = min(v.z for v in world)
+        h = (max(v.z for v in world) - ground) if ref_height is None else ref_height
+        scale = target_height / h
+        for v, p in zip(data.vertices, world):
+            v.co = Vector(((p.x - pelvis.x) * scale, (p.y - pelvis.y) * scale, (p.z - ground) * scale))
+        data.update()
+        anchor = bpy.data.objects.new('P' + str(pose_idx), None)
+        bpy.context.collection.objects.link(anchor)
+        obj = bpy.data.objects.new('PersonMesh' + str(pose_idx), data)
+        bpy.context.collection.objects.link(obj)
+        obj.parent = anchor
+        obj.rotation_euler.z = math.pi
+        return h, anchor, obj
+
+    parts = []
+    height, a0, o0 = capture_pose(0, None)
+    parts.extend((a0, o0))
+
+    # Reset pose bone transforms before attaching walk cycle retargeting constraints
+    for bone in rig.pose.bones:
+        bone.matrix_basis.identity()
+    bpy.context.view_layer.update()
+
     bpy.ops.import_scene.fbx(filepath=str(source / 'Assets/Animations/all_animations_max_motextr_xy' /
                                          (sex + '_walk_neutral.max.fbx')))
     animated = next(o for o in bpy.context.scene.objects if o.type == 'ARMATURE' and o != rig and o.animation_data and o.animation_data.action)
@@ -105,36 +161,11 @@ def person(source, target, sex, name, filename, target_height):
             constraint.target_space = 'WORLD'
     low, high = action.frame_range
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    parts = []
-    height = None
-    ground = None
-    for pose in range(25):
-        frame = low + (high - low) * (max(0, pose - 1) / 24)
+    for pose in range(1, 25):
+        frame = low + (high - low) * ((pose - 1) / 24)
         bpy.context.scene.frame_set(int(frame), subframe=frame - int(frame))
-        evaluated = mesh.evaluated_get(depsgraph)
-        data = bpy.data.meshes.new_from_object(evaluated, preserve_all_data_layers=True, depsgraph=depsgraph)
-        pelvis = rig.matrix_world @ rig.pose.bones['Bip01 Pelvis'].matrix.translation
-        world = [mesh.matrix_world @ v.co for v in data.vertices]
-        data.transform(mesh.matrix_world)
-        ground = min(v.z for v in world)
-        if height is None:
-            height = max(v.z for v in world) - ground
-        scale = target_height / height
-        for v, p in zip(data.vertices, world):
-            v.co = Vector(((p.x - pelvis.x) * scale, (p.y - pelvis.y) * scale, (p.z - ground) * scale))
-        data.update()
-        anchor = bpy.data.objects.new('P' + str(pose), None)
-        bpy.context.collection.objects.link(anchor)
-        obj = bpy.data.objects.new('PersonMesh' + str(pose), data)
-        bpy.context.collection.objects.link(obj)
-        obj.parent = anchor
-        obj.rotation_euler.z = math.pi
+        _, anchor, obj = capture_pose(pose, height)
         parts.extend((anchor, obj))
-    a, b = parts[3].data, parts[27].data
-    idle = parts[1].data
-    for v, p, q in zip(idle.vertices, a.vertices, b.vertices):
-        v.co = (p.co + q.co) * 0.5
-    idle.update()
     bpy.ops.object.select_all(action='DESELECT')
     for obj in parts:
         obj.select_set(True)

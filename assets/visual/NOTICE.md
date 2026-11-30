@@ -14,7 +14,7 @@
 - `street-kit/surfaces/` 与 `street-kit/skies/` 使用 Poly Haven 的 Worn Asphalt、Concrete Pavement 02、Brick Pavement 04 和 Overcast Soil Pure Sky。[CC0 许可](https://polyhaven.com/license)
 - `urban-kit/` 的建筑由 CityNav 按米制尺寸生成并按街块和材质合批，墙面使用 Poly Haven 的 [Brick Wall 10](https://polyhaven.com/a/brick_wall_10) 与 [Concrete Wall 008](https://polyhaven.com/a/concrete_wall_008)。新树冠由 [Island Tree 01](https://polyhaven.com/a/island_tree_01) 简化枝干并重建叶片卡片，原始下载地址和 SHA256 保存在 `urban-kit/sources.json`。[CC0 许可](https://polyhaven.com/license)
 - `urban-kit/shop-interiors.png` 由内置 ImageGen 生成，作为三维店铺内的静态室内背景；提示词在 `urban-kit/prompts.json`。`shop-signs.svg` 和对应 PNG 是项目自制的店招图集。运行时不调用图像生成模型。
-- `people/` 的两种行人及步行循环来自 [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox)。CityNav 将动画重定向、统一身高，烘焙为 24 个步行姿态和 1 个站立姿态；位置和步行相位由交通仿真驱动。来源版本在 `people/sources.json`，完整 MIT 许可和版权声明在 [people/LICENSE.md](people/LICENSE.md)。
+- `people/` 的八种行人外观及步行循环来自 Microsoft Rocketbox。CityNav 将动画重定向并按体型调整身高，每种外观烘焙 24 个步行姿态和 1 个站立姿态。位置和步行相位由交通仿真驱动。[Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) · [来源版本](people/sources.json) · [MIT 许可及版权声明](people/LICENSE.md)
 
 
 ## 原生城市与社会导航
@@ -23,3 +23,7 @@
 - [native-city/sources.json](native-city/sources.json) 固定下载地址、大小、SHA256 和出处。`src/native-city-map.mjs` 是本项目从原始 OpenDRIVE、行人 NavMesh、几何射线与场景对象中提取的派生导航数据；坐标转换为本项目的米制 X/Z 平面，裁取导航区域并重建路线、过街区和诊断代理。原始建筑和材质没有转存为程序化网格，运行时由 CARLA 原生关卡渲染。
 - 嘉定使用 CARLA 1.0 官方 AdditionalMaps 中的 Town_C，巴塞罗那大学校园使用基础包中的 Town15。仓库保存裁取后的导航、地表高度、显式横道和车辆路径，运行时从官方包加载完整材质和网格。[Town_C](https://carla-ue5.readthedocs.io/en/latest/map_town_c/) · [Town15](https://carla-ue5.readthedocs.io/en/latest/map_town15/)
 - `src/social-navigation.mjs` 的各向异性行人相互作用计算改写自 [robotics-upo/lightsfm](https://github.com/robotics-upo/lightsfm)，审计版本 `b30327cca189af2fb90443a5d0040cceb46d7195`，BSD-3-Clause，完整版权与许可见 [lightsfm-BSD-3-Clause.txt](licenses/lightsfm-BSD-3-Clause.txt)。有限视野、反应延迟、速度候选、物理间距约束与任务编排是本项目的适配；未引入 HuNavSim ROS2 运行时。
+
+## UnrealZoo 素材预览
+
+- `unrealzoo/` 中的 JSON 来源于 UnrealZoo 3.1.1 的 DowntownWest、JapanTrainStation_Optimised 和 SuburbNeighborhood_Day。CityNav 将 UnrealCV 导出的可达点转换为米制坐标，生成供预览的候选路线。地图、纹理和角色在共享 UE5.7 运行包中加载。`unrealzoo-gym` 的 Apache 2.0 许可适用于该工具代码，包内地图和模型适用各自来源的条款。[导出清单](unrealzoo/manifest.json) · [预览用法](../../README.md#unrealzoo-素材预览)

@@ -18,6 +18,8 @@ export const penalties = {
   'work-zone': { label:'闯入施工禁行区', points:24, critical:true },
   'cycle-lane': { label:'占用非机动车道', points:8, critical:false },
   'no-yield': { label:'未减速礼让行人或骑行者', points:10, critical:false },
+  'group-cut': { label:'穿行同行或交谈群体', points:10, critical:false },
+  'personal-space': { label:'高速侵入行人个人空间', points:6, critical:false },
   speeding: { label:'超过该区域限速', points:6, critical:false },
 };
 

@@ -85,7 +85,7 @@ export function bindEdenView(renderer,onChange) {
   const styleSelect=document.getElementById('reference-style');
   const prompt=document.getElementById('reference-prompt');
   const referenceStart=document.getElementById('reference-start');
-  const domainStyle=new Option('跟随仿真环境','domain');
+  const domainStyle=new Option('跟随任务与仿真环境','domain');
   styleSelect.add(domainStyle,1);
   styleSelect.append(...referenceStyles.map(([id,label])=>new Option(label,id)));
   photoButton.textContent=photoLabel;

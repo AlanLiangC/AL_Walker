@@ -4,7 +4,7 @@
 import { areaDistance, clamp, contains, distance, forward, heading, intersects, randomSource, wrap } from './math.mjs';
 import { trafficBox } from './traffic.mjs';
 
-export const socialVersion='citynav-social-v1';
+export const socialVersion='citynav-social-v2';
 const bodyRadius=.29;
 const length=v=>Math.hypot(v[0],v[1]);
 const unit=v=>{const d=length(v);return d>1e-9?v.map(x=>x/d):[0,0];};
@@ -83,6 +83,7 @@ function visible(actor,robot,obstacles) {
 
 function socialForce(actor,others) {
   const me=position(actor),v=velocity(actor),force=[0,0];
+  const myDir=forward(actor.yaw), myRight=[-myDir[1],myDir[0]];
   for(const other of others) {
     if(other.id===actor.id)continue;
     const diff=[other.x-me[0],other.z-me[1]],d=length(diff);
@@ -96,14 +97,26 @@ function socialForce(actor,others) {
     const factor=other.kind==='robot'?(actor.social.temperament==='reserved'?5:3.2):2.1;
     force[0]+=factor*(fv*t[0]-fa*t[1]);
     force[1]+=factor*(fv*t[1]+fa*t[0]);
+    // Keep-right social passing norm when meeting an oncoming moving pedestrian or robot head-on.
+    if(d<4.0&&dot(e,myDir)>.35&&length(ov)>.25) {
+      const otherDir=unit(ov);
+      if(dot(myDir,otherDir)<-.45) {
+        const bias=(actor.social.keepRight?1.4:.75)*Math.exp(-d/2.2);
+        force[0]+=myRight[0]*bias;
+        force[1]+=myRight[1]*bias;
+      }
+    }
   }
   return force;
 }
 
 function routeGoal(actor,plan) {
-  let goal=actor.social.goal;
   const points=plan.points;
-  if(distance(position(actor),points[goal])<.48)goal=(goal+1)%points.length;
+  const reverse=!!actor.social.reversed;
+  let goal=actor.social.goal;
+  if(distance(position(actor),points[goal])<.48) {
+    goal=reverse?(goal-1+points.length)%points.length:(goal+1)%points.length;
+  }
   return {goal,target:points[goal]};
 }
 
@@ -123,7 +136,7 @@ function canOccupy(layout,x,z,r,actor,signal,time) {
 
 function physicalClear(actor,x,z,others,robot,robotRadius) {
   for(const other of others) {
-    if(other.id===actor.id)continue;
+    if(other.id===actor.id||other.kind==='robot')continue;
     if(other.kind==='pedestrian') {
       if(Math.hypot(other.x-x,other.z-z)<bodyRadius*2+.015)return false;
     } else if(intersects(trafficBox(other,true),x,z,bodyRadius+.025))return false;
@@ -161,12 +174,14 @@ function chooseVelocity(actor,desired,others,robot,layout,signal,time,dt) {
     const a=angle+s.sideBias*.035,c=Math.cos(a),q=Math.sin(a);
     candidates.push([(ux*c-uz*q)*speed*scale,(ux*q+uz*c)*speed*scale]);
   }
+  if(s.passingSide) candidates.push([-uz*speed,ux*speed],[uz*speed,-ux*speed],[-ux*speed,-uz*speed]);
   let best=[0,0],score=Infinity;
   for(let v of candidates) {
     const acceleration=Math.hypot(v[0]-s.vx,v[1]-s.vz),maxChange=2.4*dt;
     if(acceleration>maxChange&&length(v)>0)v=[s.vx+(v[0]-s.vx)*maxChange/acceleration,s.vz+(v[1]-s.vz)*maxChange/acceleration];
     const x=actor.x+v[0]*dt,z=actor.z+v[1]*dt;
     if(!canOccupy(layout,x,z,bodyRadius,actor,signal,time))continue;
+    if(s.passingSide&&!physicalClear(actor,x,z,others,robot,robot.radius))continue;
     const cost=predictCost(actor,v,others,robot);
     if(cost<score){score=cost;best=v;}
   }
@@ -206,10 +221,13 @@ function initialize(actors,plans,layout,seed,domain={}) {
       if(d>.35&&value<score){goal=i;score=value;}
     }
     const temperament=plan.temperament??temperaments[Math.floor(random()*temperaments.length)];
-    const speed=plan.speed??1.1;
-    return {...actor,x,z,y:layout.surfaceAt(x,z),speed:0,progress:0,social:{
+    const speed=plan.stationary?0:(plan.speed??1.1);
+    const yaw=plan.facePoint?heading([x,z],plan.facePoint):actor.yaw;
+    return {...actor,x,z,y:layout.surfaceAt(x,z),yaw,speed:0,progress:0,social:{
       goal,preferredSpeed:speed,temperament,groupId:plan.groupId??-1,
-      vx:0,vz:0,preferredVx:0,preferredVz:0,sideBias:random()<.5?-1:1,
+      keepRight:!!plan.keepRight,stationary:!!plan.stationary,facePoint:plan.facePoint??null,
+      reversed:false,uturned:false,
+      vx:0,vz:0,preferredVx:0,preferredVz:0,sideBias:plan.keepRight?1:(random()<.5?-1:1),
       nextSenseAt:0,reactionSeconds:.16+random()*.32,memory:null,pauseUntil:0,
       traveled:0,blockedSeconds:0,
     }};
@@ -233,11 +251,25 @@ export function socialTraffic(base,layout,seed,signal,plans) {
       const robot={...player,id:'__robot',kind:'robot',radius:domain.robotRadius??.32};
       const proposed=actors.map((actor,index)=>{
         if(!actor.social)return scripted[index];
-        const s={...actor.social},plan=plans.get(actor.id),{goal,target}=routeGoal(actor,plan);
+        const s={...actor.social},plan=plans.get(actor.id),{goal,target:initialTarget}=routeGoal(actor,plan);
         s.goal=goal;s.scriptedProgress=scripted[index].progress;
         if(plan.pauseAt&&!s.pausedAtWaypoint&&distance(position(actor),plan.pauseAt)<.5&&
            distance(position(actor),position(robot))<8) {
           s.pauseUntil=time+2.4;s.pausedAtWaypoint=true;
+        }
+        let target=initialTarget;
+        if(plan.uturnAt&&!s.uturned&&distance(position(actor),plan.uturnAt)<.55&&
+           distance(position(actor),position(robot))<9.5) {
+          s.pauseUntil=time+.85;s.uturned=true;s.reversed=!s.reversed;
+          const prevIdx=distance(position(actor),plan.points[goal])<.65
+            ?(goal-1+plan.points.length)%plan.points.length
+            :(goal-2+plan.points.length)%plan.points.length;
+          s.goal=prevIdx;
+          target=plan.points[s.goal];
+        }
+        if(s.stationary) {
+          const facingYaw=s.facePoint?heading(position(actor),s.facePoint):actor.yaw;
+          return {...actor,yaw:facingYaw,social:s};
         }
         const nearby=grid.near(actor.x,actor.z,5.5).filter(a=>a.id!==actor.id);
         if(time>=s.nextSenseAt) {
@@ -250,7 +282,26 @@ export function socialTraffic(base,layout,seed,signal,plans) {
         }
         const perceived=s.memory&&time-s.memory.seenAt<.8?s.memory:null;
         const others=perceived?[...nearby,perceived]:nearby;
-        const dir=unit([target[0]-actor.x,target[1]-actor.z]);
+        let dir=unit([target[0]-actor.x,target[1]-actor.z]);
+        const toRobot=[robot.x-actor.x,robot.z-actor.z];
+        const along=dot(dir,toRobot),side=dir[0]*toRobot[1]-dir[1]*toRobot[0];
+        if (Math.abs(robot.speed)<.16 && along>-.45 && along<2.3 && Math.abs(side)<1.05 &&
+            (s.passingSide || s.blockedSeconds>.35 && visible(actor,robot,staticNear(layout,actor.x,actor.z,3)))) {
+          const right=[-dir[1],dir[0]];
+          const first=s.passingSide??(Math.abs(side)>.12?-Math.sign(side):s.sideBias);
+          const goalFor=sign=>[
+            robot.x+dir[0]*.45+right[0]*sign*(robot.radius+bodyRadius+.42),
+            robot.z+dir[1]*.45+right[1]*sign*(robot.radius+bodyRadius+.42),
+          ];
+          const open=[first,-first].find(sign=>canOccupy(layout,...goalFor(sign),bodyRadius,actor,signal,time));
+          if (open) {
+            const waypoint=goalFor(open);
+            dir=unit([waypoint[0]-actor.x,waypoint[1]-actor.z]);
+            s.passingSide=open;
+          }
+        } else {
+          s.passingSide=null;
+        }
         const preferredSpeed=s.preferredSpeed*(1-domain.wet*.12)*(s.pauseUntil>time?0:1);
         const force=socialForce({...actor,social:s},others);
         for(const obstacle of staticNear(layout,actor.x,actor.z,1.1)) {

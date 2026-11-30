@@ -1,0 +1,55 @@
+{
+  "version": "unrealzoo-3.1.1-catalog-v1",
+  "backend": "city-unrealzoo",
+  "civilianAppIds": [
+    1,
+    3,
+    4,
+    5,
+    8,
+    9,
+    13,
+    14,
+    15,
+    17,
+    18
+  ],
+  "maps": {
+    "DowntownWest": {
+      "file": "assets/visual/unrealzoo/DowntownWest.json",
+      "nodes": 1177,
+      "edges": 3248,
+      "crossings": 8,
+      "colliders": 282,
+      "routes": 12,
+      "drivingRoutes": 4,
+      "occupancyAvailable": false,
+      "bytes": 645863,
+      "seconds": 0.8
+    },
+    "JapanTrainStation_Optimised": {
+      "file": "assets/visual/unrealzoo/JapanTrainStation_Optimised.json",
+      "nodes": 858,
+      "edges": 2746,
+      "crossings": 8,
+      "colliders": 145,
+      "routes": 12,
+      "drivingRoutes": 3,
+      "occupancyAvailable": false,
+      "bytes": 491619,
+      "seconds": 13.34
+    },
+    "SuburbNeighborhood_Day": {
+      "file": "assets/visual/unrealzoo/SuburbNeighborhood_Day.json",
+      "nodes": 1669,
+      "edges": 5637,
+      "crossings": 8,
+      "colliders": 266,
+      "routes": 12,
+      "drivingRoutes": 3,
+      "occupancyAvailable": false,
+      "bytes": 921175,
+      "seconds": 15.19
+    }
+  }
+}

@@ -8,6 +8,7 @@ export class SocialMetrics {
     this.nearMisses=0;this.stoppedSeconds=0;this.nearbyHumanSlowdownPersonSeconds=0;
     this.accelerationIntegral=0;this.jerkIntegral=0;this.previousAcceleration=0;
     this.encounterIds=new Set();this.nearMissIds=new Set();this.activeGroups=new Set();
+    this.insidePersonalSpace=false;
     this.contactIds=new Set();this.pedestrianContacts=0;
   }
   update(previous,player,actors,dt,contacts) {
@@ -18,6 +19,7 @@ export class SocialMetrics {
     this.jerkIntegral+=Math.abs(acceleration-this.previousAcceleration);
     this.previousAcceleration=acceleration;
     if(Math.abs(player.speed)<.08)this.stoppedSeconds+=dt;
+    this.insidePersonalSpace=false;
     const groups=new Map(),newNearMiss=new Set(),newContacts=new Set();
     for(const a of actors) {
       if(a.kind!=='pedestrian')continue;
@@ -26,7 +28,10 @@ export class SocialMetrics {
       if(d<4)this.encounterIds.add(a.id);
       const f=forward(a.yaw),ahead=dx*f[0]+dz*f[1],side=dx*f[1]-dz*f[0];
       const longitudinal=this.radius+.29+(ahead>=0?.9:.35),lateral=this.radius+.29+.35;
-      if((ahead/longitudinal)**2+(side/lateral)**2<1)this.personalSpacePersonSeconds+=dt;
+      if((ahead/longitudinal)**2+(side/lateral)**2<1) {
+        this.personalSpacePersonSeconds+=dt;
+        this.insidePersonalSpace=true;
+      }
       if(d<2.5&&a.social)this.nearbyHumanSlowdownPersonSeconds+=dt*clamp(
         1-a.speed/Math.max(.1,a.social.preferredSpeed),0,1);
       const av=a.social?[a.social.vx,a.social.vz]:f.map(n=>n*a.speed);

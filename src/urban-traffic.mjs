@@ -34,13 +34,19 @@ function motors(layout,episode,scenario,rand) {
     const small=axis===0?layout.bounds.x1:layout.bounds.z1;
     const large=axis===0?layout.bounds.x2:layout.bounds.z2;
     const entries=layout.crossings.filter(c=>c.road===road.id);
-    const runs=[-1,1].map(dir=>[dir,road.center+dir*road.width*.25,'car']);
-    if (road.cycle) runs.push([1,axis===0?(road.cycle.z1+road.cycle.z2)/2:(road.cycle.x1+road.cycle.x2)/2,'bike']);
+    const laneOffset=road.medianWidth?road.width*.295:road.width*.25;
+    const runs=[-1,1].map(dir=>[dir,road.center+dir*laneOffset,'car']);
+    if (road.cycle) {
+      const cycleCenter=axis===0?(road.cycle.z1+road.cycle.z2)/2:(road.cycle.x1+road.cycle.x2)/2;
+      runs.push([1,cycleCenter,'bike']);
+      if (scenario.density>=1.2) runs.push([-1,cycleCenter,'bike']);
+    }
     for (const [dir,lane,kind] of runs) {
       const start=dir===1?small-8:large+8;
       const length=large-small+16;
-      const vehicle=kind==='car'&&(layout.family.facility==='transit'||episode.scenario==='courier'||rand()>.72)?'van':kind;
-      const gap=vehicle==='van'?4.9:vehicle==='bike'?2.8:4.45;
+      const vanChance=['transit','works'].includes(layout.family.facility)||layout.family.id==='depot'||episode.scenario==='courier'?.45:.72;
+      const vehicle=kind==='car'&&rand()>vanChance?'van':kind;
+      const gap=vehicle==='van'?5.5:vehicle==='bike'?3.2:5.1;
       const stops=entries.map(crossing => {
         const progress=(center(crossing)[axis]-start)*dir;
         return { crossing,at:progress-gap,cleared:progress+gap };
@@ -69,24 +75,43 @@ function motors(layout,episode,scenario,rand) {
 }
 
 function walkers(layout,scenario,rand) {
-  const paths=layout.edges.filter(e=>!e.crossing);
-  const count=Math.round((layout.family.edge==='crowd'?6:layout.family.edge==='shared'?5:3)*scenario.density);
+  const paths=layout.edges.filter(e=>{
+    if (e.crossing) return false;
+    const a=layout.nodes[e.from],b=layout.nodes[e.to];
+    return distance([a.x,a.z],[b.x,b.z])>=9.5;
+  });
+  const baseCount=layout.family.edge==='crowd'?8:layout.family.edge==='shared'?6:5;
+  const count=Math.min(paths.length,Math.round(baseCount*Math.min(scenario.density,2.2)));
   const result=[];
-  const sideDistance=scenario.crowd?1.33:1.6;
+  const sideDistance=scenario.crowd?1.20:1.26;
+  let nextGroup=100;
   for (let i=0;i<count&&paths.length;i++) {
     const fromIndex=Math.floor(rand()*paths.length);
     const [edge]=paths.splice(fromIndex,1);
     const a=layout.nodes[edge.from],b=layout.nodes[edge.to];
-    const axis=a.x===b.x?1:0;
-    const kind=layout.family.edge==='shared'&&i===0 ? 'bike' : 'pedestrian';
+    const axis=Math.abs(a.x-b.x)<1e-6?1:0;
+    const sharedBike=['shared','park'].includes(layout.family.edge)&&!edge.alley&&i===0;
+    const kind=sharedBike ? 'bike' : 'pedestrian';
     const dir=i%2===0?1:-1;
-    const lane=(axis===0?a.z:a.x)+(i%2===0?1:-1)*(kind==='bike'?1.8:sideDistance);
-    const lo=(axis===0?a.x:a.z)+3.8;
-    const hi=(axis===0?b.x:b.z)-3.8;
+    const side=edge.alley?1.12:(kind==='bike'?1.35:sideDistance);
+    const lane=(axis===0?a.z:a.x)+(i%2===0?1:-1)*side;
+    const rawLo=Math.min(axis===0?a.x:a.z,axis===0?b.x:b.z);
+    const rawHi=Math.max(axis===0?a.x:a.z,axis===0?b.x:b.z);
+    const pad=Math.min(3.2,(rawHi-rawLo)*.20);
+    const lo=rawLo+pad, hi=rawHi-pad;
     const length=hi-lo;
+    if (length<2.2) continue;
     const initial=rand()*length;
-    result.push({ id:'walk-'+i,kind,axis,start:dir===1?lo:hi,dir,lane,length,initial,
-      color:palette[(i+3)%palette.length],speed:(kind==='bike'?2.55:.86)+rand()*.42,stops:[],bounce:true });
+    const speed=(kind==='bike'?2.45:.84)+rand()*.44;
+    const isPair=kind==='pedestrian'&&!edge.alley&&(i%4===1);
+    const groupId=isPair?nextGroup++:-1;
+    result.push({ id:'walk-'+i,kind,axis,start:dir===1?lo:hi,dir,lane,length,initial,groupId,
+      keepRight:true,color:palette[(i+3)%palette.length],speed,stops:[],bounce:true });
+    if (isPair&&length>3.2) {
+      result.push({ id:'walk-'+i+'-pair',kind:'pedestrian',axis,start:dir===1?lo:hi,dir,lane,length,
+        initial:clamp(initial+.85,0,length-.1),groupId,keepRight:true,
+        color:palette[(i+4)%palette.length],speed,stops:[],bounce:true });
+    }
   }
   return result;
 }
@@ -239,7 +264,7 @@ export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
           if (actor.progress>at+1e-6) continue;
           const distance=distanceToArea(player,crossing);
           const nearby=containsCrossing(crossing,player)||
-            (crossing.mode==='yield'&&track.courteous!==false&&distance<1.25);
+            (['yield','stop'].includes(crossing.mode)&&track.courteous!==false&&distance<1.35);
           const pedestrian=actors.some(other=>other.kind==='pedestrian'&&distanceToArea(other,crossing)<.6);
           if (nearby||pedestrian||crossingYieldTime(time,crossing,phase)) {
             speed=Math.min(speed,Math.sqrt(Math.max(0,2*3.8*(at-actor.progress))));
@@ -268,11 +293,13 @@ export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
         }
         if (next>track.length) next-=track.length;
         const [fx,fz]=[Math.sin(actor.yaw),-Math.cos(actor.yaw)];
+        const latBuf=track.kind==='van'?2.15:track.kind==='bike'?1.35:2.05;
+        const stopBuf=track.kind==='van'?3.25:track.kind==='bike'?1.70:2.90;
         for(const other of [player,...actors.filter(a=>a.kind==='pedestrian')]) {
           const dx=other.x-actor.x,dz=other.z-actor.z;
           const ahead=dx*fx+dz*fz,lateral=Math.abs(dx*fz-dz*fx);
-          if(ahead>0&&ahead<3+speed*1.1&&lateral<1.1) {
-            const clearance=Math.max(0,ahead-(track.kind==='bike'?1.3:2.65));
+          if(ahead>0&&ahead<5.5+speed*1.45&&lateral<latBuf) {
+            const clearance=Math.max(0,ahead-stopBuf);
             next=Math.min(next,actor.progress+Math.min(speed,Math.sqrt(2*4.5*clearance))*dt);
           }
         }
@@ -292,7 +319,8 @@ export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
       const p=offset=>t.axis===0?[t.start+t.dir*offset,t.lane]:[t.lane,t.start+t.dir*offset];
       points=[p(0),p(t.length)];
     }
-    return [t.id,{points,speed:t.speed,groupId:t.groupId,temperament:t.temperament,pauseAt:t.pauseAt}];
+    return [t.id,{points,speed:t.speed,groupId:t.groupId,temperament:t.temperament,pauseAt:t.pauseAt,
+      keepRight:t.keepRight,uturnAt:t.uturnAt,stationary:t.stationary,facePoint:t.facePoint}];
   }));
   return socialTraffic(base,layout,seed,(time,crossing)=>urbanSignal(time,crossing,phase),plans);
 }

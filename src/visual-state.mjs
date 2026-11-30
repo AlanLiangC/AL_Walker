@@ -21,6 +21,7 @@ export function visualState(engine,camera) {
     seed:engine.seed,
     domain:engine.domain.id,
     weather:visualWeather(engine.domain),
+    ...(world.episode.domain===engine.domain.id && world.episode.look ? {episodeLook:world.episode.look} : {}),
     tick:engine.ticks,
     ...(engine.presentationTime===undefined?{}:{renderTime:engine.presentationTime}),
     camera,

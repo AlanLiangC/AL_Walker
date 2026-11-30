@@ -1,24 +1,24 @@
 // A divider is the gap between successive pedestrian rows (h) or columns (v).
 // Roads run along the entire divider. Walkway edges bridge them at marked crossings.
-import { nativeSocialScenarios, socialScenarios } from './social-scenarios.mjs';
+import { crossingEncounters, nativeSocialScenarios, socialScenarios } from './social-scenarios.mjs';
 import nativeCity from './native-city-map.mjs';
 import nativeDistrictRoutes from './native-district-routes.mjs';
 import jiadingRoutes from './native-town-c-routes.mjs';
 import campusRoutes from './native-town15-routes.mjs';
 import { nativeMapFor } from './native-maps.mjs';
 export const sceneFamilies = [
-  { id:'boulevard', name:'城市主干道', h:[1],v:[1], modes:['signal'], edge:'normal', surface:'paving', density:5, color:'#afb9c2', facility:'commercial' },
+  { id:'boulevard', name:'城市主干道', h:[1],v:[1], modes:['signal','yield'], edge:'normal', surface:'paving', density:5, color:'#afb9c2', facility:'commercial' },
   { id:'oldtown', name:'老城窄巷', h:[0,2],v:[], modes:['yield','stop'], edge:'narrow', surface:'brick', density:8, color:'#bb9e84', facility:'commercial' },
-  { id:'school', name:'校门与学区', h:[1],v:[2], modes:['guard','stop'], edge:'school', surface:'paving', density:4, color:'#c4a789', facility:'school' },
-  { id:'transit', name:'公交换乘站', h:[0,2],v:[1], modes:['signal','yield'], edge:'transit', surface:'paving', density:4, color:'#99abbc', facility:'transit' },
-  { id:'works', name:'施工改道区', h:[1],v:[0,3], modes:['signal','stop'], edge:'works', surface:'concrete', density:5, color:'#beb6a5', facility:'works' },
-  { id:'park', name:'城市公园', h:[],v:[2], modes:['yield'], edge:'park', surface:'paving', density:1, color:'#acb69b', facility:'park' },
+  { id:'school', name:'校门与学区', h:[1],v:[2], modes:['guard','signal','stop'], edge:'school', surface:'paving', density:4, color:'#c4a789', facility:'school' },
+  { id:'transit', name:'公交换乘站', h:[0,2],v:[1], modes:['signal','yield','stop'], edge:'transit', surface:'paving', density:4, color:'#99abbc', facility:'transit' },
+  { id:'works', name:'施工改道区', h:[1],v:[0,3], modes:['signal','stop','yield'], edge:'works', surface:'concrete', density:5, color:'#beb6a5', facility:'works' },
+  { id:'park', name:'城市公园', h:[],v:[2], modes:['yield','stop'], edge:'park', surface:'paving', density:1, color:'#acb69b', facility:'park' },
   { id:'waterfront', name:'滨水栈道', h:[0],v:[], modes:['signal','yield'], edge:'bike', surface:'paving', density:2, color:'#aab9b8', facility:'water' },
-  { id:'market', name:'市场与步行街', h:[2],v:[0,3], modes:['stop','yield'], edge:'crowd', surface:'brick', density:4, color:'#c7ab92', facility:'market' },
-  { id:'clinic', name:'医院落客区', h:[1],v:[2], modes:['yield','stop'], edge:'clinic', surface:'concrete', density:5, color:'#babeba', facility:'clinic' },
-  { id:'office', name:'办公区街网', h:[0,2],v:[1,3], modes:['signal'], edge:'bike', surface:'paving', density:7, color:'#9eadba', facility:'commercial' },
+  { id:'market', name:'市场与步行街', h:[2],v:[0,3], modes:['stop','yield','signal'], edge:'crowd', surface:'brick', density:4, color:'#c7ab92', facility:'market' },
+  { id:'clinic', name:'医院落客区', h:[1],v:[2], modes:['yield','stop','signal'], edge:'clinic', surface:'concrete', density:5, color:'#babeba', facility:'clinic' },
+  { id:'office', name:'办公区街网', h:[0,2],v:[1,3], modes:['signal','stop','yield'], edge:'bike', surface:'paving', density:7, color:'#9eadba', facility:'commercial' },
   { id:'campus', name:'校园共享通道', h:[],v:[], modes:[], edge:'shared', surface:'paving', density:3, color:'#bcb197', facility:'school' },
-  { id:'depot', name:'物流园出入口', h:[1],v:[0,2], modes:['stop','yield'], edge:'loading', surface:'concrete', density:5, color:'#a6a6a0', facility:'works' },
+  { id:'depot', name:'物流园出入口', h:[1],v:[0,2], modes:['stop','yield','signal'], edge:'loading', surface:'concrete', density:5, color:'#a6a6a0', facility:'works' },
   { id:'bistro', name:'餐馆街区', authored:true, edge:'crowd', surface:'paving', density:8, color:'#b4a58e', facility:'commercial' },
   ...(nativeCity?[{id:'native',name:'原生城市街区',native:true,authored:true,
     modes:[...new Set(nativeCity.crossings.map(c=>c.mode))],edge:'crowd',surface:'paving',density:8,color:'#a9afb4',facility:'commercial'}]:[]),
@@ -57,9 +57,10 @@ export const scenarios = [
   ...nativeSocialScenarios,
 ];
 
+const scenarioById=new Map(scenarios.map(s=>[s.id,s]));
 const pad=(n,width=2)=>String(n).padStart(width,'0');
-export const benchmarkVersion='citynav-urban-v2-social';
-export const socialBenchmarkVersion='citynav-social-v1';
+export const benchmarkVersion='citynav-urban-v3-social';
+export const socialBenchmarkVersion='citynav-social-v2';
 export const challengeVersion='citynav-extreme-v1';
 const originalScenes=sceneFamilies.flatMap((family,f) => (family.authored?sceneVariants.slice(0,1):sceneVariants).map((variant,v) => ({
   id:family.id+'-'+pad(v+1),name:family.name+' · '+variant.name,family:family.id,familyName:family.name,
@@ -72,12 +73,61 @@ export const sceneCatalog=[...originalScenes,...Array.from(nativeDistricts,([id,
   nativeMap:district.nativeMap,
 }))];
 
+// Systematic pairing of 20 urban episodes per scene across all 10 visual styles & 8 weather domains.
+const standardSchedule=[
+  // e01-e10 preserve original scenario IDs while pairing diverse urban times of day & weather looks.
+  ['routine',null,'daylight'],
+  ['commute',null,'golden-hour'],
+  ['quiet',null,'midday'],
+  ['courier',null,'overcast'],
+  ['rush',null,'blue-hour'],
+  ['staggered',null,'daylight'],
+  ['slow',null,'overcast'],
+  ['wet','wet','after-rain'],
+  ['night','night','rainy-night'],
+  ['deadline',null,'golden-hour'],
+  // e11-e20 broaden coverage across dusk, dry night, fog, snow, storms, rush-hour crowds & traffic queues.
+  ['commute','outdoor','dry-night'],
+  ['zero-visibility','fog','morning-mist'],
+  ['wet','wet','after-rain'],
+  ['courier','outdoor','blue-hour'],
+  ['rush','outdoor','golden-hour'],
+  ['downpour','storm','after-rain'],
+  ['whiteout','blizzard','light-snow'],
+  ['crowd-surge','outdoor','overcast'],
+  ['staggered','outdoor','midday'],
+  ['storm-rush','storm-night','rainy-night'],
+];
+
+const challengeLooks={
+  downpour:'after-rain',whiteout:'light-snow','zero-visibility':'morning-mist',
+  'crowd-surge':'overcast',gridlock:'golden-hour','storm-rush':'rainy-night',
+};
+
+const socialWeatherCycle=[
+  ['outdoor','daylight'],
+  ['outdoor','golden-hour'],
+  ['outdoor','overcast'],
+  ['outdoor','blue-hour'],
+  ['wet','after-rain'],
+  ['fog','morning-mist'],
+  ['night','rainy-night'],
+  ['outdoor','dry-night'],
+  ['blizzard','light-snow'],
+  ['outdoor','midday'],
+];
+
 export const episodeCatalog=sceneCatalog.flatMap((scene,index) => Array.from({length:20},(_,i) => {
-  const scenario=scenarios[i%10];
+  const isNative=scene.family==='native';
+  let [scenarioId,domainOverride,look]=standardSchedule[i];
+  // Native maps do not support the blizzard profile; use rain/wet instead.
+  if (isNative&&scenarioId==='whiteout') [scenarioId,domainOverride,look]=['wet','wet','after-rain'];
+  const scenario=scenarioById.get(scenarioId);
+  const domain=domainOverride??scenario.domain??(i%3===0?'ideal':'outdoor');
   return { id:scene.id+'-e'+pad(i+1),sceneId:scene.id,sceneName:scene.name,split:scene.split,
-    name:scenario.name,scenario:scenario.id,routeIndex:i,
+    name:scenario.name,scenario:scenario.id,routeIndex:i,look,
     seed:(Math.imul(32519+index,22695477)+Math.imul(i+17,1103515245))>>>0,
-    domain:scenario.domain ?? (i%3===0?'ideal':'outdoor') };
+    domain };
 }));
 
 const scenes=new Map(sceneCatalog.map(scene=>[scene.id,scene]));
@@ -91,30 +141,49 @@ const challengeScenes=[
 ];
 const originalChallenges=challengeScenes.flatMap(([family,ids],i)=>ids.map((sceneId,j)=>{
   const scene=scenes.get(sceneId);
-  const scenario=scenarios.find(item=>item.id===family);
+  const scenario=scenarioById.get(family);
   return { id:sceneId+'-x'+pad(i+1),sceneId,sceneName:scene.name,split:scene.split,
-    name:scenario.name,scenario:family,difficulty:'extreme',seed:(7627339+(i*8+j)*1357531)>>>0,domain:scenario.domain };
+    name:scenario.name,scenario:family,difficulty:'extreme',look:challengeLooks[family],
+    seed:(7627339+(i*8+j)*1357531)>>>0,domain:scenario.domain };
 }));
-const socialScenes=['boulevard-01','transit-07','market-09',...(nativeCity?['native-01']:[]),'oldtown-01'];
+
+// Cover every crossing mode (signal, yield, stop, guard) and urban district family across train / validation / test splits.
+const socialScenes=[
+  'boulevard-01','transit-07','market-09',...(nativeCity?['native-01']:[]),'oldtown-01',
+  'school-01','school-07','school-08',
+  'works-02','office-03','market-07','boulevard-08','waterfront-08',
+];
 const crossingModes=district=>new Set(district.routes.flatMap(route=>route.crossings)
   .map(id=>nativeMapFor(district.nativeMap).crossings.find(crossing=>crossing.id===id).mode));
 export const challengeCatalog=[...originalChallenges,...Array.from(nativeDistricts,([sceneId,district],j)=>
   ['downpour','zero-visibility','gridlock','storm-rush'].flatMap((id,i)=>{
     if(id==='gridlock'&&!crossingModes(district).has('signal'))return [];
-    const scene=scenes.get(sceneId),scenario=scenarios.find(item=>item.id===id);
+    const scene=scenes.get(sceneId),scenario=scenarioById.get(id);
     return [{id:sceneId+'-x'+pad(i+1),sceneId,sceneName:scene.name,split:scene.split,
-      name:scenario.name,scenario:id,difficulty:'extreme',seed:(3650211+j*77171+i*196613)>>>0,domain:scenario.domain}];
+      name:scenario.name,scenario:id,difficulty:'extreme',look:challengeLooks[id],
+      seed:(3650211+j*77171+i*196613)>>>0,domain:scenario.domain}];
   })).flat()];
-export const socialCatalog=[...socialScenes,...nativeDistricts.keys()].flatMap((sceneId,j)=>
+
+const nativeDistrictKeys=[...nativeDistricts.keys()];
+const socialEntries=[
+  ...socialScenes.map((sceneId,j)=>({sceneId,routeSlot:j})),
+  // Keep native district routeSlot aligned with the original 5-scene offset for stable benchmark IDs.
+  ...nativeDistrictKeys.map((sceneId,k)=>({sceneId,routeSlot:5+k})),
+];
+export const socialCatalog=socialEntries.flatMap(({sceneId,routeSlot},j)=>
   [...socialScenarios,...(nativeDistricts.has(sceneId)?nativeSocialScenarios:[])].flatMap((scenario,i)=>{
   const scene=scenes.get(sceneId);
   const family=sceneFamilies.find(f=>f.id===scene.family);
   const district=nativeDistricts.get(sceneId);
   const modes=district?crossingModes(district):new Set(family.modes);
-  if(['signal','yield'].includes(scenario.encounter)&&!modes.has(scenario.encounter))return [];
+  if(crossingEncounters.includes(scenario.encounter)&&!modes.has(scenario.encounter))return [];
+  let [domain,look]=socialWeatherCycle[(i+j)%socialWeatherCycle.length];
+  if (scene.family==='native'&&domain==='blizzard') [domain,look]=['wet','after-rain'];
+  // Keep stop-resume dry outdoor so pause-and-resume timing tests remain deterministic.
+  if (scenario.encounter==='stop-resume') [domain,look]=['outdoor','golden-hour'];
   return [{id:sceneId+'-s'+pad(i+1),sceneId,sceneName:scene.name,split:scene.split,
-    name:scenario.name,scenario:scenario.id,difficulty:'social',routeIndex:(i*3+j)%20,
-    seed:(9071981+j*77171+i*196613)>>>0,domain:'outdoor'}];
+    name:scenario.name,scenario:scenario.id,difficulty:'social',routeIndex:(i*3+routeSlot)%20,
+    look,seed:(9071981+j*77171+i*196613)>>>0,domain}];
 }));
 const episodes=new Map([...episodeCatalog,...challengeCatalog,...socialCatalog].map(episode=>[episode.id,episode]));
 export const findScene=id=>scenes.get(id);

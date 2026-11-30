@@ -52,17 +52,17 @@ def resolve_look(environment, look):
     return "daylight"
 
 
-def appearance(base, environment, look):
+def appearance(base, environment, look, episode_look=None):
     weather = environment.get("weather") or {}
-    effective_look = resolve_look(environment, look)
-    night = environment.get("night") if not look else look in ("blue-hour", "rainy-night", "dry-night")
+    effective_look = resolve_look(environment, look or episode_look)
+    night = effective_look in ("blue-hour", "rainy-night", "dry-night")
     wet = environment["wet"] if look not in ("after-rain", "rainy-night", "dry-night", "daylight", "midday", "overcast", "golden-hour", "blue-hour", "morning-mist", "light-snow") else (
         0.92 if look == "rainy-night" else 0.85 if look == "after-rain" else 0.0)
     snow = bool(weather.get("snow")) if not look else (look == "light-snow")
     snow_coat = 0.88 if (weather.get("snow") and not look) else 0.44 if (look == "light-snow" or snow) else 0.0
     overcast = bool(weather or wet or effective_look in ("overcast", "after-rain", "morning-mist", "light-snow"))
     rain = weather.get("rain", 0.78 if environment["id"] == "night" else 0)
-    if look == "rainy-night" and rain <= 0:
+    if effective_look == "rainy-night" and rain <= 0:
         rain = 0.65
     elif look == "light-snow" and rain <= 0:
         rain = 0.55
@@ -139,7 +139,10 @@ def appearance(base, environment, look):
 
 
 def material_handles(stage):
-    return {kind: UsdShade.Material.Define(stage, f"/Materials/Surface_{kind}") for kind in range(29)}
+    handles = {kind: UsdShade.Material.Define(stage, f"/Materials/Surface_{kind}") for kind in range(29)}
+    for name in ("VehicleHeadlight", "VehicleTaillight"):
+        handles[name] = UsdShade.Material.Define(stage, f"/Materials/{name}")
+    return handles
 
 
 class Catalog:
@@ -158,6 +161,9 @@ class Catalog:
         digest.update(Path(__file__).with_name("urban_district.py").read_bytes())
         if self.has_street_kit:
             digest.update(self.street_kit.read_bytes())
+        props_manifest = VISUAL / "urban-kit/props-manifest.json"
+        if props_manifest.is_file():
+            digest.update(props_manifest.read_bytes())
         people = VISUAL / "people/manifest.json"
         if people.is_file():
             digest.update(people.read_bytes())
@@ -217,7 +223,7 @@ class Catalog:
         models, prototypes = self.models()
         dynamic = export("--roster", state["episodeId"], state["seed"], state["domain"])
         bundle["instances"] = dynamic["instances"]
-        style = appearance(self.base, dynamic["environment"], state.get("look"))
+        style = appearance(self.base, dynamic["environment"], state.get("look"), state.get("episodeLook"))
         style["streetKit"] = self.has_street_kit
         style["urbanDesign"] = bool(bundle.get("districtDesign"))
         if bundle.get("nativeDistrict") and not style.get("headlightIntensity"):

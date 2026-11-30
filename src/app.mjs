@@ -177,6 +177,12 @@ async function boot() {
       (social.minimumSurfaceClearance===null?'—':social.minimumSurfaceClearance.toFixed(2)+' m'));
     label('immersive-stats',clock(snap.remainingTime)+' · '+Math.abs(snap.player.speed).toFixed(2)+' m/s · '+snap.score+' 分');
     label('eta','约 '+Math.max(1,Math.ceil(nav.etaSeconds/60))+' 分钟');
+    const routeDetails=[
+      nav.turnsRemaining ? nav.turnsRemaining+' 次转弯' : '',
+      nav.crossingsRemaining ? nav.crossingsRemaining+' 处过街' : '',
+    ].filter(Boolean).join(' · ');
+    label('route-details',routeDetails);
+    $('route-details').hidden=!routeDetails;
     $('timer').dataset.low=String(snap.remainingTime<20);
     $('score').dataset.low=String(snap.score<MIN_SAFETY);
     const signal=nav.signal;

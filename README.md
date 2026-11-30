@@ -42,22 +42,34 @@ bash tools/visual/run.sh --unreal-legacy
 2. 点「加载任务」查看起点和路线，或直接点「加载并开始」。画面工具栏可切换原画与写实，底部选择机器人、追踪或俯视视角。
 3. 用 `W/A/S/D` 或方向键驾驶，空格制动，`Esc` 暂停。全部快捷键在「操作帮助」中。
 
-UE5「写实」实时显示街景、实际帧率和画面延迟。点「开始任务」后，仿真按 20 Hz 推进，首帧还在加载时也可以驾驶。地图标出路线和过街状态，运行指标显示剩余时间、路线、安全分和当前速度。「事件与社会指标」可展开查看详细记录。
+UE5「写实」显示街景、实际帧率和画面延迟。默认使用任务的环境和画面风格。更换仿真环境后，默认画面会随新环境调整。也可在「画面风格」手动指定外观，操控和传感器参数仍由所选环境决定。点「开始任务」后，仿真按 20 Hz 推进，首帧还在加载时也可以驾驶。地图显示剩余转弯和过街次数，过街距离量到横道入口。「事件与社会指标」可展开查看详细记录。
 
 ## Episode 统计
 
-任务选择器提供 **116 个场景、2,488 个基准 Episode**。
+任务选择器提供 **116 个场景、2,697 个基准 Episode**，任务库覆盖 8 种仿真环境和 10 种画面风格。每个场景支持的环境以界面选项为准，雪天任务使用合成 UE 布局。
 
 | 划分 | 场景 | 标准路线 | 极限挑战 | 社会导航 | Episode 合计 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 训练 | 72 | 1,440 | 22 | 14 | 1,476 |
-| 验证 | 12 | 240 | 9 | 8 | 257 |
-| 测试 | 32 | 640 | 38 | 77 | 755 |
-| **合计** | **116** | **2,320** | **69** | **99** | **2,488** |
+| 训练 | 72 | 1,440 | 22 | 83 | 1,545 |
+| 验证 | 12 | 240 | 9 | 51 | 300 |
+| 测试 | 32 | 640 | 38 | 174 | 852 |
+| **合计** | **116** | **2,320** | **69** | **308** | **2,697** |
 
-同一场景的全部任务属于同一划分。基准场景包含 108 个合成城市布局、1 个餐馆街区、7 个 CARLA 原生街区。原生街区来自 Town10HD_Opt、嘉定 Town_C 和巴塞罗那大学校园 Town15，提供 **231 个测试 Episode**，其中标准路线 140 条、极限挑战 21 条、社会导航 70 条。
+同一场景的全部任务属于同一划分。基准场景包含 108 个合成城市布局、1 个餐馆街区、7 个 CARLA 原生街区。原生街区来自 Town10HD_Opt、嘉定 Town_C 和巴塞罗那大学校园 Town15，提供 **269 个测试 Episode**，其中标准路线 140 条、极限挑战 21 条、社会导航 108 条。
 
-[Episode 清单](benchmark/episodes.json) 记录 ID、划分、随机种子、路线点、时限和横道类型。可用 `node tools/benchmark-manifest.mjs benchmark/episodes.json` 重新导出，原生街区和批量验证命令见 [场景与 Episode 覆盖](task/06-scene-and-episode-coverage.md)。
+任务清单记录 ID、划分、随机种子、路线点、时限、横道类型、环境和画面风格。可用 `node tools/benchmark-manifest.mjs benchmark/episodes.json` 重新导出。[Episode 清单](benchmark/episodes.json) · [场景覆盖与验收](task/06-scene-and-episode-coverage.md)
+
+## UnrealZoo 素材预览
+
+共享 UnrealZoo 3.1.1 的运行包可通过项目里的 UnrealCV 工具直接渲染。已有 DowntownWest、JapanTrainStation_Optimised 和 SuburbNeighborhood_Day 三张地图的可达点与 36 条相机候选路线。可单独回放路线并导出样帧，也可省略 `--route` 检查三张地图、行人、车辆和十种画面风格。
+
+```bash
+source tools/eden/env.sh
+"$EDEN_PY" tools/visual/check-unrealzoo.py --gpu 1 --port 19012 \
+  --route uzoo-downtownwest-r01 --seconds 30 --out-dir .eden/results/unrealzoo-preview
+```
+
+默认读取共享运行包，也可通过 `--root /path/to/UnrealZoo_standalone_3.1.1` 指定本机安装。回放会输出 JPEG 样帧和 `route-replay.json`。候选路线从可达点生成，属于独立的选景与画面测试流程。纳入正式导航评测前，仍需逐段检查碰撞，并标注实际车道、斑马线和信号灯。[UnrealZoo 素材清单](assets/visual/unrealzoo/manifest.json) · [素材来源及许可](assets/visual/NOTICE.md)
 
 ## 接入模型
 

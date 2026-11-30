@@ -87,6 +87,9 @@ def materials(stage, style):
         "InteriorWall":   ((.085, .075, .068), .76, 0.0, None),
         "ShopCove":       ((.98, .86, .66), .20, 0.0, None),
         "Signs":          ((.45, .45, .45), .55, .05, "shop-signs"),
+        "FoliageBox":     ((.14, .29, .12), .78, 0.0, None),
+        "Terracotta":     ((.46, .21, .13), .80, 0.0, None),
+        "Curtain":        ((.72, .68, .60), .88, 0.0, None),
     }
     for name, (color, roughness, metallic, image) in definitions.items():
         mat = UsdShade.Material.Define(stage, "/UrbanMaterials/" + name)
@@ -385,8 +388,8 @@ def building(batch, item, index, family, backdrop=False):
                     box_face("Stone", a, b, lo, lo + 0.18, -0.045, 0.0)
                     # Shallow, realistic display recess (0.34m) with dark charcoal lining (no gaping beige box!)
                     room_depth = 0.34
-                    tile = (_hash(seed_id, bay // 2, side) % 4)
-                    tx, ty = (tile % 2) * 0.5, (1 - tile // 2) * 0.5
+                    tile = (_hash(seed_id, bay // 2, side) % 8)
+                    tx, ty = (tile % 4) * 0.25, (1 - tile // 4) * 0.5
 
                     # Dark interior side/top/floor recess walls
                     batch.quad(block, "InteriorWall", (point(u, h, 0.0), point(u, h, room_depth), point(u, H, room_depth), point(u, H, 0.0)))
@@ -398,9 +401,9 @@ def building(batch, item, index, family, backdrop=False):
                     panel("ShopCove", u + 0.08, U - 0.08, H - 0.09, H - 0.02, room_depth - 0.04)
 
                     if is_door_bay:
-                        # Recessed glazed shop entrance door with transom light & brass handles
+                        # Recessed glazed shop entrance door with transom light, brass handles & flanking wall sconces
                         panel("Interior", u + 0.04, U - 0.04, h + 0.24, H - 0.04, room_depth,
-                              ((tx + 0.06, ty + 0.02), (tx + 0.44, ty + 0.02), (tx + 0.44, ty + 0.48), (tx + 0.06, ty + 0.48)))
+                              ((tx + 0.03, ty + 0.02), (tx + 0.22, ty + 0.02), (tx + 0.22, ty + 0.48), (tx + 0.03, ty + 0.48)))
                         # Door kickplate & stiles
                         panel("Metal", u, U, h, h + 0.26, room_depth - 0.03)
                         panel("Metal", u, u + 0.07, h, H, room_depth - 0.03)
@@ -411,11 +414,15 @@ def building(batch, item, index, family, backdrop=False):
                         # Brass vertical pull handles
                         box_face("Brass", mid - 0.11, mid - 0.085, h + 0.92, h + 1.32, room_depth - 0.08, room_depth - 0.03)
                         box_face("Brass", mid + 0.085, mid + 0.11, h + 0.92, h + 1.32, room_depth - 0.08, room_depth - 0.03)
+                        # Architectural wall sconces flanking shop entrance
+                        for su in (a + 0.10, b - 0.10):
+                            box_face("Metal", su - 0.045, su + 0.045, 2.24, 2.48, -0.09, 0.0)
+                            box_face("ShopCove", su - 0.035, su + 0.035, 2.28, 2.44, -0.13, -0.08)
                     else:
                         # Boutique display window with subtle mullions
                         panel("Interior", u, U, h, H, room_depth,
-                              ((tx + 0.008, ty + 0.008), (tx + 0.492, ty + 0.008),
-                               (tx + 0.492, ty + 0.492), (tx + 0.008, ty + 0.492)))
+                              ((tx + 0.005, ty + 0.008), (tx + 0.245, ty + 0.008),
+                               (tx + 0.245, ty + 0.492), (tx + 0.005, ty + 0.492)))
                         # Crisp architectural metal perimeter + slim vertical mullions
                         frame_m = "Brass" if style_tag == "historic" else "Metal"
                         panel(frame_m, u, u + 0.045, h, H, 0.06)
@@ -428,14 +435,15 @@ def building(batch, item, index, family, backdrop=False):
                         # Horizontal transom bar near top of display window
                         panel(frame_m, u, U, H - 0.42, H - 0.38, 0.07)
 
-                    # Architectural shopfront fascia band + signage
+                    # Architectural shopfront fascia band + 12-variant storefront signage (2x6 grid, 4:1 aspect)
                     box_face("Metal", a + 0.04, b - 0.04, hi - 0.56, hi - 0.12, -0.055, 0.0)
                     if bay % 2 == 0 and (b - a) > 1.8:
-                        sign_tile = (_hash(seed_id, bay // 2, 7) % 4)
-                        stx, sty = (sign_tile % 2) * 0.5, (1 - sign_tile // 2) * 0.5
-                        panel("Signs", a + 0.22, b - 0.22, hi - 0.50, hi - 0.18, -0.068,
-                              ((stx + 0.01, sty + 0.01), (stx + 0.49, sty + 0.01),
-                               (stx + 0.49, sty + 0.49), (stx + 0.01, sty + 0.49)))
+                        sign_tile = (_hash(seed_id, bay // 2, 7 + side) % 12)
+                        stx = (sign_tile % 2) * 0.5
+                        sty = (5 - sign_tile // 2) / 6.0
+                        panel("Signs", a + 0.22, b - 0.22, hi - 0.53, hi - 0.15, -0.068,
+                              ((stx + 0.006, sty + 0.008), (stx + 0.494, sty + 0.008),
+                               (stx + 0.494, sty + 0.158), (stx + 0.006, sty + 0.158)))
 
                     # Angled canvas awning (on non-door commercial bays for realistic varied rhythm)
                     if not is_door_bay and (_hash(seed_id, side, 19) % 3 != 0):
@@ -459,9 +467,12 @@ def building(batch, item, index, family, backdrop=False):
                     panel("GlassOffice", u, U, h, H, 0.24)
                     mid = (u + U) * 0.5
                     panel("Metal", mid - 0.035, mid + 0.035, h, H, 0.22)
-                    # Sleek cantilevered glass/steel entrance canopy
+                    # Sleek cantilevered glass/steel entrance canopy + flanking sconces
                     box_face("Metal", a - 0.10, b + 0.10, H + 0.08, H + 0.22, -0.95, 0.0)
                     panel("ShopCove", u + 0.15, U - 0.15, H + 0.04, H + 0.075, -0.55)
+                    for su in (a + 0.12, b - 0.12):
+                        box_face("Metal", su - 0.045, su + 0.045, 2.20, 2.46, -0.09, 0.0)
+                        box_face("ShopCove", su - 0.035, su + 0.035, 2.24, 2.42, -0.13, -0.08)
 
                 elif is_loading:
                     window_frame(u, U, h, H, depth_recess=0.22, frame_mat="Metal", w_mat=cur_wall, add_lintel=False)
@@ -474,7 +485,13 @@ def building(batch, item, index, family, backdrop=False):
                 else:
                     recess = 0.12 if is_office else 0.18
                     window_frame(u, U, h, H, depth_recess=recess, frame_mat="Metal", w_mat=cur_wall)
-                    panel(glass_mat, u, U, h, H, recess - 0.02)
+                    win_hash = _hash(seed_id, floor * 13 + bay, side)
+                    use_lit = (not backdrop) and (win_hash % 5 == 0)
+                    panel("GlassLit" if use_lit else glass_mat, u, U, h, H, recess - 0.02)
+                    # Subtle lived-in roller blind / curtain valance on select non-office windows
+                    if not backdrop and not is_office and not is_industrial and (win_hash % 3 == 1):
+                        drop = (H - h) * (0.22 + (win_hash % 3) * 0.12)
+                        panel("Curtain", u + 0.05, U - 0.05, H - drop, H - 0.05, recess - 0.032)
                     # Mullions & sash bars
                     mid = (u + U) * 0.5
                     panel("Metal", mid - 0.024, mid + 0.024, h, H, recess - 0.045)
@@ -485,7 +502,7 @@ def building(batch, item, index, family, backdrop=False):
                         for bar_h in (h + (H - h) * 0.33, h + (H - h) * 0.66):
                             panel("Metal", u, U, bar_h - 0.018, bar_h + 0.018, recess - 0.045)
 
-                    # Wrought-iron Juliet balcony railings on upper French windows
+                    # Wrought-iron Juliet balcony railings + terracotta flower planter boxes on upper French windows
                     if has_balconies and floor >= 1 and (bay + floor) % 2 == 0 and (H - h) > 1.35:
                         bal_r = -0.26
                         # Thin stone balcony floor slab
@@ -501,6 +518,11 @@ def building(batch, item, index, family, backdrop=False):
                                                     point(u - 0.08, h + 0.92, bal_r), point(u - 0.08, h + 0.92, 0)))
                         batch.quad(block, "Metal", (point(U + 0.08, h + 0.88, bal_r), point(U + 0.08, h + 0.88, 0),
                                                     point(U + 0.08, h + 0.92, 0), point(U + 0.08, h + 0.92, bal_r)))
+                        # Terracotta balcony planter box + greenery
+                        if win_hash % 2 == 0 and (U - u) > 0.8:
+                            pu1, pu2 = u + 0.12, U - 0.12
+                            box_face("Terracotta", pu1, pu2, h + 0.02, h + 0.24, bal_r + 0.04, bal_r + 0.22)
+                            box_face("FoliageBox", pu1 + 0.04, pu2 - 0.04, h + 0.24, h + 0.44, bal_r + 0.02, bal_r + 0.23)
 
                     # Modern architectural brise-soleil sun-shading louvers
                     elif has_louvers and floor >= 1:
@@ -524,6 +546,14 @@ def building(batch, item, index, family, backdrop=False):
         roof_h = min(2.4, max(1.2, min(width, depth) * 0.22))
         batch.mansard_roof(block, "RoofSlate", x1 + 0.02, y1 + 0.02, x2 - 0.02, y2 - 0.02,
                            height + 0.12, height + 0.12 + roof_h, inset=min(1.8, min(width, depth) * 0.24))
+        # Classic brick chimney stack rising cleanly through mansard roofline
+        if not backdrop and min(width, depth) > 4.5 and (h0 % 2 == 0):
+            cx = x1 + width * (0.28 if h1 % 2 == 0 else 0.70)
+            cy = y1 + depth * 0.34
+            batch.box(block, "Brick", (cx - 0.34, cy - 0.28, height + 0.4),
+                      (cx + 0.34, cy + 0.28, height + roof_h + 0.88))
+            batch.box(block, "Trim", (cx - 0.39, cy - 0.33, height + roof_h + 0.88),
+                      (cx + 0.39, cy + 0.33, height + roof_h + 0.98))
     else:
         # Raised parapet wall around roof perimeter + recessed roof deck
         parapet_h = 0.58 if is_office else 0.42

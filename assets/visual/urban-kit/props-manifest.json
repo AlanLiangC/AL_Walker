@@ -43,5 +43,113 @@
     ],
     "triangles": 4000,
     "file": "ac-unit.usdc"
+  },
+  "bus_shelter": {
+    "dimensions": [
+      3.460000514984131,
+      1.6000001430511475,
+      2.565000057220459
+    ],
+    "triangles": 288,
+    "file": "bus_shelter.usdc"
+  },
+  "market_stall": {
+    "dimensions": [
+      2.8519999980926514,
+      1.9695746898651123,
+      2.53769588470459
+    ],
+    "triangles": 1908,
+    "file": "market_stall.usdc"
+  },
+  "cafe_table": {
+    "dimensions": [
+      1.899999976158142,
+      1.899999976158142,
+      2.4700000286102295
+    ],
+    "triangles": 556,
+    "file": "cafe_table.usdc"
+  },
+  "kiosk": {
+    "dimensions": [
+      2.7400002479553223,
+      2.0471999645233154,
+      2.630000114440918
+    ],
+    "triangles": 216,
+    "file": "kiosk.usdc"
+  },
+  "bike_rack": {
+    "dimensions": [
+      2.0999999046325684,
+      1.4860340356826782,
+      0.92249995470047
+    ],
+    "triangles": 1124,
+    "file": "bike_rack.usdc"
+  },
+  "bollard": {
+    "dimensions": [
+      0.23000000417232513,
+      0.23000000417232513,
+      0.8519999980926514
+    ],
+    "triangles": 268,
+    "file": "bollard.usdc"
+  },
+  "utility_box": {
+    "dimensions": [
+      0.9800001382827759,
+      0.5800000429153442,
+      1.410000205039978
+    ],
+    "triangles": 144,
+    "file": "utility_box.usdc"
+  },
+  "traffic_cone": {
+    "dimensions": [
+      0.36000001430511475,
+      0.36000001430511475,
+      0.7199999690055847
+    ],
+    "triangles": 272,
+    "file": "traffic_cone.usdc"
+  },
+  "barricade": {
+    "dimensions": [
+      2.002000093460083,
+      0.5429619550704956,
+      1.1897505521774292
+    ],
+    "triangles": 392,
+    "file": "barricade.usdc"
+  },
+  "container": {
+    "dimensions": [
+      4.0,
+      2.4639997482299805,
+      2.4200000762939453
+    ],
+    "triangles": 628,
+    "file": "container.usdc"
+  },
+  "shop_board": {
+    "dimensions": [
+      0.5400000810623169,
+      0.41310474276542664,
+      0.8890135288238525
+    ],
+    "triangles": 144,
+    "file": "shop_board.usdc"
+  },
+  "cyclist": {
+    "dimensions": [
+      0.5600000023841858,
+      1.7891193628311157,
+      1.698000192642212
+    ],
+    "triangles": 3024,
+    "file": "cyclist.usdc"
   }
 }

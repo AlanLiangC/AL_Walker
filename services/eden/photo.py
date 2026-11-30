@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import tempfile
+import time
 import uuid
 
 from aiohttp import web
@@ -68,6 +69,7 @@ class PhotoRenderer:
                 and type(state["seed"]) is int and 0 <= state["seed"] <= 0xFFFFFFFF
                 and state["domain"] in self.catalog["domains"]
                 and (look is None or look in self.catalog["looks"])
+                and (state.get("episodeLook") is None or state["episodeLook"] in self.catalog["looks"])
                 and len(state["signals"]) <= 256 and all(type(v) is bool for v in state["signals"].values())
             )
         return (
@@ -161,7 +163,9 @@ class PhotoRenderer:
         enhanced = not self.stream_png and method != "cycles"
         if enhanced and not self.generative.available(method):
             raise web.HTTPServiceUnavailable(reason="local renderer weights or runtime are missing")
+        queued_at = time.perf_counter()
         async with self.lock:
+            queue_ms = (time.perf_counter() - queued_at) * 1000
             with (nullcontext() if self.stream_png else tempfile.TemporaryDirectory(prefix="citynav-photo-")) as directory:
                 target = Path(directory) / "frame.png" if directory else None
                 try:
@@ -217,5 +221,6 @@ class PhotoRenderer:
             "X-CityNav-Method": method, "X-CityNav-Render-Ms": f'{result["ms"]:.1f}',
         }
         if "timings" in result:
-            headers["Server-Timing"] = ", ".join(f"{name};dur={ms}" for name, ms in result["timings"].items())
+            timings = {**result["timings"], "queue": round(queue_ms, 2)}
+            headers["Server-Timing"] = ", ".join(f"{name};dur={ms}" for name, ms in timings.items())
         return web.Response(body=data, content_type=result.get("contentType", "image/png"), headers=headers)

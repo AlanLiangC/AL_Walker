@@ -1,6 +1,6 @@
 # 街区重建与 30 FPS 实时显示
 
-本文的验收数据来自街区重建阶段，覆盖当时的经典城区路线。当前场景目录和启动方式见 [场景与 Episode 覆盖](06-scene-and-episode-coverage.md)。
+本文说明合成 UE 街区与渲染实现。下文保留街区重建阶段的历史实测，当前版本的任务数和帧率见验收页。[场景与 Episode 覆盖](06-scene-and-episode-coverage.md)
 
 目标是在 RTX 4090、960×540 输出下优先保证真实感，持续显示 30 FPS。用以下命令直接启动合成布局后端。
 
@@ -12,17 +12,17 @@ bash tools/visual/run.sh --unreal-legacy
 
 ## 场景和资产
 
-`src/urban-design.mjs` 在商业、交通、医疗、市场和施工类场景中重新划分建筑地块，保留道路、横道、导航图、路线及交通规则。公园、滨水、学校和园区保留开放空间的布局。非 Bistro 的城市场景共用 `urban_district.py` 生成的新建筑：米制层高和窗洞、窗框、窗台、窗洞侧壁、退后 1.1 m 的店铺室内、雨篷、店招、屋顶和远景建筑。建筑按街块和材质合批。
+`src/urban-design.mjs` 按道路、横道和导航通道切分建筑地块，布置街角广场、路侧港湾、公交站、市集摊位、装卸设施、围挡和自行车架。公园、滨水、学校和园区保留开放空间。非 Bistro 的合成城市场景由 `urban_district.py` 生成窗框、窗台、店铺室内、雨篷、店招、屋顶和远景建筑。建筑按街块和材质合批。
 
-墙面使用 Poly Haven 的 2K 扫描颜色、法线、粗糙度。树木采用 Island Tree 01 的枝干和重建的叶片卡片。行人改为 Microsoft Rocketbox 的两种带贴图模型，烘焙为 24 个步行姿态和 1 个站立姿态，统一为 USD +Y 朝前；头发、眉毛和睫毛使用透明遮罩。步行相位由仿真的行进距离驱动。学校、医院、公园和工业类建筑采用普通窗洞，商业橱窗保留在商业、换乘和市场街区。
+墙面使用 Poly Haven 的 2K 扫描颜色、法线和粗糙度贴图。树木采用 Island Tree 01 的枝干和重建的叶片卡片。八种 Microsoft Rocketbox 行人外观各烘焙 24 个步行姿态和 1 个站立姿态，统一为 USD +Y 朝前。头发、眉毛和睫毛使用透明遮罩，步行相位由实际行进距离驱动。学校、医院、公园和工业类建筑采用普通窗洞，商业、换乘和市场街区使用商业橱窗。
 
 ImageGen 只生成四种店铺室内的静态背景图集，放置在真正的三维窗洞后方。窗框、侧壁、地板和顶板提供视差。它不生成运行中的交通画面。完整提示词见 `assets/visual/urban-kit/prompts.json`；下载版本、哈希和许可证见各资产目录的 `sources.json` 与 [素材声明](../assets/visual/NOTICE.md)。
 
-重新设计的建筑、树木和设施占地同步用于碰撞世界。道路图一致不代表旧版静态避障基准完全一致：`CityNav.describeEpisode()` 与 `CityNav.snapshot()` 提供 `sceneDesignVersion`，重建的地块为 `urban-district-v2`，应将该字段连同种子和 Episode 一起记录。
+重新设计的建筑、树木和设施占地用于仿真碰撞检测。合成城市布局当前标记为 `urban-district-v3`。`CityNav.catalog.describeEpisode(id)` 与 `CityNav.snapshot()` 均提供 `sceneDesignVersion`，可将该字段与种子和 Episode ID 一起记录。
 
 ## 显示和模型接口
 
-- UE5「写实」连续输出 JPEG，使用有限并发和位姿插值。状态栏报告实际 FPS 和端到端延迟。
+- UE5「写实」连续输出 JPEG，使用有限并发和位姿插值。状态栏报告实际 FPS 和端到端延迟，渲染请求的服务端排队时间随 `Server-Timing` 返回。
 - 点击「开始任务」后，交通、规则和传感器时间线以 50 ms 步长推进。画面异步返回。
 - 模型用 `CityNav.rendered.openLive()` 接收实时画面，用 `live.act()` 随时发送动作。逐步采集数据可调用 `CityNav.rendered.observe()` 和 `CityNav.rendered.step()`。
 
@@ -30,7 +30,7 @@ ImageGen 只生成四种店铺室内的静态背景图集，放置在真正的�
 
 `r.DistanceFields.SupportEvenIfHardwareRayTracingSupported=0` 避免在支持硬件光追的 GPU 上同时维护软件距离场。这是 [Epic 的 Lumen 技术文档](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-technical-details-in-unreal-engine) 中提供的配置；该运行实例不支持运行中切换到软件 Lumen。
 
-## 当前实测
+## 街区重建阶段实测
 
 2026-11-29，本机 RTX 4090（GPU 3）、UE 5.9.0 Preview 2（60738873）、960×540 输出，实际浏览器驾驶，预热后测量：
 
@@ -91,4 +91,4 @@ PYTHONPATH="$CITYNAV_EDEN_ROOT/junction/usd:$PYTHONPATH" "$EDEN_PY" \
 
 模型和动画的原始路径在构建脚本中明确指定。重建素材后重启渲染服务，使 USD 和 UE 重新加载资产。
 
-当前建筑仍采用模块化生成，店铺内部主要由室内背景图提供细节，两种行人外观也会重复。后续最有价值的美术提升是按场景家族制作不同的建筑立面组合、更多行人和车型，以及可近距离观察的完整店铺模型。
+建筑仍采用模块化生成。店铺室内由三维窗洞和室内背景图提供细节，行人外观会随人群密度重复出现。

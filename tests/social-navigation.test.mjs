@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CityEngine } from '../src/engine.mjs';
-import { socialCatalog } from '../src/scene-families.mjs';
+import { challengeCatalog, episodeCatalog, sceneCatalog, socialCatalog } from '../src/scene-families.mjs';
 import { socialTraffic } from '../src/social-navigation.mjs';
 import { SocialMetrics } from '../src/social-metrics.mjs';
 import {urbanTraffic} from '../src/urban-traffic.mjs';
-import { encounterMinimum, nativeSocialScenarios, socialScenarios } from '../src/social-scenarios.mjs';
+import { crossingEncounters, encounterMinimum, nativeSocialScenarios, socialScenarios } from '../src/social-scenarios.mjs';
+import { getUrbanScene } from '../src/urban-scene.mjs';
+import { distance, heading, intersects, wrap } from '../src/math.mjs';
+import { referenceStyles } from '../src/reference-styles.mjs';
+import { domainProfiles } from '../src/domain.mjs';
+import { guidance, makeRoute } from '../src/navigation.mjs';
+import { visualState } from '../src/visual-state.mjs';
 
 const empty={bounds:{x1:-10,x2:10,z1:-10,z2:10},colliders:[],crossings:[],roads:[],surfaceAt:()=>0};
 const person={id:'a',kind:'pedestrian',color:'#83958a',x:-3,z:0,y:0,yaw:Math.PI/2,speed:0,progress:0};
@@ -73,7 +79,7 @@ test('published social tasks have the required participants and crossing modes',
     assert.equal(encounter.status,'placed',ep.id);
     const scenario=[...socialScenarios,...nativeSocialScenarios].find(s=>s.id===ep.scenario);
     assert.ok(encounter.participants>=encounterMinimum(scenario),ep.id);
-    if(['signal','yield'].includes(encounter.kind))assert.ok(e.task.points.length&&
+    if(crossingEncounters.includes(encounter.kind))assert.ok(e.task.points.length&&
       e.world.layout.routes[e.world.episode.routeIndex].crossings.some(id=>
         e.world.crossings.find(c=>c.id===id).mode===encounter.kind),ep.id);
     kinds.add(encounter.kind);
@@ -100,4 +106,73 @@ test('native vehicles on different routes queue behind a stopped physical leader
     actors[1]=stopped;
   }
   assert.ok(actors[0].speed<.01);
+});
+
+test('hesitate-and-uturn pedestrian pauses at waypoint and reverses direction',()=>{
+  const base={createTraffic:()=>[{...person,x:-2,z:0}],advanceTraffic:actors=>actors.map(a=>({...a}))};
+  const traffic=socialTraffic(base,empty,7,null,new Map([['a',{
+    points:[[-2,0],[0.5,0],[3,0]],speed:1.0,temperament:'distracted',uturnAt:[0.5,0],
+  }]]));
+  let actors=traffic.createTraffic();
+  const robot={x:2.5,z:1.2,yaw:0,speed:0};
+  let maxX=-Infinity,minAfterUturn=Infinity,uturned=false;
+  for(let i=0;i<140;i++) {
+    actors=traffic.advanceTraffic(actors,robot,(i+1)*.05,.05,{wet:0,robotRadius:.35});
+    maxX=Math.max(maxX,actors[0].x);
+    if(actors[0].social.uturned) {
+      uturned=true;
+      minAfterUturn=Math.min(minAfterUturn,actors[0].x);
+    }
+  }
+  assert.ok(uturned,'pedestrian should trigger sudden u-turn');
+  assert.ok(minAfterUturn<maxX-1.0,'pedestrian should walk back after u-turn');
+});
+
+test('all synthetic layouts have collision-free multi-turn routes and full weather/style coverage',()=>{
+  for(const s of sceneCatalog.filter(sc=>sc.family!=='native'&&sc.family!=='bistro')) {
+    const layout=getUrbanScene(s.id);
+    assert.equal(layout.routes.length,20,s.id);
+    assert.ok(layout.props.length>=20,s.id+' props='+layout.props.length);
+    for(const r of layout.routes) {
+      let turns=0;
+      for(let k=1;k<r.points.length;k++) {
+        const a=r.points[k-1],b=r.points[k];
+        if(k>=2&&Math.abs(wrap(heading(a,b)-heading(r.points[k-2],a)))>.35)turns++;
+        const steps=Math.max(1,Math.ceil(distance(a,b)/.5));
+        for(let j=0;j<=steps;j++) {
+          const px=a[0]+(b[0]-a[0])*j/steps,pz=a[1]+(b[1]-a[1])*j/steps;
+          assert.ok(!layout.colliders.some(c=>c.solid!==false&&intersects(c,px,pz,.60)),s.id+' B2 collision');
+        }
+      }
+      assert.ok(turns>=2,s.id+' route must have >=2 turns');
+    }
+  }
+  const all=[...episodeCatalog,...challengeCatalog,...socialCatalog];
+  const looks=new Set(all.map(e=>e.look).filter(Boolean));
+  const domains=new Set(all.map(e=>e.domain));
+  for(const [id] of referenceStyles)assert.ok(looks.has(id),'missing visual style '+id);
+  for(const id of Object.keys(domainProfiles))assert.ok(domains.has(id),'missing domain '+id);
+});
+
+test('guidance finds a crossing at the route entry and advances after the exit',()=>{
+  const route=makeRoute([[0,0],[8,0],[8,10]]);
+  const wide={id:'wide',x1:2,x2:6,z1:-1,z2:9};
+  const adjacent={id:'adjacent',x1:6,x2:7,z1:1,z2:2};
+  const crossingState=()=>({state:'yield'});
+  const at=(x,z,yaw=Math.PI/2)=>guidance(route,{x,z,yaw},0,[wide,adjacent],crossingState);
+  assert.equal(at(0,0).signal.id,'wide');
+  assert.equal(at(0,0).signal.distance,2);
+  assert.equal(at(4,0).signal.distance,0);
+  assert.equal(at(7,0).crossingsRemaining,0);
+  assert.equal(at(7,0).turnsRemaining,1);
+  assert.equal(at(8,2,Math.PI).turnsRemaining,0);
+});
+
+test('render state uses the scheduled look when following the episode environment',()=>{
+  const camera={eye:[0,1,0],target:[0,1,-1],fov:70,far:150};
+  const original=new CityEngine({episodeId:'boulevard-01-e02',sensors:[]});
+  assert.equal(visualState(original,camera).episodeLook,'golden-hour');
+  original.reset({episodeId:'boulevard-01-e02',domain:'blizzard',sensors:[]});
+  assert.equal(visualState(original,camera).weather,'snow');
+  assert.equal(visualState(original,camera).episodeLook,undefined);
 });

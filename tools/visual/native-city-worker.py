@@ -14,7 +14,8 @@ def reply(meta,data=b""):
 
 
 def main():
-    city=NativeCity(Path(sys.argv[1]),os.environ.get("CUDA_VISIBLE_DEVICES","3").split(',')[0])
+    city=NativeCity(Path(sys.argv[1]),os.environ.get("CUDA_VISIBLE_DEVICES","3").split(',')[0],
+        port=int(os.environ.get("CITYNAV_CARLA_PORT","24561")))
     try:
         reply({"ready":True})
         for line in sys.stdin:

@@ -251,7 +251,7 @@ def scene_options(target, bundle, style, state, district_looks):
     if style.get("atmosphere"):
         options["atmosphere"] = style["atmosphere"]
     if bundle.get("nativeDistrict") == district_looks.get("asset") and dense:
-        look = state.get("look")
+        look = style.get("effectiveLook")
         if not look:
             look = {"outdoor": "daylight", "ideal": "daylight", "storm-night": "rainy-night"}.get(state["domain"])
         profile = district_looks["looks"].get(look)
@@ -323,7 +323,8 @@ def main():
                     if stamp != look_stamp:
                         district_looks = json.loads(look_file.read_text())
                         look_stamp = stamp
-                    key = (state["scene"], state["episodeId"], state["seed"], state["domain"], state.get("look"), stamp)
+                    key = (state["scene"], state["episodeId"], state["seed"], state["domain"],
+                           state.get("look"), state.get("episodeLook"), stamp)
                     message = {"state": state}
                     pending = None
                     if key != context:
