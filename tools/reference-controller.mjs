@@ -1,5 +1,7 @@
 import { CityEngine } from '../src/engine.mjs';
 import { areaDistance, clamp, contains, distance, heading, wrap } from '../src/math.mjs';
+import { crossingsOnRoute } from '../src/navigation.mjs';
+import { trafficBox } from '../src/traffic.mjs';
 
 function segmentCrossings(route,world) {
   return route.segments.map(segment=>{
@@ -51,31 +53,40 @@ function crowdAhead(player,actors,course,range,halfWidth) {
   });
 }
 
-function routeAction(engine,segment,crossings) {
+function routeAction(engine,segment,crossings,passages) {
   const { player:p,world,domain,robot }=engine;
   const distance=Math.hypot(segment.to[0]-p.x,segment.to[1]-p.z);
+  const course=[Math.sin(segment.yaw),-Math.cos(segment.yaw)];
+  const projected=(p.x-segment.from[0])*course[0]+(p.z-segment.from[1])*course[1];
+  const strongWind=passages&&domain.weather?.wind>=.12;
   let target=segment.to;
   if(world.layout?.native) {
-    const dx=segment.to[0]-segment.from[0],dz=segment.to[1]-segment.from[1],span=Math.hypot(dx,dz);
-    const along=clamp(((p.x-segment.from[0])*dx+(p.z-segment.from[1])*dz)/span+.7,0,span);
-    target=[segment.from[0]+dx*along/span,segment.from[1]+dz*along/span];
+    const preview=passages ? (strongWind ? .18 : .27) : .7;
+    const along=clamp(projected+preview,0,segment.length);
+    target=segment.from.map((v,i)=>v+course[i]*along);
   }
-  const delta=wrap(heading([p.x,p.z],target)-p.yaw);
+  const slip=passages&&domain.weather?Math.atan2(domain.weather.wind*Math.sin(
+    (engine.time+domain.delayMs/1000)*1.65+domain.windPhase),1):0;
+  const delta=wrap(heading([p.x,p.z],target)-slip-p.yaw);
   let desired=Math.min(1.54,Math.max(.22,distance*1.85));
   if(world.layout?.native)desired=Math.min(desired,.92,Math.max(.16,distance*.65));
-  const course=[Math.sin(segment.yaw),-Math.cos(segment.yaw)];
+  if(passages)desired=Math.min(desired,strongWind ? .71 : .82,Math.max(.13,distance*.55));
   const look=[p.x+course[0]*1.35,p.z+course[1]*1.35];
   const zone=world.layout.zones.find(z=>contains(z,p.x,p.z)||contains(z,...look));
   if (zone) desired=Math.min(desired,zone.speed-.092);
   let wait=false;
-  for (const c of crossings) {
+  const crossingDistances=passages?passages.map(({crossing,entry,exit})=>({crossing,
+    ahead:entry-segment.start-projected,after:segment.start+projected-exit,
+  })):crossings.map(c=>{
     const horizontal=Math.abs(course[0])>.5;
     const along=horizontal?p.x:p.z;
     const dir=horizontal?course[0]:course[1];
     const projection=c.polygon?.map(([x,z])=>(x-p.x)*course[0]+(z-p.z)*course[1]);
     const [minimum,maximum]=horizontal?[c.x1,c.x2]:[c.z1,c.z2];
-    const ahead=projection?Math.min(...projection):dir>0?minimum-along:along-maximum;
-    const after=projection?-Math.max(...projection):dir>0?along-maximum:minimum-along;
+    return {crossing:c,ahead:projection?Math.min(...projection):dir>0?minimum-along:along-maximum,
+      after:projection?-Math.max(...projection):dir>0?along-maximum:minimum-along};
+  });
+  for (const {crossing:c,ahead,after} of crossingDistances) {
     if (after>.4||ahead>3) continue;
     desired=Math.min(desired,c.speed-.09);
     if (ahead<=0) continue;
@@ -93,6 +104,16 @@ function routeAction(engine,segment,crossings) {
       if(along>0&&along<1.35+Math.max(0,p.speed)*.5&&side<robot.radius+.4)wait=true;
     }
   }
+  if(passages) {
+    for(const actor of engine.actors) {
+      if(actor.kind==='pedestrian'||Math.abs(actor.y-p.y)>1.7)continue;
+      const extent=(actor.dimensions?.[1]??4.2)/2+2;
+      if(Math.hypot(actor.x-p.x,actor.z-p.z)>extent+3)continue;
+      const box=trafficBox(actor,true);
+      const distanceAhead=Math.min(distance,Math.max(.55,Math.max(0,p.speed)*.7));
+      if([.35,.7,1].some(t=>areaDistance(box,p.x+course[0]*distanceAhead*t,p.z+course[1]*distanceAhead*t)<robot.radius+.12))wait=true;
+    }
+  }
   if (world.scenario.streams) {
     if (crowdAhead(p,engine.actors,course,5.5,2.6)) desired=Math.min(desired,.66);
     if (crowdAhead(p,engine.actors,course,1.15+Math.max(0,p.speed)*.76,robot.radius+.41)) wait=true;
@@ -106,7 +127,8 @@ function routeAction(engine,segment,crossings) {
 export function runEpisode(episodeId,robotId,onStep) {
   const engine=new CityEngine({ episodeId,robotId,sensors:[] });
   const {route,world}=engine;
-  const crossings=segmentCrossings(route,world);
+  const passages=world.route?.checkpoints?crossingsOnRoute(route,world.crossings):null;
+  const crossings=passages?null:segmentCrossings(route,world);
   let i=0;
   while (engine.status==='running') {
     const p=engine.player;
@@ -115,7 +137,7 @@ export function runEpisode(episodeId,robotId,onStep) {
       i++;
       continue;
     }
-    const action=routeAction(engine,segment,crossings[i]);
+    const action=routeAction(engine,segment,crossings?.[i],passages);
     onStep?.(engine,action);
     engine.advanceSteps(action);
   }

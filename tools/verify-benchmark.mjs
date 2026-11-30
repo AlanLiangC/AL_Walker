@@ -19,7 +19,9 @@ assert.equal(signatures.size,sceneCatalog.length);
 const argumentsList=process.argv.slice(2);
 const [prefix='',robotId='go2']=argumentsList.filter(arg=>!arg.startsWith('--'));
 const sample=Number(argumentsList.find(arg=>arg.startsWith('--sample='))?.split('=')[1]??1);
-const episodes=(argumentsList.includes('--social')?socialCatalog:argumentsList.includes('--extreme')?challengeCatalog:episodeCatalog)
+const extended=argumentsList.includes('--extended');
+const routeEpisodes=episodeCatalog.filter(e=>(e.routeTier==='extended')===extended);
+const episodes=(argumentsList.includes('--social')?socialCatalog:argumentsList.includes('--extreme')?challengeCatalog:routeEpisodes)
   .filter((episode,index)=>episode.id.startsWith(prefix)&&index%sample===0);
 assert.ok(episodes.length,'No matching episode IDs');
 const failures=[];

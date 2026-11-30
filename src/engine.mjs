@@ -44,6 +44,9 @@ export class CityEngine {
     this.robot = robots[robotId];
     this.robotId = robotId;
     this.route = makeRoute(task.points);
+    this.checkpoints = (task.checkpoints??[]).map(checkpoint=>({...checkpoint,y:world.surfaceAt(...checkpoint.point)}));
+    this.checkpointsPassed = 0;
+    this.goalElevation = this.checkpoints.length ? world.surfaceAt(...task.points.at(-1)) : null;
     this.sensors = sensorConfig;
     this.seed = episodeSeed;
     this.domain={...environment,robotRadius:this.robot.radius};
@@ -153,7 +156,12 @@ export class CityEngine {
       input.throttle,input.turn,Number(input.brake),command.throttle,command.turn,Number(command.brake),
     ]);
 
-    const reached = distance([next.x,next.z],this.task.points.at(-1)) <= this.world.goalRadius;
+    const checkpoint = this.checkpoints[this.checkpointsPassed];
+    if (checkpoint && distance([next.x,next.z],checkpoint.point)<=this.task.checkpointRadius &&
+        Math.abs(next.y-checkpoint.y)<=.5) this.checkpointsPassed++;
+    const reached = this.checkpointsPassed===this.checkpoints.length &&
+      distance([next.x,next.z],this.task.points.at(-1)) <= this.world.goalRadius &&
+      (this.goalElevation===null || Math.abs(next.y-this.goalElevation)<=.5);
     if (reached) {
       const safe = this.score >= MIN_SAFETY && !this.events.some(event => event.critical);
       this.status = safe ? 'success' : 'failed';
@@ -162,6 +170,14 @@ export class CityEngine {
       this.status = 'failed';
       this.reason = 'timeout';
     }
+  }
+
+  navigation() {
+    const leg = this.checkpoints.length ? {
+      from:this.checkpoints[this.checkpointsPassed-1]?.along??0,
+      to:this.checkpoints[this.checkpointsPassed]?.along??this.route.total,
+    } : undefined;
+    return guidance(this.route,this.player,this.time,this.world.crossings,this.world.crossingSignal,leg);
   }
 
   snapshot() {
@@ -175,7 +191,8 @@ export class CityEngine {
       score:this.score, status:this.status, reason:this.reason, events:clone(this.events),
       social:this.socialMetrics.snapshot(),behaviorVersion:this.world.socialVersion??'scripted-v1',
       ...(this.world.socialEncounter?{socialEncounter:clone(this.world.socialEncounter)}:{}),
-      navigation:guidance(this.route,this.player,this.time,this.world.crossings,this.world.crossingSignal), context:{ ...this.context },
+      ...(this.checkpoints.length?{checkpointProgress:{passed:this.checkpointsPassed,total:this.checkpoints.length}}:{}),
+      navigation:this.navigation(), context:{ ...this.context },
     };
   }
 
@@ -191,6 +208,7 @@ export class CityEngine {
     const { id,points }=this.task;
     return {
       time:this.time,status:this.status,mission:{ taskId:id,route:structuredClone(points),
+        ...(this.checkpoints.length?{checkpoints:this.checkpoints.map(c=>c.point.slice()),nextCheckpoint:this.checkpointsPassed}:{}),
         ...(this.world.episode?{episodeId:this.world.episode.id,sceneId:this.world.episode.sceneId}:{}) },
       sensors:this.sampleSensors(sensors,render).map(({ pose,...measurement }) => measurement),
     };

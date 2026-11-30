@@ -1,6 +1,6 @@
 import { OPEN_SPEED } from './rules.mjs';
 import { areaDistance, contains } from './math.mjs';
-import { benchmarkVersion, challengeVersion, findEpisode, scenarios } from './scene-families.mjs';
+import { benchmarkVersion, challengeVersion, findEpisode, nativeExtendedRoutes, scenarios } from './scene-families.mjs';
 import { getUrbanScene } from './urban-scene.mjs';
 import { trafficThreat, urbanSignal, urbanTraffic } from './urban-traffic.mjs';
 import { encounterTracks } from './social-encounters.mjs';
@@ -86,8 +86,9 @@ export function urbanEpisode(episodeId,seedOverride) {
   const layout=getUrbanScene(episode.sceneId);
   const scenario=scenarios.find(item=>item.id===episode.scenario);
   const extreme=episode.difficulty==='extreme';
+  const routes=episode.routeTier==='extended'?nativeExtendedRoutes.get(episode.sceneId):layout.routes;
   let { route,index:routeIndex }=extreme ? chooseChallengeRoute(layout,episode,scenario)
-    : { route:layout.routes[episode.routeIndex],index:episode.routeIndex };
+    : { route:routes[episode.routeIndex],index:episode.routeIndex };
   if(scenario.social) {
     const choices=layout.routes.map((r,index)=>({route:r,index}));
     choices.sort((a,b)=>((a.index-episode.routeIndex+20)%20)-((b.index-episode.routeIndex+20)%20));
@@ -108,9 +109,10 @@ export function urbanEpisode(episodeId,seedOverride) {
     limit:Math.ceil(((layout.native?route.length/.8+Math.max(0,route.points.length-2)*1.5:route.length/1.04)
       +route.crossings.length*26+11)*scenario.slack+(scenario.streams??0)*13),
     seed:episode.seed,points:route.points,
+    ...(route.checkpoints?{checkpoints:route.checkpoints,checkpointRadius:1.6}:{}),
   };
   return {
-    id:'urban',episode:{ ...episode,routeIndex },scenario,layout,tasks:[task],bounds:layout.bounds,colliders:layout.colliders,
+    id:'urban',episode:{ ...episode,routeIndex },scenario,layout,route,tasks:[task],bounds:layout.bounds,colliders:layout.colliders,
     ...(layout.profiles?{profiles:layout.profiles}:{}),
     crossings:layout.crossings,surfaceAt:layout.surfaceAt,traversable:layout.traversable,paved:()=>true,goalRadius:1.18,
     crossingSignal:(time,crossing)=>urbanSignal(time,crossing,phase),
@@ -121,11 +123,13 @@ export function urbanEpisode(episodeId,seedOverride) {
 export function describeUrbanEpisode(id) {
   const world=urbanEpisode(id);
   const task=world.tasks[0];
+  const {route}=world;
   const extension=world.episode.difficulty ? { challengeVersion,population:world.population,
     ...(world.socialEncounter?{socialEncounter:world.socialEncounter}:{}) } : {};
   return structuredClone({ ...world.episode,benchmarkVersion,
     sceneDesignVersion:world.layout.designVersion??(world.layout.authored?'authored-street-v1':'citynav-scatter-v1'),
-    ...extension,points:task.points,length:world.layout.routes[world.episode.routeIndex].length,
-    maxSeconds:task.limit,crossings:world.layout.routes[world.episode.routeIndex].crossings
+    ...extension,points:task.points,length:route.length,
+    ...(task.checkpoints?{turns:route.turns,checkpoints:task.checkpoints.map(c=>c.point),checkpointRadius:task.checkpointRadius}:{}),
+    maxSeconds:task.limit,crossings:route.crossings
       .map(id=>world.crossings.find(c=>c.id===id)),speedZones:world.layout.zones,restricted:world.layout.restricted });
 }

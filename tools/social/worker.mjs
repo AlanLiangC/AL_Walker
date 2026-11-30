@@ -45,6 +45,7 @@ for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity}
       terminated:critical||snapshot.status!=='running'&&snapshot.reason!=='timeout',truncated:snapshot.reason==='timeout',
       info:{simTick:engine.ticks,stepSeconds:STEP_SECONDS,status:snapshot.status,reason:snapshot.reason,
         score:snapshot.score,events:snapshot.events,social:snapshot.social,behaviorVersion:snapshot.behaviorVersion,
+        ...(snapshot.checkpointProgress?{checkpointProgress:snapshot.checkpointProgress}:{}),
         ...(critical?{trainingTermination:'critical-rule'}:{})},
       visual:visualState(engine,camera)};
     process.stdout.write(JSON.stringify(result)+'\n');

@@ -5,6 +5,7 @@ import { domainProfiles } from '../../src/domain.mjs';
 import { actorMesh, Mesh, pedestrianLeg } from '../../src/geometry.mjs';
 import { referenceStyles } from '../../src/reference-styles.mjs';
 import { sceneCatalog, episodeCatalog, challengeCatalog, socialCatalog } from '../../src/scene-families.mjs';
+import { encounterColors } from '../../src/social-encounters.mjs';
 import { getUrbanScene } from '../../src/urban-scene.mjs';
 import { trafficPalette } from '../../src/urban-traffic.mjs';
 import { urbanMesh } from '../../src/urban-geometry.mjs';
@@ -17,7 +18,10 @@ function saveMesh(file,mesh) {
 }
 
 const actorKinds=['car','van','bike','pedestrian'];
-const actorKeys=actorKinds.flatMap(kind=>trafficPalette.map(color=>kind+':'+color));
+const actorKeys=[...new Set([
+  ...actorKinds.flatMap(kind=>trafficPalette.map(color=>kind+':'+color)),
+  ...Object.entries(encounterColors).map(([kind,color])=>kind+':'+color),
+])];
 function exportLayout(layout, pbr, externalFrontage) {
   const streetKit=options.includes('--street-kit');
   const posts=layout.posts.filter(post=>!['stop','yield'].includes(layout.crossings.find(c=>c.id===post.crossing).mode))

@@ -18,10 +18,12 @@ import { sceneCatalog,episodeCatalog,challengeCatalog,socialCatalog } from './sr
 import { visualState } from './src/visual-state.mjs';
 import { forward } from './src/math.mjs';
 const all=process.argv.includes('--all-episodes');
+const extended=process.argv.includes('--extended');
 const scenes=sceneCatalog.filter(scene=>scene.family==='native');
 const cases=scenes.flatMap(scene=>{
-  const list=[...episodeCatalog,...challengeCatalog,...socialCatalog].filter(ep=>ep.sceneId===scene.id);
-  const sample=list.find(ep=>ep.id===scene.id+'-e02');
+  const list=[...episodeCatalog,...challengeCatalog,...socialCatalog].filter(ep=>ep.sceneId===scene.id&&
+    (!extended||ep.routeTier==='extended'));
+  const sample=list.find(ep=>ep.id===scene.id+(extended?'-e21':'-e02'));
   return (all?[sample,...list.filter(ep=>ep!==sample)]:[sample]).map(ep=>{
     const engine=new CityEngine({episodeId:ep.id});
     const {x,y,z,yaw}=engine.player,[dx,dz]=forward(yaw);
@@ -35,6 +37,8 @@ console.log(JSON.stringify(cases));
 def check(args):
     root = Path(__file__).resolve().parents[2]
     flags = ['--all-episodes'] if args.all_episodes else []
+    if args.extended:
+        flags.append('--extended')
     cases = json.loads(subprocess.check_output(
         ['node', '--input-type=module', '--eval', STATES, '--', *flags], cwd=root, text=True))
     expected = {state['scene'] for state in cases}
@@ -93,5 +97,6 @@ if __name__=='__main__':
     parser.add_argument('--url',default='http://127.0.0.1:8771')
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--all-episodes',action='store_true')
+    parser.add_argument('--extended',action='store_true',help='Use the long-distance episode set')
     parser.add_argument('--scene',action='append',help='Include only this district')
     check(parser.parse_args())

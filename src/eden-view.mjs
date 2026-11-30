@@ -1,5 +1,4 @@
 import { configuredEden,EdenSession } from './eden-session.mjs';
-import { guidance } from './navigation.mjs';
 import { PhotoView,photoProfile,photoSupports,renderPhoto } from './photo-view.mjs';
 import { worldProfile,worldContext,worldFrame } from './reference-world.mjs';
 import { referenceStyles,resolveRtxLook } from './reference-styles.mjs';
@@ -490,7 +489,7 @@ export function bindEdenView(renderer,onChange) {
         externalLive.client.capture(now,({width,height})=>{
           const camera=renderer.displayCamera(engine,'robot',null,{yaw:0,pitch:0,zoom:1});
           renderer.renderDisplay(engine,camera,{width,height,showRobot:false,showRoute:false,detailed:true});
-          const {signal}=guidance(engine.route,engine.player,engine.time,engine.world.crossings,engine.world.crossingSignal);
+          const {signal}=engine.navigation();
           return {image:renderer.canvas,camera,simTick:engine.ticks,inputRevision,signalState:signal?.state,
             signalRegions:renderer.visibleSignalRegions(engine,camera,width/height),local:externalLive.observe()};
         });
@@ -570,7 +569,7 @@ export function bindEdenView(renderer,onChange) {
       };
       const captured=client.capture(now,size=>{
         const camera=draw(sideBySide&&!liveReference()?parallelSize:size);
-        const {signal}=guidance(engine.route,engine.player,engine.time,engine.world.crossings,engine.world.crossingSignal);
+        const {signal}=engine.navigation();
         const signalRegions=liveReference()?renderer.visibleSignalRegions(engine,camera,size.width/size.height):undefined;
         return {image:renderer.canvas,camera,simTick:engine.ticks,inputRevision,signalState:signal?.state,signalRegions};
       });

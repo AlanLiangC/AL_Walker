@@ -18,12 +18,14 @@ export function makeRoute(points) {
   return { points, segments, total, turns };
 }
 
-export function locate(route, x, z) {
+export function locate(route, x, z, {from=0,to=route.total}={}) {
   let best = { offset:Infinity };
   for (const [index, segment] of route.segments.entries()) {
     const [a, b] = segment.from;
     const [c, d] = segment.to;
-    const fraction = clamp(((x-a)*(c-a)+(z-b)*(d-b)) / segment.length**2, 0, 1);
+    if (!segment.length || segment.start>to || segment.start+segment.length<from) continue;
+    const fraction = clamp(((x-a)*(c-a)+(z-b)*(d-b)) / segment.length**2,
+      Math.max(0,(from-segment.start)/segment.length), Math.min(1,(to-segment.start)/segment.length));
     const offset = Math.hypot(x-a-(c-a)*fraction, z-b-(d-b)*fraction);
     if (offset <= best.offset) {
       best = { index, offset, along:segment.start + fraction*segment.length };
@@ -56,7 +58,7 @@ function intersectionSpans(segment, crossing, polygons) {
   });
 }
 
-function crossingsOnRoute(route, intersections) {
+export function crossingsOnRoute(route, intersections) {
   let cache = routeCrossings.get(route);
   if (!cache) routeCrossings.set(route, cache = new WeakMap());
   if (cache.has(intersections)) return cache.get(intersections);
@@ -75,10 +77,11 @@ function crossingsOnRoute(route, intersections) {
   return passages;
 }
 
-export function guidance(route, player, time, intersections = crossings, signalAt = crossingSignal) {
-  const nearest = locate(route, player.x, player.z);
+export function guidance(route, player, time, intersections = crossings, signalAt = crossingSignal, leg) {
+  const nearest = locate(route, player.x, player.z, leg);
   const active = route.segments[nearest.index];
-  const remaining = Math.max(route.total - nearest.along, distance([player.x,player.z], route.points.at(-1)));
+  const remaining = Math.max(route.total - nearest.along + (leg?nearest.offset:0),
+    distance([player.x,player.z], route.points.at(-1)));
   const upcomingTurns = route.turns.filter(turn => turn.index > nearest.index);
   const next = upcomingTurns[0];
   const upcomingCrossings = crossingsOnRoute(route, intersections).filter(item => item.exit > nearest.along);

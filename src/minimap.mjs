@@ -34,8 +34,8 @@ export function drawMap(canvas,scaleLabel,engine,mode) {
   ctx.strokeStyle='#dce6e3';
   ctx.lineWidth=1;
   ctx.beginPath();
-  for (let x=-100;x<=100;x+=grid) { ctx.moveTo(toX(x),0); ctx.lineTo(toX(x),h); }
-  for (let z=-100;z<=100;z+=grid) { ctx.moveTo(0,toY(z)); ctx.lineTo(w,toY(z)); }
+  for (let x=Math.ceil((cx-w/(2*s))/grid)*grid;toX(x)<=w;x+=grid) { ctx.moveTo(toX(x),0); ctx.lineTo(toX(x),h); }
+  for (let z=Math.ceil((cz-h/(2*s))/grid)*grid;toY(z)<=h;z+=grid) { ctx.moveTo(0,toY(z)); ctx.lineTo(w,toY(z)); }
   ctx.stroke();
   for (const item of layout.zones) area(item,'#e6dcce');
   for (const item of layout.water) area(item,'#b4d6dc');
@@ -87,6 +87,9 @@ export function drawMap(canvas,scaleLabel,engine,mode) {
   };
   dot(points[0],4,'#f6fffd','#407c75');
   dot(points.at(-1),5,'#207668','#f6fffd');
+  for (const [i,{point}] of (engine.task.checkpoints??[]).entries()) {
+    dot(point,i===engine.checkpointsPassed?5:3.5,i<engine.checkpointsPassed?'#207668':'#f6fffd','#207668');
+  }
   for (const actor of engine.actors) {
     const color=actor.kind==='pedestrian' ? '#738c93' : '#ab7944';
     dot([actor.x,actor.z],actor.kind==='car'||actor.kind==='van' ? 2.5 : 1.7,color,'#f6fffd');

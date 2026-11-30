@@ -5,6 +5,7 @@ import nativeCity from './native-city-map.mjs';
 import nativeDistrictRoutes from './native-district-routes.mjs';
 import jiadingRoutes from './native-town-c-routes.mjs';
 import campusRoutes from './native-town15-routes.mjs';
+import extendedRoutes from './native-extended-routes.mjs';
 import { nativeMapFor } from './native-maps.mjs';
 export const sceneFamilies = [
   { id:'boulevard', name:'城市主干道', h:[1],v:[1], modes:['signal','yield'], edge:'normal', surface:'paving', density:5, color:'#afb9c2', facility:'commercial' },
@@ -59,7 +60,7 @@ export const scenarios = [
 
 const scenarioById=new Map(scenarios.map(s=>[s.id,s]));
 const pad=(n,width=2)=>String(n).padStart(width,'0');
-export const benchmarkVersion='citynav-urban-v3-social';
+export const benchmarkVersion='citynav-urban-v4-social';
 export const socialBenchmarkVersion='citynav-social-v2';
 export const challengeVersion='citynav-extreme-v1';
 const originalScenes=sceneFamilies.flatMap((family,f) => (family.authored?sceneVariants.slice(0,1):sceneVariants).map((variant,v) => ({
@@ -117,7 +118,7 @@ const socialWeatherCycle=[
   ['outdoor','midday'],
 ];
 
-export const episodeCatalog=sceneCatalog.flatMap((scene,index) => Array.from({length:20},(_,i) => {
+const standardEpisodes=sceneCatalog.flatMap((scene,index) => Array.from({length:20},(_,i) => {
   const isNative=scene.family==='native';
   let [scenarioId,domainOverride,look]=standardSchedule[i];
   // Native maps do not support the blizzard profile; use rain/wet instead.
@@ -129,6 +130,21 @@ export const episodeCatalog=sceneCatalog.flatMap((scene,index) => Array.from({le
     seed:(Math.imul(32519+index,22695477)+Math.imul(i+17,1103515245))>>>0,
     domain };
 }));
+
+export const nativeExtendedRoutes=new Map(Object.entries(extendedRoutes));
+const extendedSchedule=[
+  ['routine','outdoor','daylight'], ['commute','outdoor','golden-hour'],
+  ['courier','outdoor','overcast'], ['wet','wet','after-rain'],
+  ['rush','outdoor','blue-hour'], ['zero-visibility','fog','morning-mist'],
+  ['downpour','storm','after-rain'], ['night','night','rainy-night'],
+];
+const extendedEpisodes=sceneCatalog.flatMap((scene,index) => (nativeExtendedRoutes.get(scene.id)??[]).map((route,i)=>{
+  const [scenario,domain,look]=extendedSchedule[i];
+  return {id:scene.id+'-e'+pad(i+21),sceneId:scene.id,sceneName:scene.name,split:scene.split,
+    name:scenarioById.get(scenario).name,scenario,routeIndex:i,routeTier:'extended',domain,look,
+    seed:(Math.imul(32519+index,22695477)+Math.imul(i+37,1103515245))>>>0};
+}));
+export const episodeCatalog=[...standardEpisodes,...extendedEpisodes];
 
 const scenes=new Map(sceneCatalog.map(scene=>[scene.id,scene]));
 const challengeScenes=[

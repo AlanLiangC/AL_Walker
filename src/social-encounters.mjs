@@ -1,5 +1,7 @@
 import { contains, distance, heading, intersects } from './math.mjs';
 
+export const encounterColors={pedestrian:'#83958a',bike:'#d29461'};
+
 function lane(points) {
   let length=0;
   const segments=points.slice(1).map((to,i)=>{
@@ -49,7 +51,7 @@ export function encounterTracks(layout,route,scenario) {
     }
     const kind=extra.kind??'pedestrian';
     result.push({...lane(routePoints),id:'social-'+name,kind,
-      color:kind==='bike'?'#d29461':'#83958a',
+      color:encounterColors[kind],
       speed,initial:0,bounce:true,stops:[],surfaceAt:layout.surfaceAt,
       groupId,temperament,pauseAt,...extra});return true;
   };

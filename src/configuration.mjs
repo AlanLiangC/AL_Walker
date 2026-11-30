@@ -42,10 +42,10 @@ export function setupEditor(onSubmit) {
     const items=episodesByScene.get(sceneSelect.value);
     const groups=new Map();
     for(const item of items) {
-      const kind=item.difficulty??'standard';
+      const kind=item.routeTier??item.difficulty??'standard';
       if(!groups.has(kind)) {
         const group=document.createElement('optgroup');
-        group.label={standard:'标准路线',extreme:'极限挑战',social:'社会导航'}[kind];
+        group.label={standard:'标准路线',extended:'长距离路线',extreme:'极限挑战',social:'社会导航'}[kind];
         groups.set(kind,group);
       }
       groups.get(kind).append(option(item.id,item.id.split('-').at(-1).toUpperCase()+' · '+item.name));
@@ -73,7 +73,11 @@ export function setupEditor(onSubmit) {
     const split=findScene(episode.sceneId).split;
     const splitLabel={train:'训练集',validation:'验证集',test:'测试集'}[split];
     $('benchmark-count').textContent=taskSelect.options.length+' 条任务可选'+(splitLabel?' / '+splitLabel:'');
-    if (episode.difficulty==='extreme'||episode.difficulty==='social') {
+    if (episode.routeTier==='extended') {
+      const {length,maxSeconds,crossings,checkpoints,turns}=describeUrbanEpisode(episode.id);
+      $('task-detail').textContent=Math.round(length)+' m · '+turns+' 次转弯 · '+maxSeconds+' 秒';
+      $('task-conditions').textContent=checkpoints.length+' 个必经点 · '+(crossings.length?crossings.length+' 处过街':'行人通道');
+    } else if (episode.difficulty==='extreme'||episode.difficulty==='social') {
       const { length,maxSeconds,crossings,population }=describeUrbanEpisode(episode.id);
       const traffic=[population.pedestrians+' 名行人',population.vehicles+' 辆机动车',population.cyclists+' 辆自行车'];
       if (population.pedestrianStreams) traffic.push(population.pedestrianStreams+' 处人流交汇');

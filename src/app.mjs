@@ -178,6 +178,7 @@ async function boot() {
     label('immersive-stats',clock(snap.remainingTime)+' · '+Math.abs(snap.player.speed).toFixed(2)+' m/s · '+snap.score+' 分');
     label('eta','约 '+Math.max(1,Math.ceil(nav.etaSeconds/60))+' 分钟');
     const routeDetails=[
+      snap.checkpointProgress ? '必经点 '+snap.checkpointProgress.passed+'/'+snap.checkpointProgress.total : '',
       nav.turnsRemaining ? nav.turnsRemaining+' 次转弯' : '',
       nav.crossingsRemaining ? nav.crossingsRemaining+' 处过街' : '',
     ].filter(Boolean).join(' · ');
@@ -296,11 +297,13 @@ async function boot() {
   function conclude() {
     setMode('finished');
     if (document.fullscreenElement===$('viewer')) document.exitFullscreen().catch(console.error);
-    const { reason,time,score,traveled,events,social }=engine.snapshot();
+    const { reason,time,score,traveled,events,social,checkpointProgress }=engine.snapshot();
     const critical=events.filter(event => event.critical).length;
     label('result-task',engine.task.name);
     label('result-title',({ arrived:'安全抵达',timeout:'任务超时',unsafe:'已抵达，安全评估未通过' })[reason]);
-    label('result-detail',reason==='timeout' ? '在任务时限内未抵达 '+engine.task.to+'。'
+    label('result-detail',reason==='timeout' ? (checkpointProgress&&checkpointProgress.passed<checkpointProgress.total
+      ? '时限内通过了 '+checkpointProgress.passed+'/'+checkpointProgress.total+' 个必经点。'
+      : '在任务时限内未抵达 '+engine.task.to+'。')
       : reason==='unsafe' ? '本次记录包含 '+critical+' 次严重事件。通过须达到 '+MIN_SAFETY+' 分，且无碰撞及严重违规。'
       : '机器人按时抵达 '+engine.task.to+'，通过安全评估。');
     $('result-metrics').replaceChildren(...[clock(time)+' 用时',score+' 安全分',traveled.toFixed(1)+' m 行程',events.length+' 条事件',
@@ -329,7 +332,7 @@ async function boot() {
     if (start) focusDriving();
     else $('run').focus({ preventScroll:true });
   });
-  label('pass-condition','在时限内进入终点绿圈，安全分至少 '+MIN_SAFETY+'，且无碰撞、闯红灯、违规穿越机动车道或闯入施工区。');
+  label('pass-condition','在时限内按顺序通过任务标出的必经点并进入终点绿圈。安全分至少 '+MIN_SAFETY+'，且无碰撞或严重违规。');
   $('configure').addEventListener('click',() => {
     if (mode==='running') setMode('paused');
     openSetup(engine);
