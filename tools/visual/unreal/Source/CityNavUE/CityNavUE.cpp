@@ -1,12 +1,14 @@
 #include "AssetCompilingManager.h"
 #include "CityNavMaterials.h"
-#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/SpotLightComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Containers/Ticker.h"
 #include "ContentStreaming.h"
 #include "Dom/JsonObject.h"
@@ -18,16 +20,19 @@
 #include "Engine/PointLight.h"
 #include "Engine/SceneCapture2D.h"
 #include "Engine/SkyLight.h"
+#include "Engine/SpotLight.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/TextureCube.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
-#include "HAL/PlatformProcess.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Modules/ModuleManager.h"
 #include "RHI.h"
-#include "Serialization/JsonSerializer.h"
 #include "SceneInterface.h"
+#include "Serialization/JsonSerializer.h"
 #include "ShaderCompiler.h"
 #include "USDStageActor.h"
 
@@ -67,6 +72,23 @@ bool Transfer(int32 Socket, void* Buffer, size_t Bytes, bool bWrite)
 FVector CityVector(const TArray<TSharedPtr<FJsonValue>>& Value)
 {
     return 100.0 * FVector(Value[0]->AsNumber(), Value[2]->AsNumber(), Value[1]->AsNumber());
+}
+
+FLinearColor JsonColor(const FJsonObject& Obj, const TCHAR* Field, const FLinearColor& Default)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+    if (Obj.TryGetArrayField(Field, Arr) && Arr->Num() >= 3)
+    {
+        return FLinearColor((*Arr)[0]->AsNumber(), (*Arr)[1]->AsNumber(), (*Arr)[2]->AsNumber());
+    }
+    return Default;
+}
+
+double JsonNum(const FJsonObject& Obj, const TCHAR* Field, double Default)
+{
+    double Out = Default;
+    Obj.TryGetNumberField(Field, Out);
+    return Out;
 }
 
 struct FCityActor
@@ -200,26 +222,49 @@ private:
             Signals.Add(MoveTemp(Signal));
         }
         Robot = Component(TEXT("/World/Robot"));
+        // Disable legacy USD robot beam so our UE SpotLight controls night illumination cleanly.
+        if (USceneComponent* LegacyBeam = Stage->GetGeneratedComponent(TEXT("/World/Robot/Beam")))
+        {
+            LegacyBeam->SetVisibility(false);
+        }
+
         const auto& Exposure = *Options.GetObjectField(TEXT("exposure"));
         auto& Post = Capture->GetCaptureComponent2D()->PostProcessSettings;
         const bool bNight = Options.GetBoolField(TEXT("night"));
         const bool bDenseDistrict = Options.GetBoolField(TEXT("denseDistrict"));
         bool bCloudy = false;
         Options.TryGetBoolField(TEXT("overcast"), bCloudy);
+
         Post.CameraISO = Exposure.GetNumberField(TEXT("iso"));
         Post.CameraShutterSpeed = 1.0 / Exposure.GetNumberField(TEXT("seconds"));
         Post.DepthOfFieldFstop = Exposure.GetNumberField(TEXT("aperture"));
-        Post.AutoExposureBias = bNight ? -.26f : bDenseDistrict ? -.50f : bCloudy ? .05f : -.20f;
+        Post.AutoExposureBias = bNight ? -0.26f : bDenseDistrict ? -0.50f : bCloudy ? 0.05f : -0.20f;
         Post.bOverride_ColorGammaShadows = false;
         Post.bOverride_ColorGammaMidtones = false;
         Post.bOverride_ColorGain = false;
+        Post.bOverride_ColorSaturation = false;
+        Post.bOverride_ColorContrast = false;
+        Post.bOverride_WhiteTemp = false;
+        Post.bOverride_BloomIntensity = false;
+        Post.bOverride_VignetteIntensity = false;
+        Post.bOverride_AmbientOcclusionIntensity = true;
+        Post.AmbientOcclusionIntensity = 0.42f;
+        Post.bOverride_AmbientOcclusionRadius = true;
+        Post.AmbientOcclusionRadius = 55.0f;
+
         ConfigureSky(World, bNight, bDenseDistrict, bCloudy);
         ConfigureStreetLighting(World, Options);
+
         const TSharedPtr<FJsonObject>* Look = nullptr;
-        if (bDenseDistrict && Options.TryGetObjectField(TEXT("districtLook"), Look))
+        if (Options.TryGetObjectField(TEXT("sceneLook"), Look))
+        {
+            ApplySceneLook(**Look, bDenseDistrict);
+        }
+        else if (bDenseDistrict && Options.TryGetObjectField(TEXT("districtLook"), Look))
         {
             ApplyDistrictLook(**Look);
         }
+
         if (!Fog)
         {
             Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 120), FRotator::ZeroRotator);
@@ -233,12 +278,27 @@ private:
             {
                 const auto& Color = (*Atmosphere)->GetArrayField(TEXT("haze"));
                 const float Visibility = (*Atmosphere)->GetNumberField(TEXT("visibility"));
-                Density->SetFogDensity(0.25f / Visibility);
-                Density->SetFogHeightFalloff(0.02f);
+                const float StartDist = static_cast<float>(JsonNum(**Atmosphere, TEXT("startDistance"), 6.0)) * 100.0f;
+                const float Falloff = static_cast<float>(JsonNum(**Atmosphere, TEXT("heightFalloff"), 0.022));
+                Density->SetFogDensity(0.95f / FMath::Max(3.5f, Visibility));
+                Density->SetFogHeightFalloff(Falloff);
+                Density->SetStartDistance(StartDist);
                 Density->SetFogMaxOpacity((*Atmosphere)->GetNumberField(TEXT("scatter")));
                 Density->SetFogInscatteringColor(FLinearColor(
                     FMath::Pow(Color[0]->AsNumber(), 2.2), FMath::Pow(Color[1]->AsNumber(), 2.2),
                     FMath::Pow(Color[2]->AsNumber(), 2.2)));
+            }
+            else if (Look && !bDenseDistrict)
+            {
+                // Subtle real-world urban aerial perspective even on clear days
+                const float BaseFog = static_cast<float>(JsonNum(**Look, TEXT("baseFogDensity"), 0.0020));
+                const float FogStart = static_cast<float>(JsonNum(**Look, TEXT("baseFogStart"), 28.0)) * 100.0f;
+                const FLinearColor FogCol = JsonColor(**Look, TEXT("horizonColor"), FLinearColor(0.55f, 0.68f, 0.85f));
+                Density->SetFogDensity(BaseFog);
+                Density->SetFogHeightFalloff(0.018f);
+                Density->SetStartDistance(FogStart);
+                Density->SetFogMaxOpacity(0.45f);
+                Density->SetFogInscatteringColor(FogCol);
             }
             else
             {
@@ -247,6 +307,128 @@ private:
         }
         ConfigureWeather(World, Options, Atmosphere ? Atmosphere->Get() : nullptr);
         return true;
+    }
+
+    void ApplySceneLook(const FJsonObject& Look, bool bDenseDistrict)
+    {
+        auto& Post = Capture->GetCaptureComponent2D()->PostProcessSettings;
+        Post.AutoExposureBias = JsonNum(Look, TEXT("exposure"), -0.15);
+
+        // ACES filmic tone curve for rich highlight rolloff & clean shadow readability
+        Post.bOverride_FilmSlope = true;
+        Post.FilmSlope = JsonNum(Look, TEXT("filmSlope"), 0.86);
+        Post.bOverride_FilmToe = true;
+        Post.FilmToe = JsonNum(Look, TEXT("filmToe"), 0.48);
+        Post.bOverride_FilmShoulder = true;
+        Post.FilmShoulder = JsonNum(Look, TEXT("filmShoulder"), 0.24);
+
+        Post.bOverride_WhiteTemp = true;
+        Post.WhiteTemp = JsonNum(Look, TEXT("whiteTemp"), 6500.0);
+        Post.bOverride_ColorSaturation = true;
+        const float Sat = JsonNum(Look, TEXT("saturation"), 1.0);
+        Post.ColorSaturation = FVector4(Sat, Sat, Sat, 1.0);
+        Post.bOverride_ColorContrast = true;
+        const float Con = JsonNum(Look, TEXT("contrast"), 1.0);
+        Post.ColorContrast = FVector4(Con, Con, Con, 1.0);
+
+        Post.bOverride_ColorGammaShadows = true;
+        Post.ColorGammaShadows = FVector4(1, 1, 1, JsonNum(Look, TEXT("shadowGamma"), 1.03));
+        Post.bOverride_ColorGammaMidtones = true;
+        Post.ColorGammaMidtones = FVector4(1, 1, 1, JsonNum(Look, TEXT("midtoneGamma"), 1.0));
+        const FLinearColor Gain = JsonColor(Look, TEXT("gain"), FLinearColor::White);
+        Post.bOverride_ColorGain = true;
+        Post.ColorGain = FVector4(Gain.R, Gain.G, Gain.B, 1.0);
+
+        Post.bOverride_BloomIntensity = true;
+        Post.BloomIntensity = JsonNum(Look, TEXT("bloom"), 0.22);
+        Post.bOverride_BloomThreshold = true;
+        Post.BloomThreshold = JsonNum(Look, TEXT("bloomThreshold"), 1.15);
+        Post.bOverride_VignetteIntensity = true;
+        Post.VignetteIntensity = JsonNum(Look, TEXT("vignette"), 0.16);
+
+        // Controlled Sun / Moon Directional Light for synthetic scenes
+        if (!bDenseDistrict && MainSun)
+        {
+            if (auto* ImportedSun = Cast<UDirectionalLightComponent>(Stage->GetGeneratedComponent(TEXT("/World/Lights/Sun"))))
+            {
+                ImportedSun->SetVisibility(false);
+            }
+            const float SunLux = JsonNum(Look, TEXT("sunLux"), 0.0);
+            const float SunPitch = JsonNum(Look, TEXT("sunPitch"), -42.0);
+            const float SunYaw = JsonNum(Look, TEXT("sunYaw"), -35.0);
+            const float SunAngle = JsonNum(Look, TEXT("sunAngle"), 1.2);
+            const FLinearColor SunColor = JsonColor(Look, TEXT("sunColor"), FLinearColor(1.0f, 0.94f, 0.84f));
+            MainSun->SetActorRotation(FRotator(SunPitch, SunYaw, 0.0f));
+            auto* SunComp = CastChecked<UDirectionalLightComponent>(MainSun->GetLightComponent());
+            SunComp->SetVisibility(SunLux > 0.01f);
+            SunComp->SetIntensity(SunLux);
+            SunComp->SetLightColor(SunColor);
+            SunComp->SetLightSourceAngle(SunAngle);
+            SunComp->SetCastShadows(SunLux > 0.5f);
+            SunComp->SetAtmosphereSunLight(SunLux > 0.01f);
+        }
+
+        // Hemisphere Sky Bounce Fill lights (keeps shadow sides natural, never pitch black!)
+        const FLinearColor FillCol = JsonColor(Look, TEXT("fillColor"), FLinearColor(0.84f, 0.92f, 1.0f));
+        auto* FillComp = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
+        FillComp->SetLightColor(FillCol);
+        FillComp->SetIntensity(JsonNum(Look, TEXT("fillLux"), 120.0));
+        FillComp->SetAtmosphereSunLight(false);
+
+        const float SideLux = JsonNum(Look, TEXT("sideLux"), 45.0);
+        const float SidePitch = JsonNum(Look, TEXT("sidePitch"), -42.0);
+        const float FirstSideScale = JsonNum(Look, TEXT("firstSideScale"), 1.0);
+        const float SideYawOffset = JsonNum(Look, TEXT("sideYawOffset"), 0.0);
+        const FLinearColor SideCol = JsonColor(Look, TEXT("sideColor"), FillCol);
+        for (int32 Index = 0; Index < SkyFill.Num(); ++Index)
+        {
+            auto* Support = SkyFill[Index];
+            Support->SetActorRotation(FRotator(SidePitch, 181.0f + 120.0f * Index + SideYawOffset, 0.0f));
+            auto* Comp = CastChecked<UDirectionalLightComponent>(Support->GetLightComponent());
+            Comp->SetLightColor(SideCol);
+            Comp->SetIntensity(SideLux * (Index == 0 ? FirstSideScale : 1.0f));
+        }
+
+        // SkyLight IBL intensity & tint
+        auto* Skylight = Ambient->GetLightComponent();
+        Skylight->SetIntensity(JsonNum(Look, TEXT("skyIntensity"), 1.4));
+        Skylight->SetLightColor(JsonColor(Look, TEXT("skyLightTint"), FLinearColor::White));
+        Skylight->RecaptureSky();
+
+        // Photographic HDRI SkyDome parameters
+        if (SkyDomeMaterial)
+        {
+            SkyDomeMaterial->SetScalarParameterValue(TEXT("SkyExposure"), JsonNum(Look, TEXT("skyDomeExposure"), 1.0));
+            SkyDomeMaterial->SetScalarParameterValue(TEXT("SkyYaw"), JsonNum(Look, TEXT("skyYaw"), 0.0));
+            SkyDomeMaterial->SetVectorParameterValue(TEXT("SkyTint"), JsonColor(Look, TEXT("skyDomeTint"), FLinearColor::White));
+            SkyDomeMaterial->SetVectorParameterValue(TEXT("HorizonColor"), JsonColor(Look, TEXT("horizonColor"), FLinearColor(0.65f, 0.75f, 0.88f)));
+            SkyDomeMaterial->SetScalarParameterValue(TEXT("HorizonMix"), JsonNum(Look, TEXT("horizonMix"), 0.25));
+        }
+
+        // Practical streetlamps
+        const float PracticalLumens = JsonNum(Look, TEXT("practicalLumens"), 0.0);
+        const FLinearColor LampColor = JsonColor(Look, TEXT("lampColor"), FLinearColor(1.0f, 0.67f, 0.34f));
+        StreetShadowCount = FMath::Clamp(static_cast<int32>(JsonNum(Look, TEXT("shadowedStreetLights"), 0.0)), 0, 3);
+        for (auto* Lamp : PracticalLights)
+        {
+            auto* Comp = Lamp->PointLightComponent.Get();
+            Comp->SetIntensity(PracticalLumens);
+            Comp->SetLightColor(LampColor);
+        }
+        const float LegacyScale = JsonNum(Look, TEXT("legacyLampScale"), 0.0);
+        for (const auto& Lamp : LegacyLights)
+        {
+            Lamp.Key->SetIntensity(Lamp.Value * LegacyScale);
+        }
+
+        // Robot headlight
+        if (Headlight)
+        {
+            const float BeamLumens = JsonNum(Look, TEXT("headlightLumens"), 0.0);
+            auto* Spot = Headlight->SpotLightComponent.Get();
+            Spot->SetIntensity(BeamLumens);
+            Spot->SetVisibility(BeamLumens > 1.0f);
+        }
     }
 
     void ApplyDistrictLook(const FJsonObject& Look)
@@ -300,11 +482,7 @@ private:
         PracticalLights.Reset();
         LegacyLights.Reset();
         StreetShadowCount = 0;
-        const TArray<TSharedPtr<FJsonValue>>* Fixtures = nullptr;
-        if (!Options.TryGetArrayField(TEXT("streetFixtures"), Fixtures))
-        {
-            return;
-        }
+
         for (int32 Index = 0; ; ++Index)
         {
             auto* Light = Cast<UPointLightComponent>(Stage->GetGeneratedComponent(
@@ -314,6 +492,12 @@ private:
                 break;
             }
             LegacyLights.Emplace(Light, Light->Intensity);
+        }
+
+        const TArray<TSharedPtr<FJsonValue>>* Fixtures = nullptr;
+        if (!Options.TryGetArrayField(TEXT("streetFixtures"), Fixtures))
+        {
+            return;
         }
         for (const auto& Fixture : *Fixtures)
         {
@@ -325,9 +509,11 @@ private:
             Light->SetIntensityUnits(ELightUnits::Lumens);
             Light->SetIntensity(0);
             Light->SetCastShadows(false);
-            Light->SetLightColor(FLinearColor(1.0, .61, .30));
-            Light->SetAttenuationRadius(100 * Data.GetNumberField(TEXT("range")));
-            Light->SetSourceRadius(14);
+            Light->SetLightColor(FLinearColor(1.0f, 0.66f, 0.34f));
+            Light->SetAttenuationRadius(100.0f * Data.GetNumberField(TEXT("range")));
+            Light->SetSourceRadius(16.0f);
+            Light->MaxDrawDistance = 7500.0f;
+            Light->MaxDistanceFadeRange = 1500.0f;
             PracticalLights.Add(Lamp);
         }
     }
@@ -340,7 +526,7 @@ private:
             for (int32 Index = 0; Index < PracticalLights.Num(); ++Index)
             {
                 const auto* Lamp = PracticalLights[Index];
-                if (FVector::DistSquared(Eye, Lamp->GetActorLocation()) < FMath::Square(1200.f))
+                if (FVector::DistSquared(Eye, Lamp->GetActorLocation()) < FMath::Square(1800.f))
                 {
                     Nearest.Add(Index);
                 }
@@ -351,7 +537,7 @@ private:
                 {
                     const auto* Lamp = PracticalLights[Index];
                     return FVector::DistSquared(Eye, Lamp->GetActorLocation())
-                        * (Lamp->PointLightComponent->CastShadows ? .85 : 1.0);
+                        * (Lamp->PointLightComponent->CastShadows ? 0.85 : 1.0);
                 };
                 return Distance(A) < Distance(B);
             });
@@ -373,6 +559,12 @@ private:
         if (!Sky)
         {
             Sky = World->SpawnActor<ASkyAtmosphere>();
+            MainSun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, FRotator(-42, -35, 0));
+            auto* SunComp = CastChecked<UDirectionalLightComponent>(MainSun->GetLightComponent());
+            SunComp->SetMobility(EComponentMobility::Movable);
+            SunComp->SetIntensity(0.0f);
+            SunComp->SetVisibility(false);
+
             Fill = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, FRotator(-37, 61, 0));
             for (const float Azimuth : {181.0f, 301.0f})
             {
@@ -380,35 +572,79 @@ private:
             }
             Ambient = World->SpawnActor<ASkyLight>();
             Ambient->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+
+            Headlight = World->SpawnActor<ASpotLight>();
+            auto* Spot = Headlight->SpotLightComponent.Get();
+            Spot->SetMobility(EComponentMobility::Movable);
+            Spot->SetIntensityUnits(ELightUnits::Lumens);
+            Spot->SetIntensity(0.0f);
+            Spot->SetCastShadows(false);
+            Spot->SetLightColor(FLinearColor(0.92f, 0.95f, 1.0f));
+            Spot->SetInnerConeAngle(20.0f);
+            Spot->SetOuterConeAngle(46.0f);
+            Spot->SetAttenuationRadius(2600.0f);
+            Spot->SetSourceRadius(6.0f);
+            Spot->SetVisibility(false);
+
+            SkyDome = World->SpawnActor<AStaticMeshActor>();
+            auto* DomeMesh = SkyDome->GetStaticMeshComponent();
+            DomeMesh->SetMobility(EComponentMobility::Movable);
+            DomeMesh->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")));
+            DomeMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            DomeMesh->SetCastShadow(false);
+            DomeMesh->bVisibleInRayTracing = false;
+            DomeMesh->bAllowCullDistanceVolume = false;
+            DomeMesh->SetBoundsScale(100.0f);
+            DomeMesh->SetWorldScale3D(FVector(295.0f));
+        }
+        if (bDenseDistrict && MainSun)
+        {
+            MainSun->GetLightComponent()->SetVisibility(false);
         }
         const bool bSoftDay = bCloudy && !bNight && !bDenseDistrict;
         const auto* Air = GetDefault<USkyAtmosphereComponent>();
         Sky->GetComponent()->SetRayleighScattering(bSoftDay ? FLinearColor::White : Air->RayleighScattering);
-        Sky->GetComponent()->SetRayleighScatteringScale(Air->RayleighScatteringScale * (bSoftDay ? .65f : 1.f));
-        Sky->GetComponent()->SetMieScatteringScale(Air->MieScatteringScale * (bSoftDay ? 4.f : 1.f));
+        Sky->GetComponent()->SetRayleighScatteringScale(Air->RayleighScatteringScale * (bSoftDay ? 0.65f : 1.0f));
+        Sky->GetComponent()->SetMieScatteringScale(Air->MieScatteringScale * (bSoftDay ? 4.0f : 1.0f));
+
         UTextureCube* SkyMap = nullptr;
         if (auto* Imported = Cast<USkyLightComponent>(Stage->GetGeneratedComponent(TEXT("/World/Lights/Sky"))))
         {
-            SkyMap = !bNight ? Imported->Cubemap.Get() : nullptr;
+            SkyMap = Imported->Cubemap.Get();
             Imported->SetVisibility(false);
         }
         if (auto* Horizon = Cast<USkyLightComponent>(Stage->GetGeneratedComponent(TEXT("/World/Lights/Horizon"))))
         {
             Horizon->SetVisibility(false);
         }
+        if (SkyDome)
+        {
+            auto* DomeMesh = SkyDome->GetStaticMeshComponent();
+            if (SkyMap && !bDenseDistrict)
+            {
+                SkyDomeMaterial = Materials.CreateSkyDome(SkyDome, SkyMap);
+                DomeMesh->SetMaterial(0, SkyDomeMaterial);
+                DomeMesh->SetVisibility(true);
+            }
+            else
+            {
+                SkyDomeMaterial = nullptr;
+                DomeMesh->SetVisibility(false);
+            }
+        }
         auto* Sun = Cast<UDirectionalLightComponent>(Stage->GetGeneratedComponent(TEXT("/World/Lights/Sun")));
-        if (Sun)
+        if (Sun && bDenseDistrict)
         {
             Sun->SetAtmosphereSunLight(true);
         }
         if (auto* Light = Cast<UDirectionalLightComponent>(Fill->GetLightComponent()))
         {
-            Light->SetAtmosphereSunLight(!Sun);
+            Light->SetAtmosphereSunLight(bDenseDistrict && !Sun);
             Light->SetCastShadows(false);
-            const FLinearColor DayColor = bDenseDistrict ? FLinearColor(.94, .97, 1.0) : FLinearColor(.92, .96, 1.0);
-            Light->SetLightColor(bNight ? FLinearColor(.55, .70, 1.0) : DayColor);
-            Light->SetIntensity(bNight ? 3.0f : bDenseDistrict ? 220.0f : bSoftDay ? 480.f : Sun ? 100.0f : 200.0f);
-            Light->SetSpecularScale(0.f);
+            const FLinearColor DayColor = bDenseDistrict ? FLinearColor(0.94f, 0.97f, 1.0f) : FLinearColor(0.90f, 0.95f, 1.0f);
+            Light->SetLightColor(bNight ? FLinearColor(0.55f, 0.70f, 1.0f) : DayColor);
+            Light->SetIntensity(bNight ? 3.0f : bDenseDistrict ? 220.0f : bSoftDay ? 420.0f : 120.0f);
+            Light->SetSpecularScale(0.0f);
         }
         for (int32 Index = 0; Index < SkyFill.Num(); ++Index)
         {
@@ -417,14 +653,14 @@ private:
             auto* Light = CastChecked<UDirectionalLightComponent>(Support->GetLightComponent());
             Light->SetAtmosphereSunLight(false);
             Light->SetCastShadows(false);
-            Light->SetLightColor(FLinearColor(.88, .95, 1.0));
-            Light->SetIntensity(bNight ? 0.f : bDenseDistrict ? 105.0f : bSoftDay ? 240.f : 30.0f);
-            Light->SetSpecularScale(0.f);
+            Light->SetLightColor(FLinearColor(0.88f, 0.95f, 1.0f));
+            Light->SetIntensity(bNight ? 0.0f : bDenseDistrict ? 105.0f : bSoftDay ? 220.0f : 40.0f);
+            Light->SetSpecularScale(0.0f);
         }
         auto* Skylight = Ambient->GetLightComponent();
         Skylight->SourceType = SkyMap ? SLS_SpecifiedCubemap : SLS_CapturedScene;
         Skylight->SetCubemap(SkyMap);
-        Skylight->SetIntensity(bNight ? .15f : bDenseDistrict ? .65f : bSoftDay ? 2.2f : 1.3f);
+        Skylight->SetIntensity(bNight ? 0.25f : bDenseDistrict ? 0.65f : bSoftDay ? 2.1f : 1.4f);
         Skylight->RecaptureSky();
     }
 
@@ -452,17 +688,19 @@ private:
             Precipitation->SetCastShadow(false);
             Precipitation->bVisibleInRayTracing = false;
             Precipitation->RegisterComponent();
-            Precipitation->SetBoundsScale(1.1f);
+            Precipitation->SetBoundsScale(1.15f);
         }
         bSnow = Atmosphere->GetBoolField(TEXT("snow"));
         Wind = Atmosphere->GetNumberField(TEXT("wind"));
+        const bool bNight = Options.GetBoolField(TEXT("night"));
         const TCHAR* Shape = bSnow ? TEXT("/Engine/BasicShapes/Sphere.Sphere") : TEXT("/Engine/BasicShapes/Cube.Cube");
         Precipitation->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, Shape));
         Precipitation->SetNumCustomDataFloats(3);
+        const float RainGlow = bSnow ? (bNight ? 0.45f : 0.35f) : (bNight ? 0.65f : 0.30f);
         WeatherMaterial = Materials.CreateWeather(Precipitation, bSnow, Wind,
-            FVector(WeatherTileMeters, WeatherTileMeters, WeatherHeightMeters));
+            FVector(WeatherTileMeters, WeatherTileMeters, WeatherHeightMeters), RainGlow);
         Precipitation->SetMaterial(0, WeatherMaterial);
-        const int32 Count = FMath::Clamp(FMath::RoundToInt32(Atmosphere->GetNumberField(TEXT("rain")) * 280), 0, 1000);
+        const int32 Count = FMath::Clamp(FMath::RoundToInt32(Atmosphere->GetNumberField(TEXT("rain")) * 340), 0, 1100);
         const uint32 Seed = static_cast<uint32>(Options.GetNumberField(TEXT("seed")));
         FRandomStream Random(static_cast<int32>(Seed));
         for (int32 Index = 0; Index < Count; ++Index)
@@ -470,8 +708,9 @@ private:
             const FVector Drop(Random.FRand() * WeatherTileMeters, Random.FRand() * WeatherTileMeters,
                                Random.FRand() * WeatherHeightMeters);
             const FVector Position = 100 * (Drop - FVector(WeatherTileMeters / 2, WeatherTileMeters / 2, 0));
-            const FVector Scale = bSnow ? FVector(.026) : FVector(.004, .004, .12);
-            const FRotator Rotation(0, 0, bSnow ? 0 : 32 * Wind);
+            const float SizeVar = 0.75f + Random.FRand() * 0.65f;
+            const FVector Scale = bSnow ? FVector(0.024f * SizeVar) : FVector(0.0048f, 0.0048f, 0.17f * SizeVar);
+            const FRotator Rotation(0, 0, bSnow ? 0 : 34 * Wind);
             Precipitation->AddInstance(FTransform(Rotation, Position, Scale));
             Precipitation->SetCustomDataValue(Index, 0, Drop.X);
             Precipitation->SetCustomDataValue(Index, 1, Drop.Y);
@@ -513,13 +752,21 @@ private:
         Capture->SetActorLocationAndRotation(Eye, Rotation);
         Sensor->FOVAngle = Camera.GetNumberField(TEXT("fov"));
         Sensor->MaxViewDistanceOverride = Camera.GetNumberField(TEXT("far")) * 100;
-        // Offscreen, on-demand captures don't register a viewport with the
-        // texture streamer. Feed the sensor pose so nearby maps retain detail.
+        if (SkyDome)
+        {
+            SkyDome->SetActorLocation(Eye);
+            SkyDome->GetStaticMeshComponent()->MarkRenderTransformDirty();
+        }
+        if (Headlight)
+        {
+            Headlight->SetActorLocationAndRotation(Eye + Rotation.Vector() * 12.0f + FVector(0, 0, -10.0f), Rotation);
+        }
         IStreamingManager::Get().AddViewInformation(Eye, Width,
-            Width / FMath::Tan(FMath::DegreesToRadians(Sensor->FOVAngle * .5f)), 1.f, true, 1.f);
+            Width / FMath::Tan(FMath::DegreesToRadians(Sensor->FOVAngle * 0.5f)), 1.f, true, 1.f);
         Materials.UpdateStreaming();
-        double RenderTime = Tick * .05;
+        double RenderTime = Tick * 0.05;
         State.TryGetNumberField(TEXT("renderTime"), RenderTime);
+        Materials.UpdateTime(RenderTime);
         UpdateWeather(Eye, RenderTime);
         UpdateStreetShadows(Eye);
         if (Robot)
@@ -608,8 +855,6 @@ private:
         Camera->ShowFlags.SetEyeAdaptation(true);
         Camera->ShowFlags.SetAtmosphere(true);
         Camera->ShowFlags.SetTemporalAA(true);
-        // Aperture also controls manual exposure. Keep it without introducing
-        // cinematic near-field blur into a navigation sensor when TAA is enabled.
         Camera->ShowFlags.SetDepthOfField(false);
         Camera->bOverride_CustomNearClippingPlane = true;
         Camera->CustomNearClippingPlane = 5.5f;
@@ -656,7 +901,7 @@ private:
         const ssize_t Available = recv(Socket, &Size, sizeof(Size), MSG_DONTWAIT | MSG_PEEK);
         if (Available < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
         {
-            if (bFastTicks && FPlatformTime::Seconds() - LastCaptureTime > .2)
+            if (bFastTicks && FPlatformTime::Seconds() - LastCaptureTime > 0.2)
             {
                 IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"))->Set(120, ECVF_SetByCode);
                 bFastTicks = false;
@@ -674,8 +919,6 @@ private:
         }
         if (!bFastTicks)
         {
-            // Bound CPU use between on-demand captures while keeping socket
-            // polling within 4.2 ms. Idle polling returns to 120 Hz above.
             IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"))->Set(240, ECVF_SetByCode);
             bFastTicks = true;
         }
@@ -707,7 +950,6 @@ private:
         }
         else
         {
-            // The private capture socket also lets the calibration tool test lighting on one loaded stage.
             const TSharedPtr<FJsonObject>* Calibration = nullptr;
             if (Job->TryGetObjectField(TEXT("calibration"), Calibration))
             {
@@ -723,6 +965,10 @@ private:
                 {
                     GShaderCompilingManager->FinishAllCompilation();
                 }
+                if (SkyDome)
+                {
+                    SkyDome->GetStaticMeshComponent()->MarkRenderStateDirty();
+                }
                 IStreamingManager::Get().StreamAllResources(1.f);
                 Materials.WarmStreaming();
             }
@@ -732,19 +978,11 @@ private:
             const int32 Captures = bSceneChanged ? 3 : 1;
             for (int32 Pass = 0; Pass < Captures; ++Pass)
             {
-                // There is no main viewport to advance the renderer's scene
-                // frame. SceneCapture otherwise reuses one frame number:
-                // Lumen's global-distance-field dirty bounds accumulate while
-                // its per-frame update/clear is skipped, eventually copying GB.
-                // Temporal caches also need a distinct frame for each capture.
                 World->Scene->IncrementFrameNumber();
                 Camera->CaptureScene();
                 bRead = Camera->TextureTarget->GameThread_GetRenderTargetResource()->ReadPixels(Pixels, Flags);
                 if (bSceneChanged && Pass == 0)
                 {
-                    // The first draw initializes freshly imported GPU texture
-                    // resources. Retry residency after that synchronization so
-                    // the first returned image has the same detail as later ones.
                     Materials.WarmStreaming();
                 }
             }
@@ -772,9 +1010,13 @@ private:
     FCityNavMaterials Materials;
     AExponentialHeightFog* Fog = nullptr;
     ASkyAtmosphere* Sky = nullptr;
+    AStaticMeshActor* SkyDome = nullptr;
+    UMaterialInstanceDynamic* SkyDomeMaterial = nullptr;
+    ADirectionalLight* MainSun = nullptr;
     ASkyLight* Ambient = nullptr;
     ADirectionalLight* Fill = nullptr;
     TArray<ADirectionalLight*> SkyFill;
+    ASpotLight* Headlight = nullptr;
     TArray<APointLight*> PracticalLights;
     int32 StreetShadowCount = 0;
     TArray<TPair<UPointLightComponent*, float>> LegacyLights;

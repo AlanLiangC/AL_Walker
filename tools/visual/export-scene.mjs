@@ -46,9 +46,18 @@ function streetAssets({buildings,trees,props,lamps,surfaceAt,family,bounds,seed}
     return {asset:type,...item,y:surfaceAt((item.x1+item.x2)/2,(item.z1+item.z2)/2)};
   });
   const treeAssets=trees.map(({x,z,scale},index)=>{
-    const width=scale*(3.8+(index%5)*.17), depth=width*.87;
-    return {asset:'tree',x1:x-width/2,x2:x+width/2,z1:z-depth/2,z2:z+depth/2,
-      y:surfaceAt(x,z),height:scale*(5.2+(index%4)*.38)};
+    const alt=index%2===1;
+    const width=scale*(alt ? 3.9+(index%4)*.18 : 3.8+(index%5)*.17), depth=width*(alt ? .94 : .87);
+    const height=scale*(alt ? 4.5+(index%3)*.35 : 5.2+(index%4)*.38);
+    return {asset:alt?'tree2':'tree',x1:x-width/2,x2:x+width/2,z1:z-depth/2,z2:z+depth/2,
+      y:surfaceAt(x,z)-.03,height};
+  });
+  const fernAssets=trees.flatMap(({x,z,scale},index)=>{
+    if (!['park','campus','waterfront','school'].includes(family.id) && index%2!==0) return [];
+    const r=.52*scale;
+    const ox=(index%2===0?.24:-.24)*scale, oz=((index%3)-1)*.20*scale;
+    return [{asset:'fern',x1:x+ox-r,x2:x+ox+r,z1:z+oz-r,z2:z+oz+r,
+      y:surfaceAt(x,z)-.03,height:.42*scale}];
   });
   const propAssets=props.filter(item=>['bench','planter','bin'].includes(item.kind)).map((item,index)=>{
     const [x,z]=[(item.x1+item.x2)/2,(item.z1+item.z2)/2];
@@ -58,8 +67,10 @@ function streetAssets({buildings,trees,props,lamps,surfaceAt,family,bounds,seed}
     return {asset,x1:x-width/2,x2:x+width/2,z1:z-depth/2,z2:z+depth/2,
       y:surfaceAt(x,z),height:asset==='planter'?Math.min(item.height,1.32):item.height};
   });
-  const lampAssets=lamps.map(([x,z])=>({asset:'lamp',x1:x-.23,x2:x+.23,z1:z-.41,z2:z+.13,
-    y:surfaceAt(x,z),height:4.68}));
+  const lampAssets=lamps.map(([x,z])=>({asset:'lamp',x1:x-.22,x2:x+.22,z1:z-.78,z2:z+.16,
+    y:surfaceAt(x,z),height:4.73}));
+  const hydrantAssets=lamps.filter((_,i)=>i%5===1).map(([x,z])=>({
+    asset:'hydrant',x1:x+.24,x2:x+.50,z1:z-.14,z2:z+.14,y:surfaceAt(x,z),height:.78}));
   const skyline=[];
   const random=randomSource(seed^0xa127fd);
   if (bounds&&!redesigned) {
@@ -76,7 +87,7 @@ function streetAssets({buildings,trees,props,lamps,surfaceAt,family,bounds,seed}
       }
     }
   }
-  return [...buildingAssets,...treeAssets,...propAssets,...lampAssets,...skyline];
+  return [...buildingAssets,...treeAssets,...fernAssets,...propAssets,...lampAssets,...hydrantAssets,...skyline];
 }
 
 if (episodeId==='--catalog') {

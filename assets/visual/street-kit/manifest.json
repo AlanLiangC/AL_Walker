@@ -57,12 +57,50 @@
   },
   "lamp": {
     "dimensions": [
-      0.38649314641952515,
-      0.8067892789840698,
-      1.675041913986206
+      0.4399999976158142,
+      0.9449999928474426,
+      4.730000019073486
     ],
-    "triangles": 20338,
-    "file": "lamp.usdc"
+    "triangles": 664,
+    "file": "../urban-kit/streetlamp.usdc"
+  },
+  "tree2": {
+    "dimensions": [
+      4.110925674438477,
+      4.067668914794922,
+      3.404395341873169
+    ],
+    "triangles": 64752,
+    "file": "../urban-kit/tree-island-2.usdc",
+    "leafCards": 29781,
+    "leafMaterial": "island_tree_02_leaves"
+  },
+  "hydrant": {
+    "dimensions": [
+      0.25,
+      0.28,
+      0.80
+    ],
+    "triangles": 5000,
+    "file": "../urban-kit/hydrant.usdc"
+  },
+  "fern": {
+    "dimensions": [
+      0.99,
+      0.89,
+      0.43
+    ],
+    "triangles": 4000,
+    "file": "../urban-kit/fern.usdc"
+  },
+  "ac_unit": {
+    "dimensions": [
+      0.80,
+      0.37,
+      0.93
+    ],
+    "triangles": 4000,
+    "file": "../urban-kit/ac-unit.usdc"
   },
   "planter": {
     "dimensions": [

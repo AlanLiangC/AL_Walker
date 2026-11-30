@@ -1,0 +1,47 @@
+{
+  "streetlamp": {
+    "dimensions": [
+      0.4399999976158142,
+      0.9449999928474426,
+      4.730000019073486
+    ],
+    "triangles": 664,
+    "file": "streetlamp.usdc"
+  },
+  "tree2_base": {
+    "dimensions": [
+      4.110925674438477,
+      4.067668914794922,
+      3.404395341873169
+    ],
+    "triangles": 35000,
+    "file": "tree-base-2.usdc"
+  },
+  "hydrant": {
+    "dimensions": [
+      0.2741854786872864,
+      0.3172799348831177,
+      0.8007978200912476
+    ],
+    "triangles": 5000,
+    "file": "hydrant.usdc"
+  },
+  "fern": {
+    "dimensions": [
+      0.9897474050521851,
+      0.893689751625061,
+      0.427694708108902
+    ],
+    "triangles": 2384,
+    "file": "fern.usdc"
+  },
+  "ac_unit": {
+    "dimensions": [
+      0.8000442981719971,
+      0.3742411434650421,
+      0.9279906153678894
+    ],
+    "triangles": 4000,
+    "file": "ac-unit.usdc"
+  }
+}

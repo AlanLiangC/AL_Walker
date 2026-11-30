@@ -243,17 +243,37 @@ class NativeCity:
 
     def _set_weather(self,state):
         domain,look=state["domain"],state.get("look")
-        night=look in ("rainy-night","dry-night","blue-hour") if look else domain in ("night","storm-night")
+        effective=look or (
+            "rainy-night" if domain in ("night","storm-night") else
+            "light-snow" if domain=="blizzard" else
+            "morning-mist" if domain=="fog" else
+            "after-rain" if domain in ("wet","storm") else "daylight"
+        )
+        night=effective in ("rainy-night","dry-night","blue-hour")
         self.night=night
-        wet=look in ("after-rain","rainy-night") if look else domain in ("wet","night","storm","storm-night")
-        rainy=look=="rainy-night" if look else domain in ("night","storm","storm-night")
-        overcast=look=="overcast" or rainy
-        weather=self.carla.WeatherParameters(
-            cloudiness=90 if overcast else 15,sun_altitude_angle=-10 if night else 12 if look=="golden-hour" else 78 if look=="midday" else 48,
-            sun_azimuth_angle=130,precipitation=75 if rainy else 0,
-            precipitation_deposits=65 if wet else 0,wetness=85 if wet else 0,
-            fog_density=45 if domain=="fog" else 12 if look=="morning-mist" else 0,
-            fog_distance=4 if domain=="fog" else 20,wind_intensity=40 if rainy else 8)
+        presets={
+            "daylight":     dict(cloudiness=22,sun_altitude_angle=42,sun_azimuth_angle=135,precipitation=0,precipitation_deposits=0,wetness=0,fog_density=2,fog_distance=65,fog_falloff=1.0,wind_intensity=10,scattering_intensity=1.0,mie_scattering_scale=0.03,rayleigh_scattering_scale=0.0331),
+            "midday":       dict(cloudiness=8,sun_altitude_angle=76,sun_azimuth_angle=165,precipitation=0,precipitation_deposits=0,wetness=0,fog_density=1,fog_distance=80,fog_falloff=1.0,wind_intensity=8,scattering_intensity=0.8,mie_scattering_scale=0.015,rayleigh_scattering_scale=0.0331),
+            "overcast":     dict(cloudiness=92,sun_altitude_angle=36,sun_azimuth_angle=130,precipitation=0,precipitation_deposits=0,wetness=0,fog_density=6,fog_distance=45,fog_falloff=1.0,wind_intensity=14,scattering_intensity=0.9,mie_scattering_scale=0.04,rayleigh_scattering_scale=0.0331),
+            "after-rain":   dict(cloudiness=68,sun_altitude_angle=28,sun_azimuth_angle=115,precipitation=0,precipitation_deposits=84,wetness=95,fog_density=5,fog_distance=50,fog_falloff=1.0,wind_intensity=16,scattering_intensity=1.1,mie_scattering_scale=0.04,rayleigh_scattering_scale=0.0331),
+            "morning-mist": dict(cloudiness=38,sun_altitude_angle=11,sun_azimuth_angle=85,precipitation=0,precipitation_deposits=0,wetness=18,fog_density=26,fog_distance=14,fog_falloff=1.2,wind_intensity=6,scattering_intensity=1.8,mie_scattering_scale=0.08,rayleigh_scattering_scale=0.038),
+            "golden-hour":  dict(cloudiness=34,sun_altitude_angle=5.5,sun_azimuth_angle=235,precipitation=0,precipitation_deposits=0,wetness=0,fog_density=6,fog_distance=38,fog_falloff=1.0,wind_intensity=10,scattering_intensity=2.4,mie_scattering_scale=0.09,rayleigh_scattering_scale=0.048),
+            "blue-hour":    dict(cloudiness=28,sun_altitude_angle=-2.2,sun_azimuth_angle=245,precipitation=0,precipitation_deposits=0,wetness=0,fog_density=8,fog_distance=32,fog_falloff=1.0,wind_intensity=8,scattering_intensity=2.0,mie_scattering_scale=0.05,rayleigh_scattering_scale=0.065),
+            "rainy-night":  dict(cloudiness=88,sun_altitude_angle=-28,sun_azimuth_angle=130,precipitation=80,precipitation_deposits=88,wetness=96,fog_density=14,fog_distance=22,fog_falloff=1.0,wind_intensity=44,scattering_intensity=1.2,mie_scattering_scale=0.05,rayleigh_scattering_scale=0.0331),
+            "dry-night":    dict(cloudiness=18,sun_altitude_angle=-32,sun_azimuth_angle=130,precipitation=0,precipitation_deposits=0,wetness=0,fog_density=4,fog_distance=48,fog_falloff=1.0,wind_intensity=8,scattering_intensity=0.8,mie_scattering_scale=0.03,rayleigh_scattering_scale=0.0331),
+            "light-snow":   dict(cloudiness=95,sun_altitude_angle=22,sun_azimuth_angle=120,precipitation=28,precipitation_deposits=18,wetness=28,fog_density=18,fog_distance=18,fog_falloff=1.1,wind_intensity=22,scattering_intensity=1.5,mie_scattering_scale=0.06,rayleigh_scattering_scale=0.040),
+        }
+        params=dict(presets.get(effective,presets["daylight"]))
+        if not look:
+            if domain=="storm":
+                params.update(cloudiness=98,precipitation=92,precipitation_deposits=92,wetness=98,fog_density=24,fog_distance=14,wind_intensity=75)
+            elif domain=="storm-night":
+                params.update(cloudiness=98,precipitation=95,precipitation_deposits=95,wetness=98,fog_density=28,fog_distance=12,wind_intensity=80)
+            elif domain=="fog":
+                params.update(cloudiness=85,fog_density=58,fog_distance=4,fog_falloff=1.4,wind_intensity=4)
+            elif domain=="blizzard":
+                params.update(cloudiness=100,precipitation=75,fog_density=48,fog_distance=7,wind_intensity=65)
+        weather=self.carla.WeatherParameters(**params)
         self.world.set_weather(weather)
 
     def _update_actors(self,state,commands):

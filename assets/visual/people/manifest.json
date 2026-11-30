@@ -6,7 +6,7 @@
       "file": "m-walker.usdc",
       "source": "Male_Adult_01",
       "poses": 25,
-      "height": 1.76,
+      "height": 1.79,
       "materials": [
         "m002_body",
         "m002_head",
@@ -17,11 +17,77 @@
       "file": "f-walker.usdc",
       "source": "Female_Adult_01",
       "poses": 25,
-      "height": 1.76,
+      "height": 1.66,
       "materials": [
         "f001_body",
         "f001_head",
         "f001_opacity"
+      ]
+    },
+    {
+      "file": "m2-walker.usdc",
+      "source": "Male_Adult_02",
+      "poses": 25,
+      "height": 1.83,
+      "materials": [
+        "m003_body",
+        "m003_head",
+        "m003_opacity"
+      ]
+    },
+    {
+      "file": "f2-walker.usdc",
+      "source": "Female_Adult_02",
+      "poses": 25,
+      "height": 1.69,
+      "materials": [
+        "f002_body",
+        "f002_head",
+        "f002_opacity"
+      ]
+    },
+    {
+      "file": "m3-walker.usdc",
+      "source": "Male_Adult_04",
+      "poses": 25,
+      "height": 1.75,
+      "materials": [
+        "m006_body",
+        "m006_head",
+        "m006_opacity"
+      ]
+    },
+    {
+      "file": "f3-walker.usdc",
+      "source": "Female_Adult_04",
+      "poses": 25,
+      "height": 1.64,
+      "materials": [
+        "f004_body",
+        "f004_head",
+        "f004_opacity"
+      ]
+    },
+    {
+      "file": "m4-walker.usdc",
+      "source": "Male_Adult_07",
+      "poses": 25,
+      "height": 1.81,
+      "materials": [
+        "m013_body",
+        "m013_head",
+        "m013_opacity"
+      ]
+    },
+    {
+      "file": "f4-walker.usdc",
+      "source": "Female_Adult_07",
+      "poses": 25,
+      "height": 1.71,
+      "materials": [
+        "f007_body",
+        "f007_head",
+        "f007_opacity"
       ]
     }
   ]

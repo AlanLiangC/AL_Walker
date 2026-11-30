@@ -3,10 +3,31 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 
+def clean_hair_fringes(textures_dir):
+    for path in sorted(textures_dir.glob('*opacity*.png')):
+        im = Image.open(path).convert('RGBA')
+        arr = np.asarray(im, dtype=np.uint8).copy()
+        alpha = arr[..., 3]
+        opaque = alpha > 160
+        if not opaque.any():
+            continue
+        mean_rgb = arr[opaque, :3].mean(axis=0).astype(np.uint8)
+        arr[alpha < 64, :3] = mean_rgb
+        fringe = (alpha >= 64) & (alpha < 180)
+        if fringe.any():
+            w = ((alpha[fringe].astype(np.float32) - 64.0) / 116.0)[:, None]
+            arr[fringe, :3] = (arr[fringe, :3] * w + mean_rgb[None, :] * (1.0 - w)).astype(np.uint8)
+        Image.fromarray(arr, 'RGBA').save(path)
+
+
 def prepare(root):
+    if (root / 'textures').is_dir():
+        clean_hair_fringes(root / 'textures')
     for path in root.glob('*.usdc'):
         stage = Usd.Stage.Open(str(path))
         for pose in range(25):

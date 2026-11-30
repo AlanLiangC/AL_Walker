@@ -1,4 +1,4 @@
-"""Metre-scale, batched street architecture over CityNav's shared parcel world."""
+"""Metre-scale, architecturally articulated, batched street architecture over CityNav's shared parcel world."""
 from collections import defaultdict
 import math
 import os
@@ -10,33 +10,83 @@ from pxr import Gf, Sdf, UsdGeom, UsdShade, Vt
 ROOT = Path(__file__).resolve().parents[2] / "assets/visual"
 KIT = ROOT / "urban-kit"
 
-# Bay width, window inset, sill height, and sky-line setback in metres.
-# Every profile works over the same parcels used by the navigation benchmark.
+# (bay_width, window_inset, sill_height, skyline_setback, style_tag)
 FAMILIES = {
-    "boulevard": (3.2, .38, .70, 9), "oldtown": (2.05, .48, 1.02, 10),
-    "school": (3.7, .39, 1.03, 21), "transit": (4.9, .36, .57, 12),
-    "works": (4.8, .69, 1.54, 15), "park": (2.8, .49, .97, 27),
-    "waterfront": (3.0, .58, .82, 24), "market": (2.4, .33, .96, 12),
-    "clinic": (3.35, .42, 1.03, 15), "office": (2.35, .24, .43, 11),
-    "campus": (3.15, .53, .93, 23), "depot": (5.2, .65, 1.52, 24),
+    "boulevard":  (3.10, .36, .76, 10, "mixed"),
+    "oldtown":    (2.15, .44, .92, 10, "historic"),
+    "school":     (3.30, .38, .96, 18, "collegiate"),
+    "transit":    (4.20, .30, .58, 12, "civic"),
+    "works":      (4.60, .62, 1.48, 14, "industrial"),
+    "park":       (2.85, .46, .92, 24, "residential"),
+    "waterfront": (2.95, .44, .78, 22, "coastal"),
+    "market":     (2.45, .32, .88, 11, "market"),
+    "clinic":     (3.30, .34, .88, 14, "modern"),
+    "office":     (2.60, .20, .42, 11, "office"),
+    "campus":     (3.15, .44, .92, 20, "collegiate"),
+    "depot":      (5.00, .62, 1.50, 20, "industrial"),
 }
+
+FAMILY_PALETTES = {
+    "boulevard":  ("Brick", "Plaster", "Stone", "BrickRed"),
+    "oldtown":    ("Plaster", "BrickRed", "Stone", "Brick"),
+    "school":     ("BrickRed", "Stone", "BrickRed", "Plaster"),
+    "transit":    ("Concrete", "Stone", "Plaster", "Concrete"),
+    "works":      ("Brick", "Concrete", "Corrugated", "Brick"),
+    "park":       ("Plaster", "BrickRed", "Stone", "Plaster"),
+    "waterfront": ("Plaster", "Stone", "Plaster", "BrickRed"),
+    "market":     ("Plaster", "BrickRed", "Brick", "Stone"),
+    "clinic":     ("Plaster", "Concrete", "Stone", "Plaster"),
+    "office":     ("Concrete", "Stone", "Concrete", "Plaster"),
+    "campus":     ("BrickRed", "Stone", "Plaster", "Brick"),
+    "depot":      ("Corrugated", "Concrete", "Brick", "Corrugated"),
+}
+
+AWNINGS = ("AwningRed", "AwningGreen", "AwningNavy", "AwningOchre", "AwningCharcoal")
+
+
+def _hash(a, b=0, c=0):
+    v = (int(a) * 374761393 + int(b) * 668265263 + int(c) * 2147483647) & 0xFFFFFFFF
+    v = ((v ^ (v >> 13)) * 1274126177) & 0xFFFFFFFF
+    return (v ^ (v >> 16)) & 0xFFFFFFFF
+
+
+def _tex_exists(name):
+    return (KIT / "textures" / f"{name}_diff.jpg").is_file()
 
 
 def materials(stage, style):
     result = {}
+    brick_red = "brick_wall_02" if _tex_exists("brick_wall_02") else "brick_wall_10"
+    plaster_tex = "painted_plaster_wall" if _tex_exists("painted_plaster_wall") else "concrete_wall_008"
+    stone_tex = "sandstone_blocks_05" if _tex_exists("sandstone_blocks_05") else "concrete_wall_008"
+    corrugated_tex = "corrugated_iron_02" if _tex_exists("corrugated_iron_02") else "concrete_wall_008"
+    slate_tex = "roof_slates_02" if _tex_exists("roof_slates_02") else None
+    is_night = bool(style.get("headlightIntensity"))
+
     definitions = {
-        "Brick": ((.44, .25, .16), .82, 0, "brick_wall_10"),
-        "Plaster": ((.56, .55, .51), .84, 0, "concrete_wall_008"),
-        "Stone": ((.30, .31, .30), .78, 0, None),
-        "Trim": ((.40, .39, .35), .72, 0, None),
-        "Metal": ((.032, .037, .039), .39, .75, None),
-        "Glass": ((.025, .042, .052), .10, .08, None),
-        "GlassLit": ((.055, .043, .027), .16, 0, None),
-        "Roof": ((.085, .091, .094), .78, .3, None),
-        "AwningRed": ((.20, .047, .029), .88, 0, None),
-        "AwningGreen": ((.040, .105, .080), .88, 0, None),
-        "Interior": ((.6, .6, .6), .15, 0, "shop-interiors"),
-        "Signs": ((.4, .4, .4), .8, 0, "shop-signs"),
+        "Brick":          ((.48, .28, .20), .82, 0.0, "brick_wall_10"),
+        "BrickRed":       ((.54, .28, .20), .80, 0.0, brick_red),
+        "Concrete":       ((.54, .54, .52), .84, 0.0, "concrete_wall_008"),
+        "Plaster":        ((.72, .68, .61), .82, 0.0, plaster_tex),
+        "Stone":          ((.58, .55, .49), .78, 0.0, stone_tex),
+        "Corrugated":     ((.42, .44, .46), .56, .45, corrugated_tex),
+        "RoofSlate":      ((.16, .18, .21), .66, .08, slate_tex),
+        "Trim":           ((.64, .61, .56), .74, 0.0, "concrete_wall_008"),
+        "Metal":          ((.055, .062, .068), .34, .82, None),
+        "Brass":          ((.48, .36, .19), .28, .86, None),
+        "Glass":          ((.032, .048, .062), .06, .12, None),
+        "GlassOffice":    ((.042, .072, .098), .05, .20, None),
+        "GlassLit":       ((.065, .052, .034), .08, .05, None),
+        "Roof":           ((.12, .125, .13), .84, .10, None),
+        "AwningRed":      ((.28, .062, .045), .88, 0.0, None),
+        "AwningGreen":    ((.052, .145, .105), .88, 0.0, None),
+        "AwningNavy":     ((.055, .088, .165), .88, 0.0, None),
+        "AwningOchre":    ((.38, .245, .082), .88, 0.0, None),
+        "AwningCharcoal": ((.095, .100, .108), .86, 0.0, None),
+        "Interior":       ((.65, .65, .65), .10, 0.0, "shop-interiors"),
+        "InteriorWall":   ((.085, .075, .068), .76, 0.0, None),
+        "ShopCove":       ((.98, .86, .66), .20, 0.0, None),
+        "Signs":          ((.45, .45, .45), .55, .05, "shop-signs"),
     }
     for name, (color, roughness, metallic, image) in definitions.items():
         mat = UsdShade.Material.Define(stage, "/UrbanMaterials/" + name)
@@ -45,25 +95,33 @@ def materials(stage, style):
         sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*color))
         sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(roughness)
         sh.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(metallic)
-        sh.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(1)
+        sh.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(1.0)
         mat.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
         if name == "GlassLit":
             sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(
-                Gf.Vec3f(3.0, 1.65, .65) if style.get("headlightIntensity") else Gf.Vec3f(0))
+                Gf.Vec3f(3.2, 2.0, .85) if is_night else Gf.Vec3f(0.08, 0.06, 0.03))
+        elif name == "ShopCove":
+            sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(
+                Gf.Vec3f(8.0, 5.2, 2.4) if is_night else Gf.Vec3f(2.4, 1.9, 1.2))
         if image:
             uv = UsdShade.Shader.Define(stage, mat.GetPath().AppendChild("UV"))
             uv.CreateIdAttr("UsdPrimvarReader_float2")
             uv.CreateInput("varname", Sdf.ValueTypeNames.Token).Set("st")
             uv.CreateOutput("result", Sdf.ValueTypeNames.Float2)
-            channels = (("Color", "diff", "diffuseColor"),) if name in ("Interior","Signs") else (
-                ("Color", "diff", "diffuseColor"), ("Normal", "nor_gl", "normal"), ("Roughness", "rough", "roughness"))
+            channels = (("Color", "diff", "diffuseColor"),) if name in ("Interior", "Signs") else (
+                ("Color", "diff", "diffuseColor"),
+                ("Normal", "nor_gl", "normal"),
+                ("Roughness", "rough", "roughness"),
+            )
             for channel, suffix, input_name in channels:
                 tex = UsdShade.Shader.Define(stage, mat.GetPath().AppendChild(channel))
                 tex.CreateIdAttr("UsdUVTexture")
-                path = KIT / (image+'.png') if name in ("Interior","Signs") else KIT / "textures" / f"{image}_{suffix}.jpg"
+                path = KIT / (image + ".png") if name in ("Interior", "Signs") else KIT / "textures" / f"{image}_{suffix}.jpg"
                 tex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(
                     os.path.relpath(path, Path(stage.GetRootLayer().realPath).parent)))
                 tex.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB" if channel == "Color" else "raw")
+                tex.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("repeat")
+                tex.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("repeat")
                 tex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(uv.ConnectableAPI(), "result")
                 if channel == "Normal":
                     tex.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(2, 2, 2, 1))
@@ -91,14 +149,38 @@ class Batch:
         normals.extend([list(n / length)] * 4)
         texcoords.extend(uv if uv is not None else ((0, 0), (1, 0), (1, 1), (0, 1)))
 
-    def box(self, block, material, low, high):
+    def box(self, block, material, low, high, uv_scale=2.2):
         x, y, z = low
         X, Y, Z = high
-        self.quad(block, material, ((x,y,z),(X,y,z),(X,y,Z),(x,y,Z)))
-        self.quad(block, material, ((X,Y,z),(x,Y,z),(x,Y,Z),(X,Y,Z)))
-        self.quad(block, material, ((x,Y,z),(x,y,z),(x,y,Z),(x,Y,Z)))
-        self.quad(block, material, ((X,y,z),(X,Y,z),(X,Y,Z),(X,y,Z)))
-        self.quad(block, material, ((x,y,Z),(X,y,Z),(X,Y,Z),(x,Y,Z)))
+        dx, dy, dz = max(1e-4, X - x), max(1e-4, Y - y), max(1e-4, Z - z)
+        s = uv_scale
+        self.quad(block, material, ((x, y, z), (X, y, z), (X, y, Z), (x, y, Z)),
+                  ((0, 0), (dx / s, 0), (dx / s, dz / s), (0, dz / s)))
+        self.quad(block, material, ((X, Y, z), (x, Y, z), (x, Y, Z), (X, Y, Z)),
+                  ((0, 0), (dx / s, 0), (dx / s, dz / s), (0, dz / s)))
+        self.quad(block, material, ((x, Y, z), (x, y, z), (x, y, Z), (x, Y, Z)),
+                  ((0, 0), (dy / s, 0), (dy / s, dz / s), (0, dz / s)))
+        self.quad(block, material, ((X, y, z), (X, Y, z), (X, Y, Z), (X, y, Z)),
+                  ((0, 0), (dy / s, 0), (dy / s, dz / s), (0, dz / s)))
+        self.quad(block, material, ((x, y, Z), (X, y, Z), (X, Y, Z), (x, Y, Z)),
+                  ((0, 0), (dx / s, 0), (dx / s, dy / s), (0, dy / s)))
+
+    def mansard_roof(self, block, material, x1, y1, x2, y2, z_base, z_top, inset):
+        """Sloped mansard / hipped roof cap strictly within [x1,x2]x[y1,y2]."""
+        ix = min(inset, (x2 - x1) * 0.38)
+        iy = min(inset, (y2 - y1) * 0.38)
+        tx1, ty1, tx2, ty2 = x1 + ix, y1 + iy, x2 - ix, y2 - iy
+        s = 2.4
+        dx, dy, dz = (x2 - x1) / s, (y2 - y1) / s, math.hypot(inset, z_top - z_base) / s
+        self.quad(block, material, ((x1, y1, z_base), (x2, y1, z_base), (tx2, ty1, z_top), (tx1, ty1, z_top)),
+                  ((0, 0), (dx, 0), (dx, dz), (0, dz)))
+        self.quad(block, material, ((x2, y2, z_base), (x1, y2, z_base), (tx1, ty2, z_top), (tx2, ty2, z_top)),
+                  ((0, 0), (dx, 0), (dx, dz), (0, dz)))
+        self.quad(block, material, ((x1, y2, z_base), (x1, y1, z_base), (tx1, ty1, z_top), (tx1, ty2, z_top)),
+                  ((0, 0), (dy, 0), (dy, dz), (0, dz)))
+        self.quad(block, material, ((x2, y1, z_base), (x2, y2, z_base), (tx2, ty2, z_top), (tx2, ty1, z_top)),
+                  ((0, 0), (dy, 0), (dy, dz), (0, dz)))
+        self.quad(block, "Roof", ((tx1, ty1, z_top), (tx2, ty1, z_top), (tx2, ty2, z_top), (tx1, ty2, z_top)))
 
     def save(self, stage, mats):
         triangles = 0
@@ -107,130 +189,413 @@ class Batch:
             mesh.CreateSubdivisionSchemeAttr("none")
             mesh.CreateDoubleSidedAttr(False)
             mesh.CreatePointsAttr(Vt.Vec3fArray(points))
-            mesh.CreateNormalsAttr(Vt.Vec3fArray.FromNumpy(np.asarray(normals,np.float32)))
+            mesh.CreateNormalsAttr(Vt.Vec3fArray.FromNumpy(np.asarray(normals, np.float32)))
             mesh.SetNormalsInterpolation("vertex")
-            mesh.CreateFaceVertexCountsAttr(Vt.IntArray([4] * (len(points)//4)))
+            mesh.CreateFaceVertexCountsAttr(Vt.IntArray([4] * (len(points) // 4)))
             mesh.CreateFaceVertexIndicesAttr(Vt.IntArray(range(len(points))))
             UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, "vertex").Set(
-                Vt.Vec2fArray.FromNumpy(np.asarray(uv,np.float32)))
+                Vt.Vec2fArray.FromNumpy(np.asarray(uv, np.float32)))
             UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mats[name])
-            triangles += len(points)//2
+            triangles += len(points) // 2
         return {"batches": len(self.data), "triangles": triangles}
+
+
+def subdivide_parcel(item, index, family, backdrop=False):
+    """Subdivide wide parcels into distinct adjacent townhouses/buildings strictly inside the original parcel."""
+    if backdrop or family in ("works", "depot", "clinic", "transit"):
+        return [item]
+    w = item["x2"] - item["x1"]
+    d = item["z2"] - item["z1"]
+    split_x = w >= d
+    span = w if split_x else d
+    min_sub = 7.2 if family == "oldtown" else 8.8
+    if span < min_sub * 1.85:
+        return [item]
+    count = 3 if span >= min_sub * 2.85 else 2
+    subs = []
+    # Small deterministic uneven split ratios for organic rhythm
+    weights = [0.85 + ((_hash(index, k, 11) % 30) / 100.0) for k in range(count)]
+    total = sum(weights)
+    cursor = item["x1"] if split_x else item["z1"]
+    base_floors = item.get("floors", max(2, min(7, round(item["height"] / 3.2))))
+    for k in range(count):
+        seg = span * weights[k] / total
+        nxt = (item["x2"] if split_x else item["z2"]) if k == count - 1 else cursor + seg
+        h_var = ((_hash(index, k, 29) % 3) - 1)  # -1, 0, +1 floor variation
+        floors = max(2, min(8 if family == "office" else 6, base_floors + h_var))
+        ground_h = 3.55 + ((_hash(index, k, 41) % 5) * 0.10)
+        floor_h = 3.05 + ((_hash(index, k, 53) % 4) * 0.08)
+        sub = dict(item)
+        if split_x:
+            sub["x1"], sub["x2"] = cursor, nxt
+        else:
+            sub["z1"], sub["z2"] = cursor, nxt
+        sub["floors"] = floors
+        sub["height"] = ground_h + (floors - 1) * floor_h
+        sub["subIndex"] = k
+        subs.append(sub)
+        cursor = nxt
+    return subs
 
 
 def building(batch, item, index, family, backdrop=False):
     x1, x2, y1, y2 = item["x1"], item["x2"], -item["z2"], -item["z1"]
-    width, depth = x2-x1, y2-y1
-    floors = item.get("floors", max(1, min(7, round(item["height"]/3.2))))
-    height = item["height"]
-    ground_floor = min(height,3.5)
-    floor_height = (height-ground_floor)/max(1,floors-1)
-    bay_width, window_inset, sill, _ = FAMILIES.get(family,FAMILIES['boulevard'])
+    width, depth = x2 - x1, y2 - y1
+    if width < 1.5 or depth < 1.5:
+        return
+    sub_idx = item.get("subIndex", 0)
+    seed_id = index * 17 + sub_idx * 5
+    h0 = _hash(seed_id, 1)
+    h1 = _hash(seed_id, 2)
+    h2 = _hash(seed_id, 3)
+
+    bay_width, window_inset, sill, _, style_tag = FAMILIES.get(family, FAMILIES["boulevard"])
+    palette = FAMILY_PALETTES.get(family, FAMILY_PALETTES["boulevard"])
+    wall = palette[h0 % len(palette)]
+    # Ground floor plinth material often contrasts with upper floors (classic stone/brick base)
+    ground_wall = "Stone" if style_tag in ("mixed", "historic", "collegiate", "coastal", "modern", "civic") else (
+        "Concrete" if style_tag == "office" else ("Brick" if wall == "Corrugated" else wall))
+    trim_mat = "Metal" if style_tag in ("office", "industrial") else "Trim"
+    glass_mat = "GlassOffice" if style_tag in ("office", "civic", "modern") else "Glass"
+    awning = AWNINGS[h1 % len(AWNINGS)]
+
+    floors = item.get("floors", max(1, min(8, round(item["height"] / 3.2))))
+    height = float(item["height"])
+    ground_floor = min(height, 3.65 if item.get("storefront", False) else 3.45)
+    floor_height = (height - ground_floor) / max(1, floors - 1)
     block = item.get("block", index)
-    wall = "Brick" if item.get("facade", "brick" if index%3 else "stone") in ("brick", "industrial") else "Plaster"
-    awning = "AwningRed" if index%3 else "AwningGreen"
-    sides = (((x1,y1),(1,0),(0,-1),width), ((x2,y1),(0,1),(1,0),depth),
-             ((x2,y2),(-1,0),(0,1),width), ((x1,y2),(0,-1),(-1,0),depth))
+
+    use_mansard = (not backdrop or h2 % 3 == 0) and (
+        (style_tag in ("historic", "collegiate", "residential", "coastal") and floors <= 5)
+        or (style_tag in ("mixed", "market") and h2 % 3 == 0 and floors <= 5)
+    )
+    is_office = style_tag == "office"
+    is_industrial = style_tag == "industrial"
+    has_balconies = (not backdrop) and style_tag in ("mixed", "historic", "market", "coastal", "residential") and (h1 % 2 == 0)
+    has_louvers = (not backdrop) and style_tag in ("modern", "civic", "office") and (h2 % 2 == 0)
+
+    sides = (
+        ((x1, y1), (1, 0), (0, -1), width),
+        ((x2, y1), (0, 1), (1, 0), depth),
+        ((x2, y2), (-1, 0), (0, 1), width),
+        ((x1, y2), (0, -1), (-1, 0), depth),
+    )
+
     for side, (origin, tangent, normal, span) in enumerate(sides):
-        def point(u, h, recess=0):
-            return (origin[0]+tangent[0]*u-normal[0]*recess,
-                    origin[1]+tangent[1]*u-normal[1]*recess, h)
+        def point(u, h, recess=0.0):
+            return (
+                origin[0] + tangent[0] * u - normal[0] * recess,
+                origin[1] + tangent[1] * u - normal[1] * recess,
+                h,
+            )
 
-        def panel(mat, u, U, h, H, recess=0, uv=None):
-            batch.quad(block, mat, (point(u,h,recess),point(U,h,recess),point(U,H,recess),point(u,H,recess)),
-                       uv if uv is not None else ((u/2,h/2),(U/2,h/2),(U/2,H/2),(u/2,H/2)))
+        def panel(mat, u, U, h, H, recess=0.0, uv=None, scale=2.2):
+            if U - u < 1e-4 or H - h < 1e-4:
+                return
+            batch.quad(
+                block, mat,
+                (point(u, h, recess), point(U, h, recess), point(U, H, recess), point(u, H, recess)),
+                uv if uv is not None else ((u / scale, h / scale), (U / scale, h / scale),
+                                           (U / scale, H / scale), (u / scale, H / scale)),
+            )
 
-        def rim(u,U,h,H):
-            panel("Metal",u-.045,u+.025,h-.045,H+.045,-.035)
-            panel("Metal",U-.025,U+.045,h-.045,H+.045,-.035)
-            panel("Metal",u,U,h-.045,h+.025,-.035)
-            panel("Metal",u,U,H-.025,H+.045,-.035)
-            batch.quad(block,"Stone",(point(u-.09,h-.10,-.14),point(U+.09,h-.10,-.14),
-                point(U+.09,h-.10,.18),point(u-.09,h-.10,.18)))
-            # Window reveals make the facade read as solid masonry at glancing angles.
-            for a, reverse in ((u,True),(U,False)):
-                points=(point(a,h,0),point(a,H,0),point(a,H,.18),point(a,h,.18))
-                batch.quad(block,wall,points[::-1] if reverse else points)
+        def box_face(mat, u, U, h, H, r_front, r_back):
+            """Draw a shallow projecting/recessed architectural molding box on this wall face."""
+            panel(mat, u, U, h, H, r_front)
+            # Top & bottom faces
+            batch.quad(block, mat, (point(u, H, r_front), point(U, H, r_front), point(U, H, r_back), point(u, H, r_back)))
+            batch.quad(block, mat, (point(u, h, r_back), point(U, h, r_back), point(U, h, r_front), point(u, h, r_front)))
+            # Left & right returns
+            batch.quad(block, mat, (point(u, h, r_back), point(u, h, r_front), point(u, H, r_front), point(u, H, r_back)))
+            batch.quad(block, mat, (point(U, h, r_front), point(U, h, r_back), point(U, H, r_back), point(U, H, r_front)))
 
-        bays = max(1, round(span/bay_width))
-        step = span/bays
+        def window_frame(u, U, h, H, depth_recess=0.18, frame_mat="Metal", w_mat=wall, add_lintel=True):
+            # Outer perimeter frame recessed slightly into reveal
+            ft = 0.048
+            panel(frame_mat, u, u + ft, h, H, depth_recess - 0.04)
+            panel(frame_mat, U - ft, U, h, H, depth_recess - 0.04)
+            panel(frame_mat, u, U, h, h + ft, depth_recess - 0.04)
+            panel(frame_mat, u, U, H - ft, H, depth_recess - 0.04)
+            # Window masonry reveals (left, right, top soffit, bottom sill)
+            batch.quad(block, w_mat, (point(u, h, 0), point(u, h, depth_recess), point(u, H, depth_recess), point(u, H, 0)))
+            batch.quad(block, w_mat, (point(U, h, depth_recess), point(U, h, 0), point(U, H, 0), point(U, H, depth_recess)))
+            batch.quad(block, w_mat, (point(u, H, depth_recess), point(U, H, depth_recess), point(U, H, 0), point(u, H, 0)))
+            # Projecting stone sill
+            box_face("Trim", u - 0.08, U + 0.08, h - 0.09, h + 0.01, -0.075, depth_recess)
+            # Projecting lintel header on classic/historic/mixed/collegiate facades
+            if add_lintel and not is_office:
+                box_face("Trim", u - 0.07, U + 0.07, H, H + 0.13, -0.055, 0.0)
+
+        bays = max(1, round(span / bay_width))
+        step = span / bays
+
+        # Subtle corner pilasters / vertical fins framing the building edges
+        if not backdrop and span > 4.2 and not is_industrial:
+            pil_w = 0.28 if is_office else 0.34
+            box_face(ground_wall if style_tag == "collegiate" else trim_mat, 0.0, pil_w, 0.0, height, -0.04, 0.0)
+            box_face(ground_wall if style_tag == "collegiate" else trim_mat, span - pil_w, span, 0.0, height, -0.04, 0.0)
+
+        # Vertical rainwater downspout near one corner on realistic facades
+        if not backdrop and (side + h0) % 2 == 0 and span > 5.0:
+            dx = 0.24
+            box_face("Metal", dx - 0.035, dx + 0.035, 0.08, height - 0.12, -0.08, -0.01)
+
         for floor in range(floors):
-            lo = 0 if floor == 0 else ground_floor+(floor-1)*floor_height
-            hi = ground_floor if floor == 0 else lo+floor_height
+            lo = 0.0 if floor == 0 else ground_floor + (floor - 1) * floor_height
+            hi = ground_floor if floor == 0 else lo + floor_height
+            cur_wall = ground_wall if floor == 0 else wall
+
             for bay in range(bays):
-                a, b = bay*step, (bay+1)*step
-                is_shop = floor == 0 and not backdrop and item.get("storefront", True)
-                is_loading = family in ('works','depot') and floor==0 and side==0 and step>2.8
-                u,U = a+(.18 if is_shop else window_inset), b-(.18 if is_shop else window_inset)
-                h,H = lo+(.22 if is_shop else .06 if is_loading else sill), hi-(.62 if is_shop else .55)
-                if U-u < .4 or H-h < .35:
-                    panel(wall,a,b,lo,hi)
-                    continue
-                panel("Stone" if floor==0 else wall,a,b,lo,h)
-                panel(wall,a,b,H,hi)
-                panel(wall,a,u,h,H)
-                panel(wall,U,b,h,H)
-                rim(u,U,h,H)
+                a, b = bay * step, (bay + 1) * step
+                is_shop = floor == 0 and not backdrop and bool(item.get("storefront", True))
+                is_loading = is_industrial and floor == 0 and side in (0, 2) and step > 2.6 and (bay % 2 == 0)
+                is_lobby = (is_office or style_tag in ("civic", "modern")) and floor == 0 and not backdrop and not is_shop and (bay == bays // 2)
+                is_door_bay = is_shop and (bay == bays // 2) and (bays >= 2)
+
                 if is_shop:
-                    tile = (index+bay+side)%4
-                    tx,ty = (tile%2)*.5, (1-tile//2)*.5
-                    room_depth=1.1
-                    panel("Interior",u,U,h,H,room_depth,
-                          ((tx+.008,ty+.008),(tx+.492,ty+.008),(tx+.492,ty+.492),(tx+.008,ty+.492)))
-                    batch.quad(block,"Stone",(point(u,h,.18),point(U,h,.18),
-                        point(U,h,room_depth),point(u,h,room_depth)))
-                    batch.quad(block,"Plaster",(point(u,H,room_depth),point(U,H,room_depth),
-                        point(U,H,.18),point(u,H,.18)))
-                    batch.quad(block,"Plaster",(point(u,h,.18),point(u,h,room_depth),
-                        point(u,H,room_depth),point(u,H,.18)))
-                    batch.quad(block,"Plaster",(point(U,h,room_depth),point(U,h,.18),
-                        point(U,H,.18),point(U,H,room_depth)))
-                    panel("Metal",(u+U)/2-.028,(u+U)/2+.028,h,H,.22)
-                    if bay%2==0:
-                        panel("Signs",a+.18,b-.18,hi-.25,hi-.04,-.07,
-                            ((tx+.008,ty+.008),(tx+.492,ty+.008),(tx+.492,ty+.492),(tx+.008,ty+.492)))
-                    # Physical fabric awning, fascia and a restrained sign panel.
-                    batch.quad(block,awning,(point(a+.04,H+.35,-.02),point(b-.04,H+.35,-.02),
-                        point(b-.04,H+.17,-.67),point(a+.04,H+.17,-.67)))
-                    panel(awning,a+.04,b-.04,H+.01,H+.17,-.67)
+                    u, U = a + 0.22, b - 0.22
+                    h = lo + (0.04 if is_door_bay else 0.54)
+                    H = hi - 0.72
+                elif is_lobby:
+                    u, U = a + 0.24, b - 0.24
+                    h, H = lo + 0.04, hi - 0.48
                 elif is_loading:
-                    panel('Metal',u,U,h,H,.15)
-                    for seam in np.arange(h+.18,H,.23):
-                        panel('Trim',u,U,seam,seam+.018,.13)
+                    u, U = a + 0.32, b - 0.32
+                    h, H = lo + 0.04, hi - 0.55
+                elif is_office:
+                    u, U = a + 0.14, b - 0.14
+                    h, H = lo + 0.36, hi - 0.38
                 else:
-                    lit = (bay+floor*3+index+side)%7 == 0
-                    panel("GlassLit" if lit else "Glass",u,U,h,H,.15)
-                    panel("Metal",(u+U)/2-.022,(u+U)/2+.022,h,H,.13)
-                    if (bay+index)%3 == 1:
-                        for h0 in (h+.27,h+.48,h+.69):
-                            panel("Trim",u,U,h0,h0+.025,.12)
-            panel("Trim",0,span,hi-.08,hi+.025,-.055)
-        panel("Stone",0,span,0,.16,-.04)
-        panel("Trim",-.08,span+.08,height-.08,height+.18,-.10)
-    batch.box(block,"Roof",(x1+.07,y1+.07,height-.06),(x2-.07,y2-.07,height+.04))
-    if min(width,depth)>6:
-        batch.box(block,"Metal",(x1+1.0,y1+1.0,height+.04),(x1+1.75,y1+1.65,height+.68))
+                    u, U = a + window_inset, b - window_inset
+                    h = lo + (0.28 if (has_balconies and floor >= 1 and (bay + floor) % 2 == 0) else sill)
+                    H = hi - 0.50
+
+                if U - u < 0.45 or H - h < 0.45:
+                    panel(cur_wall, a, b, lo, hi)
+                    continue
+
+                # Surrounding masonry wall sections
+                panel("Stone" if floor == 0 else cur_wall, a, b, lo, h)
+                panel(cur_wall, a, b, H, hi)
+                panel(cur_wall, a, u, h, H)
+                panel(cur_wall, U, b, h, H)
+
+                if is_shop:
+                    # Solid stone bulkhead plinth + pilaster capitals + crisp shopframe
+                    box_face("Stone", a, b, lo, lo + 0.18, -0.045, 0.0)
+                    # Shallow, realistic display recess (0.34m) with dark charcoal lining (no gaping beige box!)
+                    room_depth = 0.34
+                    tile = (_hash(seed_id, bay // 2, side) % 4)
+                    tx, ty = (tile % 2) * 0.5, (1 - tile // 2) * 0.5
+
+                    # Dark interior side/top/floor recess walls
+                    batch.quad(block, "InteriorWall", (point(u, h, 0.0), point(u, h, room_depth), point(u, H, room_depth), point(u, H, 0.0)))
+                    batch.quad(block, "InteriorWall", (point(U, h, room_depth), point(U, h, 0.0), point(U, H, 0.0), point(U, H, room_depth)))
+                    batch.quad(block, "InteriorWall", (point(u, H, room_depth), point(U, H, room_depth), point(U, H, 0.0), point(u, H, 0.0)))
+                    batch.quad(block, "Stone", (point(u, h, 0.0), point(U, h, 0.0), point(U, h, room_depth), point(u, h, room_depth)))
+
+                    # Warm recessed interior ceiling cove strip (emissive warm light spill!)
+                    panel("ShopCove", u + 0.08, U - 0.08, H - 0.09, H - 0.02, room_depth - 0.04)
+
+                    if is_door_bay:
+                        # Recessed glazed shop entrance door with transom light & brass handles
+                        panel("Interior", u + 0.04, U - 0.04, h + 0.24, H - 0.04, room_depth,
+                              ((tx + 0.06, ty + 0.02), (tx + 0.44, ty + 0.02), (tx + 0.44, ty + 0.48), (tx + 0.06, ty + 0.48)))
+                        # Door kickplate & stiles
+                        panel("Metal", u, U, h, h + 0.26, room_depth - 0.03)
+                        panel("Metal", u, u + 0.07, h, H, room_depth - 0.03)
+                        panel("Metal", U - 0.07, U, h, H, room_depth - 0.03)
+                        panel("Metal", u, U, H - 0.52, H - 0.45, room_depth - 0.03)  # Transom bar
+                        mid = (u + U) * 0.5
+                        panel("Metal", mid - 0.04, mid + 0.04, h, H - 0.45, room_depth - 0.03)
+                        # Brass vertical pull handles
+                        box_face("Brass", mid - 0.11, mid - 0.085, h + 0.92, h + 1.32, room_depth - 0.08, room_depth - 0.03)
+                        box_face("Brass", mid + 0.085, mid + 0.11, h + 0.92, h + 1.32, room_depth - 0.08, room_depth - 0.03)
+                    else:
+                        # Boutique display window with subtle mullions
+                        panel("Interior", u, U, h, H, room_depth,
+                              ((tx + 0.008, ty + 0.008), (tx + 0.492, ty + 0.008),
+                               (tx + 0.492, ty + 0.492), (tx + 0.008, ty + 0.492)))
+                        # Crisp architectural metal perimeter + slim vertical mullions
+                        frame_m = "Brass" if style_tag == "historic" else "Metal"
+                        panel(frame_m, u, u + 0.045, h, H, 0.06)
+                        panel(frame_m, U - 0.045, U, h, H, 0.06)
+                        panel(frame_m, u, U, h, h + 0.045, 0.06)
+                        panel(frame_m, u, U, H - 0.045, H, 0.06)
+                        if U - u > 1.7:
+                            mid = (u + U) * 0.5
+                            panel(frame_m, mid - 0.022, mid + 0.022, h, H, 0.07)
+                        # Horizontal transom bar near top of display window
+                        panel(frame_m, u, U, H - 0.42, H - 0.38, 0.07)
+
+                    # Architectural shopfront fascia band + signage
+                    box_face("Metal", a + 0.04, b - 0.04, hi - 0.56, hi - 0.12, -0.055, 0.0)
+                    if bay % 2 == 0 and (b - a) > 1.8:
+                        sign_tile = (_hash(seed_id, bay // 2, 7) % 4)
+                        stx, sty = (sign_tile % 2) * 0.5, (1 - sign_tile // 2) * 0.5
+                        panel("Signs", a + 0.22, b - 0.22, hi - 0.50, hi - 0.18, -0.068,
+                              ((stx + 0.01, sty + 0.01), (stx + 0.49, sty + 0.01),
+                               (stx + 0.49, sty + 0.49), (stx + 0.01, sty + 0.49)))
+
+                    # Angled canvas awning (on non-door commercial bays for realistic varied rhythm)
+                    if not is_door_bay and (_hash(seed_id, side, 19) % 3 != 0):
+                        top_z, front_z, proj = H + 0.28, H - 0.02, -0.78
+                        # Sloped top fabric
+                        batch.quad(block, awning, (point(a + 0.05, top_z, -0.02), point(b - 0.05, top_z, -0.02),
+                                                   point(b - 0.05, front_z, proj), point(a + 0.05, front_z, proj)))
+                        # Underside of awning (so looking up from robot camera doesn't see invisible backface!)
+                        batch.quad(block, awning, (point(a + 0.05, front_z, proj), point(b - 0.05, front_z, proj),
+                                                   point(b - 0.05, top_z, -0.02), point(a + 0.05, top_z, -0.02)))
+                        # Front hanging valance
+                        panel(awning, a + 0.05, b - 0.05, front_z - 0.18, front_z, proj)
+                        # Side triangular gussets (approximated as clean vertical side panels)
+                        batch.quad(block, awning, (point(a + 0.05, front_z, proj), point(a + 0.05, front_z, -0.02),
+                                                   point(a + 0.05, top_z, -0.02), point(a + 0.05, front_z + 0.04, proj)))
+                        batch.quad(block, awning, (point(b - 0.05, front_z, -0.02), point(b - 0.05, front_z, proj),
+                                                   point(b - 0.05, front_z + 0.04, proj), point(b - 0.05, top_z, -0.02)))
+
+                elif is_lobby:
+                    window_frame(u, U, h, H, depth_recess=0.26, frame_mat="Metal", w_mat=cur_wall, add_lintel=False)
+                    panel("GlassOffice", u, U, h, H, 0.24)
+                    mid = (u + U) * 0.5
+                    panel("Metal", mid - 0.035, mid + 0.035, h, H, 0.22)
+                    # Sleek cantilevered glass/steel entrance canopy
+                    box_face("Metal", a - 0.10, b + 0.10, H + 0.08, H + 0.22, -0.95, 0.0)
+                    panel("ShopCove", u + 0.15, U - 0.15, H + 0.04, H + 0.075, -0.55)
+
+                elif is_loading:
+                    window_frame(u, U, h, H, depth_recess=0.22, frame_mat="Metal", w_mat=cur_wall, add_lintel=False)
+                    panel("Corrugated", u, U, h, H, 0.20)
+                    for seam in np.arange(h + 0.24, H - 0.10, 0.28):
+                        panel("Metal", u, U, seam, seam + 0.022, 0.18)
+                    # Industrial steel rain hood over loading bay
+                    box_face("Metal", a + 0.06, b - 0.06, H + 0.06, H + 0.20, -0.68, 0.0)
+
+                else:
+                    recess = 0.12 if is_office else 0.18
+                    window_frame(u, U, h, H, depth_recess=recess, frame_mat="Metal", w_mat=cur_wall)
+                    panel(glass_mat, u, U, h, H, recess - 0.02)
+                    # Mullions & sash bars
+                    mid = (u + U) * 0.5
+                    panel("Metal", mid - 0.024, mid + 0.024, h, H, recess - 0.045)
+                    if not is_office and (H - h) > 1.15:
+                        transom = h + (H - h) * 0.68
+                        panel("Metal", u, U, transom - 0.02, transom + 0.02, recess - 0.045)
+                    if is_industrial:
+                        for bar_h in (h + (H - h) * 0.33, h + (H - h) * 0.66):
+                            panel("Metal", u, U, bar_h - 0.018, bar_h + 0.018, recess - 0.045)
+
+                    # Wrought-iron Juliet balcony railings on upper French windows
+                    if has_balconies and floor >= 1 and (bay + floor) % 2 == 0 and (H - h) > 1.35:
+                        bal_r = -0.26
+                        # Thin stone balcony floor slab
+                        box_face("Trim", u - 0.12, U + 0.12, h - 0.09, h + 0.01, bal_r - 0.02, 0.0)
+                        # Top & bottom horizontal iron bars
+                        box_face("Metal", u - 0.08, U + 0.08, h + 0.88, h + 0.92, bal_r, bal_r + 0.035)
+                        box_face("Metal", u - 0.08, U + 0.08, h + 0.06, h + 0.09, bal_r, bal_r + 0.035)
+                        # Vertical wrought-iron pickets
+                        for px in np.arange(u - 0.05, U + 0.06, 0.18):
+                            panel("Metal", px - 0.012, px + 0.012, h + 0.06, h + 0.90, bal_r)
+                        # Side return rails
+                        batch.quad(block, "Metal", (point(u - 0.08, h + 0.88, 0), point(u - 0.08, h + 0.88, bal_r),
+                                                    point(u - 0.08, h + 0.92, bal_r), point(u - 0.08, h + 0.92, 0)))
+                        batch.quad(block, "Metal", (point(U + 0.08, h + 0.88, bal_r), point(U + 0.08, h + 0.88, 0),
+                                                    point(U + 0.08, h + 0.92, 0), point(U + 0.08, h + 0.92, bal_r)))
+
+                    # Modern architectural brise-soleil sun-shading louvers
+                    elif has_louvers and floor >= 1:
+                        for lh in (H - 0.12, H - 0.28):
+                            box_face("Metal", u + 0.02, U - 0.02, lh, lh + 0.035, -0.14, 0.02)
+
+            # Floor stringcourse / belt molding (bolder above ground floor!)
+            if floor == 0:
+                box_face(trim_mat, -0.03, span + 0.03, hi - 0.10, hi + 0.06, -0.095, 0.0)
+            elif not is_office:
+                box_face(trim_mat, -0.01, span + 0.01, hi - 0.05, hi + 0.03, -0.045, 0.0)
+
+        # Ground-level continuous stone base plinth
+        box_face("Stone", -0.02, span + 0.02, 0.0, 0.22, -0.04, 0.0)
+        # Crowning roof cornice molding
+        cornice_proj = -0.16 if style_tag in ("mixed", "historic", "collegiate") else -0.08
+        box_face(trim_mat, -0.04, span + 0.04, height - 0.12, height + 0.16, cornice_proj, 0.0)
+
+    # Rooftop architecture: pitched mansard slate roof OR detailed flat parapet + mechanical penthouse
+    if use_mansard:
+        roof_h = min(2.4, max(1.2, min(width, depth) * 0.22))
+        batch.mansard_roof(block, "RoofSlate", x1 + 0.02, y1 + 0.02, x2 - 0.02, y2 - 0.02,
+                           height + 0.12, height + 0.12 + roof_h, inset=min(1.8, min(width, depth) * 0.24))
+    else:
+        # Raised parapet wall around roof perimeter + recessed roof deck
+        parapet_h = 0.58 if is_office else 0.42
+        pt = 0.28
+        batch.box(block, wall, (x1, y1, height), (x2, y1 + pt, height + parapet_h))
+        batch.box(block, wall, (x1, y2 - pt, height), (x2, y2, height + parapet_h))
+        batch.box(block, wall, (x1, y1 + pt, height), (x1 + pt, y2 - pt, height + parapet_h))
+        batch.box(block, wall, (x2 - pt, y1 + pt, height), (x2, y2 - pt, height + parapet_h))
+        # Coping stone on top of parapet
+        batch.box(block, trim_mat, (x1 - 0.03, y1 - 0.03, height + parapet_h),
+                  (x2 + 0.03, y1 + pt + 0.03, height + parapet_h + 0.09))
+        batch.box(block, trim_mat, (x1 - 0.03, y2 - pt - 0.03, height + parapet_h),
+                  (x2 + 0.03, y2 + 0.03, height + parapet_h + 0.09))
+        batch.box(block, trim_mat, (x1 - 0.03, y1 + pt, height + parapet_h),
+                  (x1 + pt + 0.03, y2 - pt, height + parapet_h + 0.09))
+        batch.box(block, trim_mat, (x2 - pt - 0.03, y1 + pt, height + parapet_h),
+                  (x2 + 0.03, y2 - pt, height + parapet_h + 0.09))
+        batch.quad(block, "Roof", ((x1 + pt, y1 + pt, height + 0.04), (x2 - pt, y1 + pt, height + 0.04),
+                                   (x2 - pt, y2 - pt, height + 0.04), (x1 + pt, y2 - pt, height + 0.04)))
+        # Rooftop mechanical penthouse / HVAC units / vents (break up flat rooflines!)
+        if min(width, depth) > 5.2:
+            px1 = x1 + width * 0.28
+            py1 = y1 + depth * 0.28
+            pw = min(3.2, width * 0.32)
+            pd = min(2.8, depth * 0.32)
+            ph = 1.15 if not is_office else 1.85
+            batch.box(block, "Concrete" if is_office else "Metal",
+                      (px1, py1, height + 0.04), (px1 + pw, py1 + pd, height + 0.04 + ph))
+            batch.box(block, "Metal",
+                      (px1 + pw + 0.35, py1 + 0.25, height + 0.04),
+                      (px1 + pw + 1.10, py1 + 0.95, height + 0.78))
 
 
 def build(stage, manifest):
     mats = materials(stage, {})
     batch = Batch()
-    family = manifest.get('districtFamily','boulevard')
-    setback = FAMILIES.get(family,FAMILIES['boulevard'])[3]
+    family = manifest.get("districtFamily", "boulevard")
+    setback = FAMILIES.get(family, FAMILIES["boulevard"])[3]
     for index, item in enumerate(manifest["districtBuildings"]):
-        building(batch, item, index, family)
+        for sub in subdivide_parcel(item, index, family, backdrop=False):
+            building(batch, sub, index, family, backdrop=False)
+
     bounds = manifest.get("districtBounds")
     if bounds:
-        # A coherent skyline closes the former empty horizon, with simple upper
-        # floors sharing the same materials and no duplicated high-poly kit.
-        for side in (-1, 1):
-            for along_x in (True, False):
-                first,last = (bounds["x1"],bounds["x2"]) if along_x else (bounds["z1"],bounds["z2"])
-                limit = (bounds["z1"] if side<0 else bounds["z2"]) if along_x else (bounds["x1"] if side<0 else bounds["x2"])
-                for i, along in enumerate(np.arange(first-8,last+8,15.5)):
-                    x,z = (along,limit+side*setback) if along_x else (limit+side*setback,along)
-                    floors = (2+i%2 if setback>=21 or family=='oldtown' else 3+i%3)
-                    item = {"x1":float(x-7.3),"x2":float(x+7.3),"z1":float(z-5.5),"z2":float(z+5.5),
-                            "height":3.5+(floors-1)*3.15,"floors":floors,"block":100+i+(0 if side<0 else 50)+(0 if along_x else 25)}
-                    building(batch,item,100+i,family,backdrop=True)
-    return batch.save(stage,mats)
+        # Two staggered skyline rings eliminate empty horizon cutoffs down every avenue
+        # while staying batched into compact block meshes for high FPS.
+        rings = ((setback, 0, 14.5, 1.0), (setback + 17.5, 7.0, 18.0, 1.45))
+        for ring_idx, (offset, phase, pitch, h_scale) in enumerate(rings):
+            for side in (-1, 1):
+                for along_x in (True, False):
+                    first, last = (bounds["x1"], bounds["x2"]) if along_x else (bounds["z1"], bounds["z2"])
+                    limit = (bounds["z1"] if side < 0 else bounds["z2"]) if along_x else (bounds["x1"] if side < 0 else bounds["x2"])
+                    for i, along in enumerate(np.arange(first - 18 + phase, last + 18, pitch)):
+                        hh = _hash(ring_idx * 97 + i, 1 if side > 0 else 2, 1 if along_x else 2)
+                        x, z = (along, limit + side * offset) if along_x else (limit + side * offset, along)
+                        if family in ("park", "waterfront", "oldtown"):
+                            floors = int(round((2 + (hh % 3)) * (1.0 if ring_idx == 0 else 1.3)))
+                        elif family == "office":
+                            floors = int(round((4 + (hh % 5)) * h_scale))
+                        else:
+                            floors = int(round((3 + (hh % 4)) * h_scale))
+                        half_w = pitch * 0.47
+                        half_d = 5.4 + (hh % 3) * 0.8
+                        if not along_x:
+                            half_w, half_d = half_d, half_w
+                        item = {
+                            "x1": float(x - half_w), "x2": float(x + half_w),
+                            "z1": float(z - half_d), "z2": float(z + half_d),
+                            "height": 3.5 + (floors - 1) * 3.15,
+                            "floors": floors,
+                            "storefront": False,
+                            "block": 200 + ring_idx * 100 + (0 if side < 0 else 50) + (0 if along_x else 25) + (i % 6),
+                        }
+                        building(batch, item, 300 + ring_idx * 100 + i, family, backdrop=True)
+    return batch.save(stage, mats)

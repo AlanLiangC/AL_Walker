@@ -23,15 +23,66 @@ def export(*args):
     return json.loads(result)
 
 
+SKY_HDRIS = {
+    "daylight": "kloofendal_48d_partly_cloudy_puresky.hdr",
+    "midday": "qwantani_noon_puresky.hdr",
+    "overcast": "overcast_soil_puresky.hdr",
+    "after-rain": "kloofendal_overcast_puresky.hdr",
+    "morning-mist": "kloofendal_misty_morning_puresky.hdr",
+    "golden-hour": "belfast_sunset_puresky.hdr",
+    "blue-hour": "qwantani_dusk_2_puresky.hdr",
+    "rainy-night": "qwantani_night_puresky.hdr",
+    "dry-night": "qwantani_moonrise_puresky.hdr",
+    "light-snow": "snow_field_puresky.hdr",
+}
+
+
+def resolve_look(environment, look):
+    if look:
+        return look
+    dom = environment["id"]
+    if dom in ("night", "storm-night"):
+        return "rainy-night"
+    if dom == "blizzard":
+        return "light-snow"
+    if dom == "fog":
+        return "morning-mist"
+    if dom in ("wet", "storm"):
+        return "after-rain"
+    return "daylight"
+
+
 def appearance(base, environment, look):
     weather = environment.get("weather") or {}
+    effective_look = resolve_look(environment, look)
     night = environment.get("night") if not look else look in ("blue-hour", "rainy-night", "dry-night")
-    wet = environment["wet"] if look not in ("after-rain", "rainy-night", "dry-night") else float(look != "dry-night")
-    snow = bool(weather.get("snow"))
-    overcast = bool(weather or wet or look in ("overcast", "morning-mist", "light-snow"))
-    style = {**base, "wetRoadRoughness": .68 - .55*wet, "dryRoadTint": .29*(1-wet),
-             "snowCoat": .82 if snow else .37 if look == "light-snow" else 0,
-             "sunIntensity": 0}
+    wet = environment["wet"] if look not in ("after-rain", "rainy-night", "dry-night", "daylight", "midday", "overcast", "golden-hour", "blue-hour", "morning-mist", "light-snow") else (
+        0.92 if look == "rainy-night" else 0.85 if look == "after-rain" else 0.0)
+    snow = bool(weather.get("snow")) if not look else (look == "light-snow")
+    snow_coat = 0.88 if (weather.get("snow") and not look) else 0.44 if (look == "light-snow" or snow) else 0.0
+    overcast = bool(weather or wet or effective_look in ("overcast", "after-rain", "morning-mist", "light-snow"))
+    rain = weather.get("rain", 0.78 if environment["id"] == "night" else 0)
+    if look == "rainy-night" and rain <= 0:
+        rain = 0.65
+    elif look == "light-snow" and rain <= 0:
+        rain = 0.55
+    elif look in ("daylight", "midday", "overcast", "after-rain", "morning-mist", "golden-hour", "blue-hour", "dry-night"):
+        rain = 0.0
+
+    puddle_cov = 0.72 if (rain > 0.3 and not snow) else (0.56 if wet > 0.3 else 0.0)
+    style = {
+        **base,
+        "effectiveLook": effective_look,
+        "domainId": environment["id"],
+        "skyHdri": SKY_HDRIS.get(effective_look, "kloofendal_48d_partly_cloudy_puresky.hdr"),
+        "wetness": float(wet),
+        "puddleCoverage": float(puddle_cov),
+        "rainIntensity": float(rain if not snow else 0.0),
+        "wetRoadRoughness": .68 - .55 * wet,
+        "dryRoadTint": .29 * (1 - wet),
+        "snowCoat": float(snow_coat),
+        "sunIntensity": 0,
+    }
     if not night:
         style.update(sky=[.70,.79,.93], skyIntensity=225 if overcast else 155, horizonIntensity=74,
                      streetlightIntensity=0, headlightIntensity=0,
@@ -39,20 +90,50 @@ def appearance(base, environment, look):
                      sunIntensity=0 if overcast else 800, sunAngle=1.2,
                      sunColor=[1.0,.92,.80], sunRotation=[42,-24,0])
         style["overcastSky"] = overcast
-    if look == "midday":
+    if effective_look == "midday":
         style.update(sunIntensity=1150, sunRotation=[17,-18,0])
-    elif look == "golden-hour":
+    elif effective_look == "golden-hour":
         style.update(sunIntensity=680, sunRotation=[74,-42,0], sunColor=[1.0,.65,.35], sunAngle=2.4)
-    elif look == "blue-hour":
+    elif effective_look == "blue-hour":
         style.update(sky=[.34,.51,.92], skyIntensity=13, horizonIntensity=2.5, streetlightIntensity=1600)
-    rain = weather.get("rain", .78 if environment["id"] == "night" else 0)
-    visibility = weather.get("visibility", 22 if look == "morning-mist" else 55 if wet else 0)
+    visibility = weather.get("visibility", 0)
+    if look == "morning-mist":
+        visibility = 28
+    elif look == "after-rain":
+        visibility = 70
+    elif look == "rainy-night":
+        visibility = 45
+    elif look == "light-snow":
+        visibility = 42
+    elif look in ("daylight", "midday", "overcast", "golden-hour", "blue-hour", "dry-night"):
+        visibility = 0
+    elif not visibility and wet:
+        visibility = 55
     if rain or visibility:
-        haze = [.102,.143,.215] if night else environment["haze"]
+        if effective_look == "morning-mist":
+            haze = [.76, .82, .88]
+            scatter = 0.80 if environment["id"] != "fog" else 0.94
+            start_dist = 4.5 if environment["id"] != "fog" else 1.5
+            visibility = min(visibility or 22, 18 if environment["id"] != "fog" else 7.5)
+        elif effective_look == "light-snow":
+            haze = [.82, .87, .93]
+            scatter = 0.56 if environment["id"] != "blizzard" else 0.88
+            start_dist = 10.0 if environment["id"] != "blizzard" else 2.5
+            visibility = min(visibility or 36, 36 if environment["id"] != "blizzard" else 10.5)
+        elif night:
+            haze = [.09, .12, .19]
+            scatter = weather.get("scatter", 0.45 if rain else 0.24)
+            start_dist = 6.0
+        else:
+            haze = environment["haze"]
+            scatter = weather.get("scatter", 0.34)
+            start_dist = 2.0 if environment["id"] == "fog" else 10.0
         style["atmosphere"] = {
             "visibility": visibility or 55,
-            "scatter": weather.get("scatter", .40 if look == "morning-mist" else .16),
-            "rain": rain, "snow": snow, "wind": weather.get("wind", .03), "haze": haze,
+            "scatter": scatter,
+            "startDistance": start_dist,
+            "heightFalloff": 0.020 if effective_look == "morning-mist" else 0.018,
+            "rain": rain, "snow": snow, "wind": weather.get("wind", .05 if rain else .02), "haze": haze,
         }
     return style
 

@@ -300,13 +300,12 @@ export function urbanMesh(layout,{ groundedMarkings=false,signMesh,semantic=fals
       mesh.flat(building.x1-.46,building.z1-.46,building.x2+.46,building.z2+.46,-.017,'#a8a493',m.paving);
     }
     if (pavedBlock) for (const {x,z,scale:s} of layout.trees) {
-      // Keep planted soil around existing trees; navigation and colliders use
-      // the original layout. These borders share the existing static mesh.
-      const r=.72*s;
-      mesh.flat(x-r,z-r,x+r,z+r,-.031,'#5d6c4b',m.grass);
+      // Keep planted soil & cast-iron curb border around existing trees; navigation and colliders unchanged.
+      const r=.76*s;
+      mesh.flat(x-r,z-r,x+r,z+r,-.031,'#3e4633',m.grass);
       for (const side of [-1,1]) {
-        mesh.block(x-r-.06,-.04,z+side*r-.045,x+r+.06,.025,z+side*r+.045,'#918e82',m.concrete);
-        mesh.block(x+side*r-.045,-.04,z-r,x+side*r+.045,.025,z+r,'#918e82',m.concrete);
+        mesh.block(x-r-.07,-.04,z+side*r-.05,x+r+.07,.045,z+side*r+.05,'#4c5052',m.concrete);
+        mesh.block(x+side*r-.05,-.04,z-r,x+side*r+.05,.045,z+r,'#4c5052',m.concrete);
       }
     }
   }
@@ -324,7 +323,17 @@ export function urbanMesh(layout,{ groundedMarkings=false,signMesh,semantic=fals
   for (const c of layout.crossings) crossingPaint(mesh,c,roads.find(r=>r.id===c.road),groundedMarkings);
   if (streetKit) for (const road of roads) curbside(mesh,road,layout);
   mark(label.terrain);
-  for (const water of layout.water) paint(mesh,water,-.013,'#4b7483',m.water);
+  for (const water of layout.water) {
+    paint(mesh,water,-.024,'#224a59',m.water);
+    if (streetKit) {
+      // Sleek granite promenade coping along water edges (inside water footprint so traversability is unchanged)
+      const c=.26;
+      mesh.block(water.x1,-.04,water.z1,water.x2,.07,water.z1+c,'#9c9990',m.concrete);
+      mesh.block(water.x1,-.04,water.z2-c,water.x2,.07,water.z2,'#9c9990',m.concrete);
+      mesh.block(water.x1,-.04,water.z1,water.x1+c,.07,water.z2,'#9c9990',m.concrete);
+      mesh.block(water.x2-c,-.04,water.z1,water.x2,.07,water.z2,'#9c9990',m.concrete);
+    }
+  }
   mark(label.sidewalk);
   for (const area of layout.restricted) paint(mesh,area,-.004,'#b9856a',m.concrete);
   mark(label.building);

@@ -169,18 +169,90 @@ def district_materials(stage, road_roughness, look):
 def adapt_stage(target, bundle, style, storefronts, district_look=None, texture_cache=None):
     stage = Usd.Stage.Open(str(target))
     profiles = []
+    effective_look = style.get("effectiveLook", "daylight")
+    wet = float(style.get("wetness", max(0.0, min(1.0, (.68 - style["wetRoadRoughness"]) / .55))))
+    puddle = float(style.get("puddleCoverage", 0.55 if wet > 0.3 else 0.0))
+    rain_int = float(style.get("rainIntensity", 0.0))
+    snow_coat = float(style.get("snowCoat", 0.0))
+    is_night = bool(style.get("headlightIntensity"))
+    is_dusk = effective_look in ("blue-hour", "golden-hour")
+
+    # Calibrated emission values matched to camera EV100 (daylight ISO 320 vs night ISO 1600)
+    if effective_look in ("rainy-night", "dry-night"):
+        interior_emit = 1.55
+        window_glow = 4.20
+        lamp_glow = 36.0
+    elif effective_look == "blue-hour":
+        interior_emit = 1.65
+        window_glow = 3.40
+        lamp_glow = 26.0
+    elif effective_look == "golden-hour":
+        interior_emit = 7.5
+        window_glow = 1.2
+        lamp_glow = 2.0
+    elif effective_look in ("overcast", "after-rain", "morning-mist", "light-snow"):
+        interior_emit = 9.5
+        window_glow = 0.0
+        lamp_glow = 0.0
+    else:
+        interior_emit = 12.0
+        window_glow = 0.0
+        lamp_glow = 0.0
+
     if bundle.get("districtDesign"):
-        profiles.extend({"path": "/UrbanMaterials/" + name, "kind": "texture-only"}
-                        for name in ("Brick", "Plaster", "Signs"))
-        profiles.append({"path": "/UrbanMaterials/Interior", "kind": "interior",
-                         "emission": 2.0 if style["headlightIntensity"] else 20.0})
+        wall_specs = (
+            ("Brick",      [1.00, 0.94, 0.90], 0.84, 0.0),
+            ("BrickRed",   [0.74, 0.36, 0.24], 0.82, 0.0),
+            ("Concrete",   [0.92, 0.92, 0.91], 0.84, 0.0),
+            ("Plaster",    [1.00, 0.97, 0.92], 0.82, 0.0),
+            ("Stone",      [0.96, 0.93, 0.88], 0.78, 0.0),
+            ("Corrugated", [0.82, 0.86, 0.90], 0.54, 0.42),
+            ("RoofSlate",  [0.09, 0.11, 0.15], 0.64, 0.08),
+            ("Trim",       [0.98, 0.96, 0.91], 0.74, 0.0),
+        )
+        for name, tint, rough, metal in wall_specs:
+            profiles.append({
+                "path": "/UrbanMaterials/" + name,
+                "kind": "urban-wall",
+                "tint": tint,
+                "roughness": rough,
+                "metallic": metal,
+                "wetness": wet,
+                "snowWeight": snow_coat,
+            })
+        profiles.append({"path": "/UrbanMaterials/Signs", "kind": "texture-only"})
+        profiles.append({"path": "/UrbanMaterials/Interior", "kind": "interior", "emission": interior_emit})
+        profiles.append({
+            "path": "/UrbanMaterials/Glass", "kind": "glass",
+            "tint": [0.032, 0.048, 0.062], "nightGlow": window_glow, "officeMode": 0.0, "roughness": 0.055,
+        })
+        profiles.append({
+            "path": "/UrbanMaterials/GlassOffice", "kind": "glass",
+            "tint": [0.042, 0.072, 0.098], "nightGlow": window_glow * 1.15, "officeMode": 1.0, "roughness": 0.042,
+        })
+        profiles.append({
+            "path": "/UrbanMaterials/GlassLit", "kind": "glass",
+            "tint": [0.055, 0.050, 0.040], "nightGlow": max(window_glow, 1.8 if is_dusk or is_night else 0.0),
+            "officeMode": 0.0, "roughness": 0.065,
+        })
+        # Adjust ShopCove emissive intensity cleanly for day vs night EV
+        cove = UsdShade.Shader.Get(stage, "/UrbanMaterials/ShopCove/Surface")
+        if cove:
+            cove_em = cove.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f)
+            if is_night:
+                cove_em.Set(Gf.Vec3f(3.8, 2.5, 1.15))
+            elif effective_look == "blue-hour":
+                cove_em.Set(Gf.Vec3f(5.0, 3.2, 1.4))
+            else:
+                cove_em.Set(Gf.Vec3f(14.0, 10.5, 6.0))
+
     people = Path(__file__).resolve().parents[2] / "assets/visual/people/manifest.json"
     street_manifest = json.loads((people.parents[1] / "street-kit/manifest.json").read_text())
     if people.is_file():
         avatars = json.loads(people.read_text())["avatars"]
-        for variety in range(4):
+        for variety in range(len(avatars)):
             profiles.extend({"path": f"/Library/People{variety}/_materials/" + material, "kind": "texture-only"}
-                            for material in avatars[variety % len(avatars)].get("materials", ()))
+                            for material in avatars[variety].get("materials", ()))
     for index, _ in enumerate(bundle["storefronts"]):
         source = storefronts[index % len(storefronts)]
         storefront = stage.OverridePrim(f"/World/Storefronts/B{index}")
@@ -191,36 +263,73 @@ def adapt_stage(target, bundle, style, storefronts, district_look=None, texture_
         if texture_cache is not None:
             decode_district_textures(stage, texture_cache)
         profiles.extend(district_materials(stage, style["wetRoadRoughness"], district_look or {}))
-    if bundle.get("streetAssets") and not style.get("snowCoat"):
-        wet = max(0.0, min(1.0, (.68 - style["wetRoadRoughness"]) / .55))
-        center = .72 * (1 - wet) + .16 * wet
-        for surface in (2, 28):
-            profiles.append({"path": f"/Materials/Surface_{surface}", "kind": "paving", "tint": [1, 1, 1],
-                             "roughnessLow": max(.04, center - .08), "roughnessHigh": min(.92, center + .12)})
-    elif bundle.get("streetAssets"):
-        for surface, coverage in ((1, .48), (2, .72), (3, 1), (28, .72)):
-            profiles.append({"path": f"/Materials/Surface_{surface}", "kind": "snow", "tint": [1, 1, 1],
-                             "snowWeight": style["snowCoat"] * coverage})
+    if bundle.get("streetAssets"):
+        # Unified physical ground/paving/grass/water shaders across ALL synthetic layouts!
+        # Surface_1 (asphalt), Surface_2 (sidewalk pavers), Surface_28 (brick street), Surface_4 (curbs/concrete)
+        ground_specs = (
+            (1,  [0.88, 0.90, 0.93], 0.56, 0.84, 0.52, 1.00),  # asphalt road: deepest puddles, lighter snow (traffic tracks)
+            (2,  [1.00, 1.00, 0.99], 0.52, 0.80, 0.72, 0.78),  # concrete sidewalk pavers
+            (28, [0.98, 0.96, 0.94], 0.54, 0.82, 0.72, 0.72),  # brick paving
+            (4,  [0.95, 0.94, 0.92], 0.62, 0.86, 0.68, 0.35),  # curbs / concrete slabs
+        )
+        for surface, tint, r_lo, r_hi, snow_mul, pud_mul in ground_specs:
+            profiles.append({
+                "path": f"/Materials/Surface_{surface}",
+                "kind": "paving",
+                "tint": tint,
+                "roughnessLow": r_lo,
+                "roughnessHigh": r_hi,
+                "wetness": wet,
+                "puddleCoverage": puddle * pud_mul,
+                "rainIntensity": rain_int,
+                "snowWeight": snow_coat * snow_mul,
+            })
+        profiles.append({
+            "path": "/Materials/Surface_3",
+            "kind": "grass",
+            "tint": [1, 1, 1],
+            "wetness": wet,
+            "snowWeight": min(1.0, snow_coat * 1.15),
+        })
+        profiles.append({
+            "path": "/Materials/Surface_12",
+            "kind": "water",
+        })
     for index, item in enumerate(bundle.get("streetAssets", ())):
         root = f"/World/StreetAssets/A{index}/_materials/"
         if item["asset"] in ("apartments", "corner-apartments", "rowhouses"):
             profiles.append({"path": root + "modular_urban_apartments_facade_plaster",
                              "kind": "facade", "tint": [1, 1, 1]})
             profiles.append({"path": root + "modular_urban_apartments_facade_glass",
-                             "kind": "glass", "tint": [1, 1, 1]})
+                             "kind": "glass", "tint": [0.04, 0.06, 0.075], "nightGlow": window_glow})
         elif item["asset"] == "tree":
-            profiles.append({"path": root + street_manifest['tree'].get('leafMaterial', 'tree_small_02_leaves'), "kind": "foliage",
-                             "tint": [.84, .96, .80], "luminanceMask": 1})
-    for name, metallic, roughness in (("Surface_16", 0, .22), ("Surface_25", 0, .085), ("Surface_27", 1, .18)):
+            profiles.append({"path": root + street_manifest["tree"].get("leafMaterial", "island_tree_01_leaves"),
+                             "kind": "foliage", "tint": [.84, .96, .80], "luminanceMask": 1, "snowWeight": snow_coat})
+        elif item["asset"] == "tree2":
+            profiles.append({"path": root + street_manifest.get("tree2", {}).get("leafMaterial", "island_tree_02_leaves"),
+                             "kind": "foliage", "tint": [.78, .94, .76], "luminanceMask": 1, "snowWeight": snow_coat})
+        elif item["asset"] == "fern":
+            profiles.append({"path": root + "fern_02", "kind": "foliage",
+                             "tint": [.76, .94, .72], "luminanceMask": 0, "snowWeight": snow_coat})
+        elif item["asset"] == "lamp":
+            profiles.append({"path": root + "StreetlampEmissive", "kind": "lamp-glow", "glow": lamp_glow})
+    for name, metallic, roughness in (("Surface_16", 0, .18), ("Surface_25", 0, .06), ("Surface_27", 1, .16)):
         shader = UsdShade.Shader.Get(stage, f"/Materials/{name}/Surface")
-        shader.GetInput("metallic").Set(metallic)
-        shader.GetInput("roughness").Set(roughness)
-        if name == "Surface_16":
-            shader.CreateInput("clearcoat", Sdf.ValueTypeNames.Float).Set(.65)
-            shader.CreateInput("clearcoatRoughness", Sdf.ValueTypeNames.Float).Set(.12)
+        if shader:
+            shader.GetInput("metallic").Set(metallic)
+            shader.GetInput("roughness").Set(roughness)
+            if name == "Surface_16":
+                shader.CreateInput("clearcoat", Sdf.ValueTypeNames.Float).Set(.82)
+                shader.CreateInput("clearcoatRoughness", Sdf.ValueTypeNames.Float).Set(.08)
     if not style["headlightIntensity"]:
         for name, color in (("Red", (110, .16, .10)), ("Green", (.12, 96, .54))):
             surface = UsdShade.Shader.Get(stage, f"/Materials/{name}/Surface")
-            surface.GetInput("emissiveColor").Set(Gf.Vec3f(*color))
+            if surface:
+                surface.GetInput("emissiveColor").Set(Gf.Vec3f(*color))
+    else:
+        for name, color in (("Red", (14.0, .08, .05)), ("Green", (.08, 12.0, .35))):
+            surface = UsdShade.Shader.Get(stage, f"/Materials/{name}/Surface")
+            if surface:
+                surface.GetInput("emissiveColor").Set(Gf.Vec3f(*color))
     stage.GetRootLayer().Save()
     return profiles

@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import zlib
 
 import numpy as np
 from PIL import Image
@@ -81,12 +82,15 @@ def materials(stage, style, leaves):
         6: ("concrete_wall_006", "jpg", "_1k"),
     }
     street_surfaces = {1: "worn_asphalt", 2: "concrete_pavement_02", 28: "brick_pavement_04"}
+    urban_grass = VISUAL / "urban-kit/textures/leafy_grass_diff.jpg"
     if style.get("streetKit"):
         textures.update({kind: (name, "jpg", "") for kind, name in street_surfaces.items()})
+        if urban_grass.is_file():
+            textures[3] = ("leafy_grass", "jpg", "")
     for kind in range(29):
         mat = UsdShade.Material.Define(stage, f"/Materials/Surface_{kind}")
         finish = {1:style["wetRoadRoughness"], 2:.52, 7:.36, 8:.16, 9:.3, 10:.32,
-                  12:.12, 15:.25, 16:.24, 17:.64, 25:.12, 27:.28}
+                  12:.04, 15:.25, 16:.24, 17:.64, 25:.12, 27:.28}
         metals = {8:.20, 9:.16, 10:.7, 16:.29, 25:.26, 27:.87}
         surface = shader(stage, mat, finish.get(kind, .68), metals.get(kind, 0),
                          (7.0, 5.2, 2.9) if kind == 15 else None)
@@ -103,7 +107,12 @@ def materials(stage, style, leaves):
                 surface.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(.5)
             else:
                 name, extension, suffix = textures[kind]
-                base = STREET_KIT / "surfaces" if name in street_surfaces.values() else VISUAL
+                if name in street_surfaces.values():
+                    base = STREET_KIT / "surfaces"
+                elif name == "leafy_grass":
+                    base = VISUAL / "urban-kit/textures"
+                else:
+                    base = VISUAL
                 tex = texture(stage, mat, "Albedo", base / f"{name}_diff{suffix}.{extension}", st)
                 if kind == 1:
                     dry = style.get("dryRoadTint", 0)
@@ -121,7 +130,7 @@ def materials(stage, style, leaves):
                     rough.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(stretch, stretch, stretch, 1))
                     rough.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(.046, .046, .046, 0))
                     surface.GetInput("roughness").ConnectToSource(rough.CreateOutput("r", Sdf.ValueTypeNames.Float))
-                elif kind in street_surfaces and style.get("streetKit"):
+                elif (kind in street_surfaces or name == "leafy_grass") and style.get("streetKit"):
                     rough = texture(stage, mat, "Roughness", base / f"{name}_rough{suffix}.{extension}", st)
                     rough.GetInput("sourceColorSpace").Set("raw")
                     surface.GetInput("roughness").ConnectToSource(rough.CreateOutput("r", Sdf.ValueTypeNames.Float))
@@ -218,10 +227,12 @@ def actor_prototypes(stage, manifest, source, surface):
     people_path = VISUAL / "people/manifest.json"
     people = json.loads(people_path.read_text())["avatars"] if people_path.is_file() else []
     jackets = ((1,.78,.53), (.63,.79,1), (.77,1,.68), (.6,.57,.56))
-    for variety, jacket in enumerate(jackets):
+    variety_count = len(people) if people else len(jackets)
+    for variety in range(variety_count):
+        jacket = jackets[variety % len(jackets)]
         if people:
             avatar = UsdGeom.Xform.Define(stage, f"/Library/People{variety}")
-            path = VISUAL / "people" / people[variety % len(people)]["file"]
+            path = VISUAL / "people" / people[variety]["file"]
             avatar.GetPrim().GetReferences().AddReference(
                 os.path.relpath(path, Path(stage.GetRootLayer().realPath).parent), "/Person")
         for i in range(25):
@@ -233,6 +244,7 @@ def actor_prototypes(stage, manifest, source, surface):
                 a,b = int(phase),1+int(phase)%8
                 pose = walker[a]*(1-phase%1)+walker[b]*(phase%1)
                 meshes(stage, f"/Library/Walker{variety}_{i}", pose, surface, generated=False, jacket=jacket)
+    prototypes["_walkerCount"] = variety_count
     for key, file in manifest["actors"].items():
         kind, color = key.split(":")
         if kind == "pedestrian":
@@ -248,13 +260,16 @@ def actor_prototypes(stage, manifest, source, surface):
 
 
 def actor_instances(stage, manifest, prototypes):
+    walker_count = int(prototypes.get("_walkerCount", 4))
     for i, actor in enumerate(manifest["instances"]):
         path = f"{WORLD}/Actors/A{i}"
         anchor = UsdGeom.Xform.Define(stage, path)
         anchor.AddTransformOp().Set(Gf.Matrix4d().SetTranslate(Gf.Vec3d(0, 0, PARKED_Z)))
         if actor["mesh"].startswith("pedestrian:"):
+            # Stable CRC32 hash across actor id so all 8 avatars mix evenly in crowds
+            h = zlib.crc32(actor["id"].encode()) % walker_count
             for pose in range(25):
-                reference(stage, f"{path}/P{pose}", f"/Library/Walker{i%4}_{pose}")
+                reference(stage, f"{path}/P{pose}", f"/Library/Walker{h}_{pose}")
         else:
             reference(stage, f"{path}/Body", prototypes[actor["mesh"]])
 
@@ -269,9 +284,10 @@ def lights(stage, manifest, style):
     horizon.CreateIntensityAttr(style["horizonIntensity"])
     horizon.CreateDiffuseAttr(0)
     horizon.CreateSpecularAttr(0)
-    if style.get("streetKit") and not style.get("headlightIntensity"):
-        sky_image = (STREET_KIT / "skies/overcast_soil_puresky.hdr" if style.get("overcastSky")
-                     else VISUAL / "sky.hdr")
+    if style.get("streetKit"):
+        hdri_name = style.get("skyHdri")
+        sky_image = (STREET_KIT / "skies" / hdri_name) if hdri_name and (STREET_KIT / "skies" / hdri_name).is_file() else (
+            STREET_KIT / "skies/overcast_soil_puresky.hdr" if style.get("overcastSky") else VISUAL / "sky.hdr")
         sky_path = Sdf.AssetPath(os.path.relpath(sky_image, Path(stage.GetRootLayer().realPath).parent))
         for dome in (sky, horizon):
             dome.CreateTextureFileAttr(sky_path)
