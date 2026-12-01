@@ -1,0 +1,1742 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BEV 复杂弯折道路社交导航矢量场实验室</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'PingFang SC', 'Microsoft YaHei', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'monospace'],
+                    },
+                    colors: {
+                        tactical: {
+                            950: '#050811',
+                            900: '#0b1120',
+                            850: '#10192d',
+                            800: '#17233c',
+                            700: '#233457'
+                        }
+                    }
+                }
+            }
+        };
+    </script>
+    <style>
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+            cursor: pointer;
+        }
+        input[type="range"]::-webkit-slider-runnable-track {
+            height: 5px;
+            border-radius: 999px;
+            background: rgba(56, 189, 248, 0.22);
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            height: 14px;
+            width: 14px;
+            border-radius: 50%;
+            background: #38bdf8;
+            border: 2px solid #0b1120;
+            margin-top: -4.5px;
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.75);
+            transition: transform 0.12s ease;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+        ::-webkit-scrollbar {
+            width: 5px;
+            height: 5px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.25);
+            border-radius: 999px;
+        }
+        canvas {
+            touch-action: none;
+        }
+    </style>
+</head>
+<body class="dark bg-tactical-950 text-slate-100 min-h-screen flex flex-col font-sans selection:bg-sky-500/30">
+
+    <!-- 顶部控制栏 -->
+    <header class="border-b border-slate-800/90 bg-tactical-900/95 backdrop-blur-md sticky top-0 z-30">
+        <div class="max-w-[1720px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <!-- 品牌与标题 -->
+            <div class="flex items-center gap-3">
+                <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400 via-sky-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-sky-500/20 shrink-0">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                        <path d="M4 19 C 4 10, 11 15, 12 10 C 13 5, 20 11, 20 4" />
+                        <circle cx="4" cy="19" r="2" fill="currentColor" />
+                        <circle cx="20" cy="4" r="2" fill="currentColor" />
+                    </svg>
+                </div>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h1 class="text-sm sm:text-base font-bold tracking-tight text-white">BEV 复杂弯折道路社交导航矢量场实验室</h1>
+                        <span class="hidden xl:inline-block px-2 py-0.5 rounded text-[10px] font-mono bg-sky-500/15 text-sky-400 border border-sky-500/30">Curved Manifold + SDF + Social Vortex</span>
+                    </div>
+                    <p class="text-[11px] text-slate-400 hidden sm:block">可拖拽道路骨架重构弯道曲率 · 对比流形切向引导与直线切弯越界 · 弯道动态避障与信号灯门控</p>
+                </div>
+            </div>
+
+            <!-- 道路拓扑预设切换 -->
+            <div class="flex items-center gap-1 bg-tactical-950 p-1 rounded-xl border border-slate-800 overflow-x-auto max-w-full">
+                <span class="text-[11px] text-slate-500 px-2 hidden 2xl:inline">道路拓扑:</span>
+                <button data-preset="scurve" class="preset-btn px-2.5 py-1 rounded-lg text-xs font-medium bg-tactical-800 text-sky-400 shadow-sm transition whitespace-nowrap">连续大曲率 S 弯</button>
+                <button data-preset="sharp90" class="preset-btn px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 transition whitespace-nowrap">90° 城市直角急弯</button>
+                <button data-preset="hairpin" class="preset-btn px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 transition whitespace-nowrap">多折线峡谷发卡弯</button>
+            </div>
+
+            <!-- 信号灯与机器人主控 -->
+            <div class="flex flex-wrap items-center gap-2">
+                <!-- 信号灯状态切换 -->
+                <div class="flex items-center gap-1 bg-tactical-950 px-2 py-1 rounded-xl border border-slate-800">
+                    <span class="text-[11px] text-slate-400 hidden md:inline mr-1">斑马线信号灯:</span>
+                    <button data-light="GREEN" class="light-btn px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-emerald-500/25 text-emerald-300 border border-emerald-500/40">GREEN</button>
+                    <button data-light="YELLOW" class="light-btn px-2 py-0.5 rounded text-[11px] font-mono font-semibold text-slate-400">YELLOW</button>
+                    <button data-light="RED" class="light-btn px-2 py-0.5 rounded text-[11px] font-mono font-semibold text-slate-400">RED</button>
+                    <label class="flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer ml-1.5">
+                        <input type="checkbox" id="chk-auto-light" class="rounded text-sky-500 focus:ring-0">
+                        <span>自动周期</span>
+                    </label>
+                </div>
+
+                <!-- 机器人启停与重置 -->
+                <button id="btn-robot-toggle" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 transition flex items-center gap-1.5">
+                    <span id="robot-btn-icon">▶</span>
+                    <span id="robot-btn-text">启动机器人沿流线行进</span>
+                </button>
+                <button id="btn-robot-reset" class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-tactical-850 hover:bg-tactical-800 text-slate-200 border border-slate-700 transition">
+                    重置位置
+                </button>
+                <button id="btn-curvature-heatmap" class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 transition flex items-center gap-1.5">
+                    <span id="heatmap-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+                    <span>显示曲率热力带</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 主体布局 -->
+    <main class="flex-1 max-w-[1720px] w-full mx-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+        <!-- 左侧：BEV 交互主画布 + CaP Harness 实时监控 (8列) -->
+        <div class="lg:col-span-8 flex flex-col gap-4">
+
+            <!-- 醒目的引导场对比切换条 -->
+            <div class="rounded-2xl border border-slate-800 bg-tactical-900 p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-md">
+                <div class="flex items-center gap-2">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30">GUIDANCE FIELD</span>
+                    <span class="text-xs font-medium text-slate-300">核心引导场对比模式：</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full sm:w-auto flex-1 max-w-2xl">
+                    <button data-guidance="manifold" class="guidance-btn px-3 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center justify-center gap-2 bg-sky-500/20 border-sky-400/60 text-sky-200 shadow-sm">
+                        <span class="w-2 h-2 rounded-full bg-sky-400"></span>
+                        <span>道路流形切向引导 + SDF 边界势场</span>
+                    </button>
+                    <button data-guidance="naive" class="guidance-btn px-3 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center justify-center gap-2 bg-tactical-950 border-slate-800 text-slate-400 hover:text-rose-300 hover:border-rose-500/40">
+                        <span class="w-2 h-2 rounded-full bg-rose-500"></span>
+                        <span>传统全局直线吸引场 (易切弯越界)</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- BEV 主可视化画布卡片 -->
+            <div class="rounded-2xl border border-slate-800 bg-tactical-900 overflow-hidden shadow-lg flex flex-col">
+                <!-- 画布交互模式工具栏 -->
+                <div class="px-3.5 py-2 border-b border-slate-800 bg-tactical-950/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-slate-400 text-[11px]">画布交互:</span>
+                        <button data-tool="drag" class="tool-btn px-2.5 py-1 rounded-md font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40">✋ 拖拽路点/起点/障碍</button>
+                        <button data-tool="add_ped" class="tool-btn px-2.5 py-1 rounded-md font-medium bg-tactical-850 text-slate-300 border border-slate-700/80 hover:border-amber-400/50">+ 放置弯道行人</button>
+                        <button data-tool="add_veh" class="tool-btn px-2.5 py-1 rounded-md font-medium bg-tactical-850 text-slate-300 border border-slate-700/80 hover:border-rose-400/50">+ 放置弯道车辆</button>
+                        <button id="btn-del-obs" class="px-2 py-1 rounded-md font-medium bg-tactical-850 text-rose-400 border border-slate-700/80 hover:bg-rose-500/15 disabled:opacity-40" disabled>删除选中障碍</button>
+                    </div>
+                    <div class="flex items-center gap-3 text-[11px] font-mono">
+                        <label class="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                            <input type="checkbox" id="chk-obs-move" checked class="rounded text-sky-500 focus:ring-0">
+                            <span>障碍物动态移动</span>
+                        </label>
+                        <span class="text-slate-500">|</span>
+                        <span id="stat-violation" class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">路沿越界帧数: 0</span>
+                    </div>
+                </div>
+
+                <!-- 画布容器 -->
+                <div id="bev-wrapper" class="relative w-full h-[420px] sm:h-[490px] bg-tactical-950">
+                    <canvas id="bev-canvas" class="w-full h-full block"></canvas>
+
+                    <!-- 左下角操作提示 -->
+                    <div class="absolute bottom-3 left-3 px-3 py-1.5 rounded-lg bg-tactical-900/85 backdrop-blur border border-slate-800 text-[11px] text-slate-300 pointer-events-none flex items-center gap-2">
+                        <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                        <span id="canvas-tip">提示：直接拖拽道路上的【黄色菱形控制点】可实时折弯道路并重算曲率与流场！</span>
+                    </div>
+
+                    <!-- 右上角紧凑图例 -->
+                    <div class="absolute top-3 right-3 px-3 py-2 rounded-xl bg-tactical-900/85 backdrop-blur border border-slate-800 text-[11px] space-y-1 pointer-events-none">
+                        <div class="flex items-center gap-2"><span class="w-3 h-1 rounded bg-sky-400"></span><span>主规划流线 (RK4 积分)</span></div>
+                        <div class="flex items-center gap-2"><span class="w-3 h-1 rounded bg-emerald-400"></span><span>机器人实际轨迹</span></div>
+                        <div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rotate-45 bg-amber-400 inline-block"></span><span>道路骨架控制点 (可拖拽)</span></div>
+                        <div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full border border-amber-400 bg-amber-400/20"></span><span>行人社交排斥环流区</span></div>
+                    </div>
+                </div>
+
+                <!-- 底部实时遥测栏 -->
+                <div class="px-4 py-2 border-t border-slate-800 bg-tactical-950/90 grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono">
+                    <div><span class="text-slate-500">速率 v: </span><span id="tele-v" class="text-sky-400 font-semibold">0.00 m/s</span></div>
+                    <div><span class="text-slate-500">当前曲率 κ(s): </span><span id="tele-k-ego" class="text-amber-400 font-semibold">0.000</span></div>
+                    <div><span class="text-slate-500">前瞻曲率 κ_ahead: </span><span id="tele-k-ahead" class="text-rose-400 font-semibold">0.000</span></div>
+                    <div><span class="text-slate-500">车道横向偏移 d: </span><span id="tele-d" class="text-indigo-400 font-semibold">0.00 m</span></div>
+                    <div><span class="text-slate-500">最近障碍距: </span><span id="tele-obs" class="text-emerald-400 font-semibold">-- m</span></div>
+                </div>
+            </div>
+
+            <!-- CaP Harness 实时策略调度监控面板 -->
+            <div class="rounded-2xl border border-slate-800 bg-tactical-900 p-3.5 sm:p-4 shadow-lg">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">CaP HARNESS SUPERVISOR</span>
+                        <h2 class="text-xs sm:text-sm font-semibold text-white">复杂弯道社交导航代码策略调度监控</h2>
+                    </div>
+                    <div class="flex items-center gap-2 text-[11px] font-mono">
+                        <span class="text-slate-400">当前激活规则状态:</span>
+                        <span id="cap-mode-badge" class="px-2.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">CRUISE_ON_MANIFOLD</span>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <!-- 实时代码逻辑分支高亮 -->
+                    <div class="md:col-span-7 p-3 rounded-xl bg-tactical-950 border border-slate-800 font-mono text-[11px] leading-relaxed overflow-x-auto">
+                        <div class="text-slate-500 mb-1"># Training-Free Code-as-Policies 弯道与社交规则调度器</div>
+                        <div id="cap-code-alert" class="px-1.5 py-0.5 rounded text-slate-400 transition-colors">
+                            <span class="text-purple-400">if</span> abs(d_lateral) &gt; road_half_width:<br>
+                            &nbsp;&nbsp;&nbsp;&nbsp;shield.alert(<span class="text-rose-400">"BOUNDARY_VIOLATION_ALERT"</span>) <span class="text-slate-500"># 切弯冲出路沿预警</span>
+                        </div>
+                        <div id="cap-code-red" class="px-1.5 py-0.5 rounded text-slate-400 transition-colors mt-0.5">
+                            <span class="text-purple-400">elif</span> light.state <span class="text-purple-400">in</span> [<span class="text-amber-300">"RED"</span>, <span class="text-amber-300">"YELLOW"</span>] <span class="text-purple-400">and</span> 0 &lt; s_stop &lt; 13.5:<br>
+                            &nbsp;&nbsp;&nbsp;&nbsp;field.engage_crosswalk_gate(v_target=<span class="text-emerald-300">0.0</span>) <span class="text-slate-500"># 弯后斑马线红灯驻留</span>
+                        </div>
+                        <div id="cap-code-apex" class="px-1.5 py-0.5 rounded text-slate-400 transition-colors mt-0.5">
+                            <span class="text-purple-400">elif</span> min_obs_dist &lt; R_social * 1.4:<br>
+                            &nbsp;&nbsp;&nbsp;&nbsp;field.set(v_scale=<span class="text-emerald-300">0.55</span>, vortex_boost=<span class="text-emerald-300">1.4x</span>) <span class="text-slate-500"># 弯心社交礼让与环流绕行</span>
+                        </div>
+                        <div id="cap-code-curve" class="px-1.5 py-0.5 rounded text-slate-400 transition-colors mt-0.5">
+                            <span class="text-purple-400">elif</span> max(kappa_ego, kappa_ahead) &gt; 0.035:<br>
+                            &nbsp;&nbsp;&nbsp;&nbsp;field.set(v_scale=adapt_curve_speed(kappa), k_sdf=<span class="text-emerald-300">1.3x</span>) <span class="text-slate-500"># 急弯前瞻主动降速</span>
+                        </div>
+                    </div>
+
+                    <!-- 右侧几何与动力学诊断 -->
+                    <div class="md:col-span-5 p-3 rounded-xl bg-tactical-950 border border-slate-800 flex flex-col justify-between text-xs">
+                        <div class="space-y-2">
+                            <div class="text-[11px] font-mono text-slate-400">流形切向引导 vs 直线吸引对比诊断</div>
+                            <p id="diagnosis-text" class="text-[11px] text-slate-300 leading-relaxed">
+                                当前处于<strong class="text-sky-400">道路流形切向引导 + SDF 边界势场</strong>模式：速度场沿样条切向量 <code class="font-mono text-sky-300">t(s)</code> 推进，并由道路有向距离场梯度 <code class="font-mono text-indigo-300">-∇SDF</code> 防止切弯越界。
+                            </p>
+                        </div>
+                        <div class="mt-2 pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] font-mono">
+                            <span class="text-slate-400">道路总弧长 L:</span>
+                            <span id="stat-road-len" class="text-sky-400 font-semibold">-- m</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 右侧：参数调节面板 (4列) -->
+        <aside class="lg:col-span-4 flex flex-col gap-3.5">
+
+            <!-- 1. 道路流形与 SDF 边界参数 -->
+            <div class="rounded-2xl border border-slate-800 bg-tactical-900 p-4 shadow-lg space-y-3.5">
+                <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                    <div class="flex items-center gap-2">
+                        <span class="w-2.5 h-2.5 rounded-full bg-sky-400"></span>
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-200">1. 弯曲道路流形与 SDF 边界参数</h3>
+                    </div>
+                    <span class="text-[10px] font-mono text-sky-400">Manifold & SDF</span>
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-xs mb-1">
+                        <span>弯道前瞻与切向增益 <code class="font-mono text-sky-400">k_tangent</code></span>
+                        <span id="val-tangent" class="font-mono font-semibold text-sky-400">1.45</span>
+                    </div>
+                    <input type="range" id="param-tangent" min="0.4" max="2.8" step="0.05" value="1.45" class="w-full">
+                    <p class="text-[10px] text-slate-400 mt-1">控制流线沿道路中心样条切线方向 <code class="font-mono">t(s)</code> 推进的引导力度。</p>
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-xs mb-1">
+                        <span>道路边界 SDF 排斥刚度 <code class="font-mono text-indigo-400">k_boundary</code></span>
+                        <span id="val-boundary" class="font-mono font-semibold text-indigo-400">1.80</span>
+                    </div>
+                    <input type="range" id="param-boundary" min="0.0" max="3.5" step="0.1" value="1.80" class="w-full">
+                    <p class="text-[10px] text-slate-400 mt-1">在左右路沿边界处生成法向向内恢复势垒，防止急弯离心或绕障冲出路面。</p>
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-xs mb-1">
+                        <span>弯道最大巡航速度 <code class="font-mono text-emerald-400">v_max</code></span>
+                        <span id="val-vmax" class="font-mono font-semibold text-emerald-400">110 px/s</span>
+                    </div>
+                    <input type="range" id="param-vmax" min="50" max="180" step="5" value="110" class="w-full">
+                </div>
+            </div>
+
+            <!-- 2. 弯道动态社交障碍排斥与环流参数 -->
+            <div class="rounded-2xl border border-slate-800 bg-tactical-900 p-4 shadow-lg space-y-3.5">
+                <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                    <div class="flex items-center gap-2">
+                        <span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-200">2. 动态障碍排斥与切向绕行环流</h3>
+                    </div>
+                    <span class="text-[10px] font-mono text-amber-400">Social Vortex</span>
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-xs mb-1">
+                        <span>动态障碍排斥半径 <code class="font-mono text-amber-400">R_social</code></span>
+                        <span id="val-rsocial" class="font-mono font-semibold text-amber-400">48 px</span>
+                    </div>
+                    <input type="range" id="param-rsocial" min="26" max="85" step="2" value="48" class="w-full">
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-xs mb-1">
+                        <span>切向绕行环流权重 <code class="font-mono text-rose-400">ω_vortex</code></span>
+                        <span id="val-vortex" class="font-mono font-semibold text-rose-400">1.35</span>
+                    </div>
+                    <input type="range" id="param-vortex" min="0.0" max="2.8" step="0.05" value="1.35" class="w-full">
+                    <p class="text-[10px] text-slate-400 mt-1">在弯心遇到行人或慢车时，引导流线顺着道路内侧/外侧空隙平滑绕行而非正面顶牛。</p>
+                </div>
+            </div>
+
+            <!-- 3. 道路几何与可视化辅助选项 -->
+            <div class="rounded-2xl border border-slate-800 bg-tactical-900 p-4 shadow-lg space-y-3">
+                <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                    <div class="flex items-center gap-2">
+                        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-200">3. 道路宽度与视觉图层开关</h3>
+                    </div>
+                    <span class="text-[10px] font-mono text-emerald-400">Layers</span>
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-xs mb-1">
+                        <span>弯曲道路半宽 <code class="font-mono text-slate-300">W_half</code></span>
+                        <span id="val-roadwidth" class="font-mono font-semibold text-slate-200">68 px</span>
+                    </div>
+                    <input type="range" id="param-roadwidth" min="48" max="96" step="2" value="68" class="w-full">
+                </div>
+
+                <div class="grid grid-cols-2 gap-2 text-xs pt-1">
+                    <label class="flex items-center gap-2 p-2 rounded-lg bg-tactical-950 border border-slate-800 cursor-pointer">
+                        <input type="checkbox" id="chk-show-arrows" checked class="rounded text-sky-500 focus:ring-0">
+                        <span>显示 BEV 速度场箭头</span>
+                    </label>
+                    <label class="flex items-center gap-2 p-2 rounded-lg bg-tactical-950 border border-slate-800 cursor-pointer">
+                        <input type="checkbox" id="chk-show-bundle" checked class="rounded text-indigo-500 focus:ring-0">
+                        <span>多流线走廊束</span>
+                    </label>
+                    <label class="flex items-center gap-2 p-2 rounded-lg bg-tactical-950 border border-slate-800 cursor-pointer">
+                        <input type="checkbox" id="chk-show-spine" checked class="rounded text-amber-500 focus:ring-0">
+                        <span>显示可拖拽路点</span>
+                    </label>
+                    <label class="flex items-center gap-2 p-2 rounded-lg bg-tactical-950 border border-slate-800 cursor-pointer">
+                        <input type="checkbox" id="chk-show-zones" checked class="rounded text-rose-500 focus:ring-0">
+                        <span>显示社交禁通圈</span>
+                    </label>
+                </div>
+            </div>
+
+        </aside>
+    </main>
+
+    <script>
+        /**
+         * BEV 复杂弯折道路社交导航矢量场实验室
+         * 核心技术实现：
+         * 1. Catmull-Rom 样条道路中心线采样与弧长参数化 (s, t(s), n(s), κ(s))
+         * 2. 任意 BEV 平面点 (x, y) 到复杂弯道流形的最近投影点搜索与有向距离场 SDF(x, y) 计算
+         * 3. 两种引导模式对比：
+         *    - Manifold Tangent + SDF: 沿道路切向 + 前瞻锚点引导 + 路沿 SDF 梯度内推
+         *    - Naive Euclidean Goal: 传统全局直线指向终点（演示在急弯处切弯越界的缺陷）
+         * 4. 叠加动态行人/车辆排斥环流与弯后斑马线红绿灯门控场
+         */
+
+        const canvas = document.getElementById('bev-canvas');
+        const ctx = canvas.getContext('2d');
+        let viewSize = { w: 920, h: 480 };
+
+        // ==========================================
+        // 1. 全局仿真状态
+        // ==========================================
+        const state = {
+            preset: 'scurve',
+            guidanceMode: 'manifold', // 'manifold' | 'naive'
+            tool: 'drag',             // 'drag' | 'add_ped' | 'add_veh'
+            showCurvatureHeatmap: true,
+            obsMoving: true,
+            time: 0,
+
+            // 拖拽与选中状态
+            dragging: null,           // { type: 'road'|'start'|'goal'|'obs', index?: number, id?: number }
+            selectedObsId: null,
+
+            // 物理与控制超参数
+            params: {
+                kTangent: 1.45,       // 弯道切向与前瞻引导增益
+                kBoundary: 1.80,      // 道路边界 SDF 排斥刚度
+                rSocial: 48,          // 动态障碍排斥半径
+                vortexWeight: 1.35,   // 切向绕行环流权重
+                vMax: 110,            // 弯道最大巡航速度 (px/s)
+                roadHalfWidth: 68,    // 道路半宽 (px)
+                showArrows: true,
+                showBundle: true,
+                showSpine: true,
+                showZones: true
+            },
+
+            // 信号灯状态 (位于道路末端前方的斑马线处, 归一化弧长 sRatio ≈ 0.80)
+            trafficLight: {
+                state: 'GREEN',       // 'GREEN' | 'YELLOW' | 'RED'
+                autoCycle: false,
+                timer: 0,
+                crosswalkSRatio: 0.80
+            },
+
+            // 道路骨架控制点 (归一化 0~1 坐标) & 缓存的密集采样点
+            roadControlPts: [],
+            roadSamples: [],          // [{ x, y, tx, ty, nx, ny, s, kappa }]
+            totalRoadLength: 0,
+
+            // 起点、终点、机器人
+            start: { x: 100, y: 360 },
+            goal: { x: 820, y: 120 },
+            robot: {
+                running: false,
+                x: 100,
+                y: 360,
+                vx: 0,
+                vy: 0,
+                heading: 0,
+                trail: [],
+                violationFrames: 0
+            },
+
+            // 动态障碍物
+            obstacles: [],
+            nextObsId: 1,
+
+            // 遥测缓存
+            telemetry: {
+                speed: 0,
+                kappaEgo: 0,
+                kappaAhead: 0,
+                lateralD: 0,
+                minObsDist: 999,
+                sDistToStop: 999,
+                capMode: 'CRUISE_ON_MANIFOLD',
+                capSpeedScale: 1.0,
+                capVortexBoost: 1.0,
+                capSdfBoost: 1.0
+            }
+        };
+
+        // ==========================================
+        // 2. 复杂弯折道路 Catmull-Rom 样条与几何构建
+        // ==========================================
+        function evalCatmullRom(p0, p1, p2, p3, t) {
+            const t2 = t * t;
+            const t3 = t2 * t;
+            return {
+                x: 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+                y: 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3)
+            };
+        }
+
+        function rebuildRoadGeometry() {
+            const w = viewSize.w;
+            const h = viewSize.h;
+            const pts = state.roadControlPts.map(p => ({ x: p.x * w, y: p.y * h }));
+            if (pts.length < 2) return;
+
+            // 首尾虚拟延伸点以保证端点切向平滑
+            const firstExt = { x: pts[0].x - (pts[1].x - pts[0].x), y: pts[0].y - (pts[1].y - pts[0].y) };
+            const lastIdx = pts.length - 1;
+            const lastExt = { x: pts[lastIdx].x + (pts[lastIdx].x - pts[lastIdx - 1].x), y: pts[lastIdx].y + (pts[lastIdx].y - pts[lastIdx - 1].y) };
+            const padded = [firstExt, ...pts, lastExt];
+
+            const rawSamples = [];
+            const stepsPerSeg = 42;
+            for (let seg = 0; seg < padded.length - 3; seg++) {
+                const count = seg === padded.length - 4 ? stepsPerSeg : stepsPerSeg - 1;
+                for (let i = 0; i <= count; i++) {
+                    const u = i / stepsPerSeg;
+                    rawSamples.push(evalCatmullRom(padded[seg], padded[seg + 1], padded[seg + 2], padded[seg + 3], u));
+                }
+            }
+
+            // 计算弧长 s、单位切向量 t(s)、单位法向量 n(s) 与曲率 κ(s)
+            let cumS = 0;
+            const samples = rawSamples.map((p, idx) => {
+                if (idx > 0) {
+                    cumS += Math.hypot(p.x - rawSamples[idx - 1].x, p.y - rawSamples[idx - 1].y);
+                }
+                const prev = rawSamples[Math.max(0, idx - 1)];
+                const next = rawSamples[Math.min(rawSamples.length - 1, idx + 1)];
+                const dx = next.x - prev.x;
+                const dy = next.y - prev.y;
+                const len = Math.hypot(dx, dy) || 1;
+                const tx = dx / len;
+                const ty = dy / len;
+                const nx = -ty; // 左手法向量
+                const ny = tx;
+                return { x: p.x, y: p.y, tx, ty, nx, ny, s: cumS, kappa: 0 };
+            });
+
+            // 数值微分计算曲率 κ = |dθ / ds|
+            for (let i = 0; i < samples.length; i++) {
+                const prev = samples[Math.max(0, i - 2)];
+                const next = samples[Math.min(samples.length - 1, i + 2)];
+                const ds = Math.max(1e-3, next.s - prev.s);
+                const dtx = next.tx - prev.tx;
+                const dty = next.ty - prev.ty;
+                samples[i].kappa = Math.hypot(dtx, dty) / ds;
+            }
+
+            state.roadSamples = samples;
+            state.totalRoadLength = cumS;
+            document.getElementById('stat-road-len').textContent = `${(cumS / 12).toFixed(1)} m`;
+        }
+
+        /**
+         * 将任意 BEV 平面坐标 (px, py) 投影到弯曲道路中心线上，返回 Frenet (s, d) 与局部基向量
+         */
+        function projectToRoadManifold(px, py) {
+            const samples = state.roadSamples;
+            let bestIdx = 0;
+            let bestDistSq = Infinity;
+
+            for (let i = 0; i < samples.length; i++) {
+                const dx = px - samples[i].x;
+                const dy = py - samples[i].y;
+                const d2 = dx * dx + dy * dy;
+                if (d2 < bestDistSq) {
+                    bestDistSq = d2;
+                    bestIdx = i;
+                }
+            }
+
+            const sp = samples[bestIdx];
+            const dx = px - sp.x;
+            const dy = py - sp.y;
+            // 有向横向偏移 d (沿法向量 n(s) 投影)
+            const signedD = dx * sp.nx + dy * sp.ny;
+            const absDist = Math.sqrt(bestDistSq);
+
+            return {
+                idx: bestIdx,
+                sample: sp,
+                s: sp.s,
+                signedD,
+                absDist
+            };
+        }
+
+        // ==========================================
+        // 3. 道路拓扑预设初始化
+        // ==========================================
+        function loadRoadPreset(presetName) {
+            state.preset = presetName;
+            state.selectedObsId = null;
+            updateDeleteBtn();
+
+            if (presetName === 'scurve') {
+                // 连续大曲率 S 弯
+                state.roadControlPts = [
+                    { x: 0.08, y: 0.78 },
+                    { x: 0.28, y: 0.76 },
+                    { x: 0.44, y: 0.25 },
+                    { x: 0.66, y: 0.74 },
+                    { x: 0.91, y: 0.24 }
+                ];
+            } else if (presetName === 'sharp90') {
+                // 90° 城市直角急弯（连续两个直角折弯）
+                state.roadControlPts = [
+                    { x: 0.08, y: 0.80 },
+                    { x: 0.42, y: 0.80 },
+                    { x: 0.46, y: 0.46 },
+                    { x: 0.52, y: 0.22 },
+                    { x: 0.91, y: 0.22 }
+                ];
+            } else if (presetName === 'hairpin') {
+                // 多折线峡谷发卡弯（连续三折弯道）
+                state.roadControlPts = [
+                    { x: 0.08, y: 0.22 },
+                    { x: 0.34, y: 0.22 },
+                    { x: 0.28, y: 0.78 },
+                    { x: 0.64, y: 0.78 },
+                    { x: 0.62, y: 0.24 },
+                    { x: 0.92, y: 0.24 }
+                ];
+            }
+
+            rebuildRoadGeometry();
+
+            // 将起点放在道路起始端内侧，终点放在道路末端
+            const sStart = state.roadSamples[Math.min(4, state.roadSamples.length - 1)];
+            const sGoal = state.roadSamples[Math.max(0, state.roadSamples.length - 5)];
+            state.start = { x: sStart.x - sStart.nx * 16, y: sStart.y - sStart.ny * 16 };
+            state.goal = { x: sGoal.x - sGoal.nx * 16, y: sGoal.y - sGoal.ny * 16 };
+
+            // 在弯心与斑马线处布置动态行人/车辆障碍物
+            state.obstacles = [];
+            state.nextObsId = 1;
+            const n = state.roadSamples.length;
+            const apex1 = state.roadSamples[Math.floor(n * 0.36)];
+            const apex2 = state.roadSamples[Math.floor(n * 0.62)];
+            const cwSample = state.roadSamples[Math.floor(n * state.trafficLight.crosswalkSRatio)];
+
+            // 弯心处的行人（沿道路法向横穿）
+            state.obstacles.push({
+                id: state.nextObsId++,
+                kind: 'ped',
+                x: apex1.x + apex1.nx * 14,
+                y: apex1.y + apex1.ny * 14,
+                vx: -apex1.nx * 24,
+                vy: -apex1.ny * 24,
+                r: 12,
+                anchorX: apex1.x,
+                anchorY: apex1.y,
+                oscPhase: 0,
+                oscAxis: { nx: apex1.nx, ny: apex1.ny }
+            });
+
+            // 第二个弯道处同向低速车辆
+            state.obstacles.push({
+                id: state.nextObsId++,
+                kind: 'veh',
+                x: apex2.x - apex2.nx * 18,
+                y: apex2.y - apex2.ny * 18,
+                vx: apex2.tx * 16,
+                vy: apex2.ty * 16,
+                heading: Math.atan2(apex2.ty, apex2.tx),
+                r: 20,
+                length: 48,
+                width: 24,
+                sCursor: apex2.s
+            });
+
+            // 弯后斑马线处的横穿行人
+            state.obstacles.push({
+                id: state.nextObsId++,
+                kind: 'ped',
+                x: cwSample.x - cwSample.nx * 35,
+                y: cwSample.y - cwSample.ny * 35,
+                vx: cwSample.nx * 28,
+                vy: cwSample.ny * 28,
+                r: 12,
+                anchorX: cwSample.x,
+                anchorY: cwSample.y,
+                oscPhase: 1.5,
+                oscAxis: { nx: cwSample.nx, ny: cwSample.ny }
+            });
+
+            setTrafficLight('GREEN');
+            resetRobot();
+        }
+
+        function resetRobot() {
+            state.robot.x = state.start.x;
+            state.robot.y = state.start.y;
+            state.robot.vx = 0;
+            state.robot.vy = 0;
+            state.robot.violationFrames = 0;
+            const proj = projectToRoadManifold(state.start.x, state.start.y);
+            state.robot.heading = Math.atan2(proj.sample.ty, proj.sample.tx);
+            state.robot.trail = [{ x: state.start.x, y: state.start.y, violated: false }];
+            updateViolationBadge();
+        }
+
+        function setTrafficLight(newState) {
+            state.trafficLight.state = newState;
+            document.querySelectorAll('.light-btn').forEach(btn => {
+                const active = btn.dataset.light === newState;
+                if (!active) {
+                    btn.className = 'light-btn px-2 py-0.5 rounded text-[11px] font-mono font-semibold text-slate-400 hover:text-slate-200';
+                } else if (newState === 'GREEN') {
+                    btn.className = 'light-btn px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-emerald-500/25 text-emerald-300 border border-emerald-500/40';
+                } else if (newState === 'YELLOW') {
+                    btn.className = 'light-btn px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-amber-500/25 text-amber-300 border border-amber-500/40';
+                } else {
+                    btn.className = 'light-btn px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-rose-500/25 text-rose-300 border border-rose-500/40';
+                }
+            });
+        }
+
+        // ==========================================
+        // 4. Code-as-Policies (CaP) Harness 监督逻辑
+        // ==========================================
+        function runCaPHarness() {
+            const proj = projectToRoadManifold(state.robot.x, state.robot.y);
+            const kappaEgo = proj.sample.kappa;
+
+            // 前瞻 95px 处的最大弯道曲率
+            let kappaAhead = kappaEgo;
+            const targetLookS = proj.s + 95;
+            for (let i = proj.idx; i < state.roadSamples.length; i++) {
+                if (state.roadSamples[i].s > targetLookS) break;
+                if (state.roadSamples[i].kappa > kappaAhead) kappaAhead = state.roadSamples[i].kappa;
+            }
+
+            // 计算到斑马线停止线的弧长距离
+            const stopS = state.totalRoadLength * state.trafficLight.crosswalkSRatio - 26;
+            const sDistToStop = stopS - proj.s;
+
+            // 最近动态障碍距离
+            let minObsDist = 999;
+            state.obstacles.forEach(obs => {
+                const d = Math.hypot(obs.x - state.robot.x, obs.y - state.robot.y) - obs.r;
+                if (d < minObsDist) minObsDist = d;
+            });
+
+            const halfW = state.params.roadHalfWidth;
+            const isOutOfRoad = Math.abs(proj.signedD) > halfW;
+            const light = state.trafficLight.state;
+
+            // 上层 CaP Harness 规则判断与动态参数调度
+            let capMode = 'CRUISE_ON_MANIFOLD';
+            let speedScale = 1.0;
+            let vortexBoost = 1.0;
+            let sdfBoost = 1.0;
+
+            if (isOutOfRoad) {
+                capMode = 'BOUNDARY_VIOLATION_ALERT';
+                speedScale = 0.65;
+                sdfBoost = 1.8;
+            } else if ((light === 'RED' || light === 'YELLOW') && sDistToStop > -10 && sDistToStop < 155) {
+                capMode = 'CROSSWALK_RED_STOP';
+                speedScale = Math.max(0, Math.min(1, (sDistToStop - 12) / 135));
+            } else if (minObsDist < state.params.rSocial * 1.45) {
+                capMode = 'APEX_SOCIAL_DETOUR';
+                speedScale = 0.56;
+                vortexBoost = 1.4;
+                sdfBoost = 1.25;
+            } else if (Math.max(kappaEgo, kappaAhead) > 0.0085) {
+                capMode = 'CURVE_SPEED_ADAPTATION';
+                // 曲率越大，入弯前瞻降速越明显，同时增强 SDF 边界约束
+                const kMax = Math.max(kappaEgo, kappaAhead);
+                speedScale = Math.max(0.48, 1.0 - (kMax - 0.0085) * 28);
+                sdfBoost = 1.3;
+            }
+
+            state.telemetry.kappaEgo = kappaEgo;
+            state.telemetry.kappaAhead = kappaAhead;
+            state.telemetry.lateralD = proj.signedD;
+            state.telemetry.minObsDist = Math.max(0, minObsDist);
+            state.telemetry.sDistToStop = sDistToStop;
+            state.telemetry.capMode = capMode;
+            state.telemetry.capSpeedScale = speedScale;
+            state.telemetry.capVortexBoost = vortexBoost;
+            state.telemetry.capSdfBoost = sdfBoost;
+
+            // 更新右侧 CaP 代码高亮与状态标签
+            const badge = document.getElementById('cap-mode-badge');
+            const lines = {
+                alert: document.getElementById('cap-code-alert'),
+                red: document.getElementById('cap-code-red'),
+                apex: document.getElementById('cap-code-apex'),
+                curve: document.getElementById('cap-code-curve')
+            };
+
+            Object.values(lines).forEach((el, idx) => {
+                el.className = `px-1.5 py-0.5 rounded text-slate-400 transition-colors ${idx > 0 ? 'mt-0.5' : ''}`;
+            });
+
+            if (capMode === 'BOUNDARY_VIOLATION_ALERT') {
+                badge.textContent = 'BOUNDARY_VIOLATION_ALERT';
+                badge.className = 'px-2.5 py-0.5 rounded bg-rose-500/25 text-rose-300 border border-rose-500/50 font-semibold animate-pulse';
+                lines.alert.className = 'px-1.5 py-0.5 rounded text-rose-200 bg-rose-500/20 border border-rose-500/40 transition-colors';
+            } else if (capMode === 'CROSSWALK_RED_STOP') {
+                badge.textContent = 'CROSSWALK_RED_STOP';
+                badge.className = 'px-2.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-semibold';
+                lines.red.className = 'px-1.5 py-0.5 rounded text-rose-200 bg-rose-500/15 border border-rose-500/30 transition-colors mt-0.5';
+            } else if (capMode === 'APEX_SOCIAL_DETOUR') {
+                badge.textContent = 'APEX_SOCIAL_DETOUR';
+                badge.className = 'px-2.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold';
+                lines.apex.className = 'px-1.5 py-0.5 rounded text-amber-200 bg-amber-500/15 border border-amber-500/30 transition-colors mt-0.5';
+            } else if (capMode === 'CURVE_SPEED_ADAPTATION') {
+                badge.textContent = 'CURVE_SPEED_ADAPTATION';
+                badge.className = 'px-2.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 font-semibold';
+                lines.curve.className = 'px-1.5 py-0.5 rounded text-sky-200 bg-sky-500/15 border border-sky-500/30 transition-colors mt-0.5';
+            } else {
+                badge.textContent = 'CRUISE_ON_MANIFOLD';
+                badge.className = 'px-2.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold';
+            }
+        }
+
+        // ==========================================
+        // 5. 全要素连续矢量场求值 v(x, y)
+        // ==========================================
+        function evaluateVectorField(px, py, isEgoQuery = false) {
+            const { kTangent, kBoundary, rSocial, vortexWeight, vMax, roadHalfWidth } = state.params;
+            const proj = projectToRoadManifold(px, py);
+            const sp = proj.sample;
+
+            let vx = 0;
+            let vy = 0;
+
+            if (state.guidanceMode === 'naive') {
+                // 【对比模式】：传统全局直线吸引场（直接拉向终点，无视弯道流形与路沿 SDF）
+                const dx = state.goal.x - px;
+                const dy = state.goal.y - py;
+                const dist = Math.hypot(dx, dy);
+                const reach = dist < 40 ? dist / 40 : 1.0;
+                if (dist > 1e-3) {
+                    vx += (dx / dist) * vMax * reach;
+                    vy += (dy / dist) * vMax * reach;
+                }
+            } else {
+                // 【核心模式】：道路流形切向 + 自适应前瞻锚点引导 + 道路边界 SDF 梯度排斥
+                // 1. 沿样条前瞻弧长 L_ahead 找目标引导点（弯道越急，前瞻越紧凑）
+                const lookaheadArc = Math.max(48, 92 - sp.kappa * 2600);
+                const targetS = Math.min(state.totalRoadLength, proj.s + lookaheadArc);
+                let lookSample = state.roadSamples[state.roadSamples.length - 1];
+                for (let i = proj.idx; i < state.roadSamples.length; i++) {
+                    if (state.roadSamples[i].s >= targetS) {
+                        lookSample = state.roadSamples[i];
+                        break;
+                    }
+                }
+
+                // 期望右侧车道偏置 (d_target = -15px)
+                const desiredD = -15;
+                const anchorX = lookSample.x + lookSample.nx * desiredD;
+                const anchorY = lookSample.y + lookSample.ny * desiredD;
+
+                const dxAnchor = anchorX - px;
+                const dyAnchor = anchorY - py;
+                const distAnchor = Math.hypot(dxAnchor, dyAnchor) || 1;
+
+                // 混合局部切向量 t(s) 与前瞻锚点方向
+                const dirX = 0.55 * sp.tx + 0.45 * (dxAnchor / distAnchor);
+                const dirY = 0.55 * sp.ty + 0.45 * (dyAnchor / distAnchor);
+                const dirNorm = Math.hypot(dirX, dirY) || 1;
+
+                // 接近最终终点时平滑减速
+                const distToFinalGoal = Math.hypot(state.goal.x - px, state.goal.y - py);
+                const finalSlow = distToFinalGoal < 42 ? distToFinalGoal / 42 : 1.0;
+
+                vx += (dirX / dirNorm) * vMax * 0.85 * kTangent * finalSlow;
+                vy += (dirY / dirNorm) * vMax * 0.85 * kTangent * finalSlow;
+
+                // 2. 道路边界有向距离场 SDF 梯度排斥力（防止切弯或绕障冲出左右路沿）
+                const effBoundary = kBoundary * (isEgoQuery ? state.telemetry.capSdfBoost : 1.0);
+                const wallMargin = roadHalfWidth * 0.62;
+                const absD = Math.abs(proj.signedD);
+
+                if (absD > wallMargin) {
+                    const signD = Math.sign(proj.signedD); // +1 在左侧路沿附近，-1 在右侧路沿附近
+                    const penetration = (absD - wallMargin) / (roadHalfWidth - wallMargin + 10);
+                    const wallForce = effBoundary * vMax * 1.15 * Math.pow(Math.max(0, penetration), 1.45);
+                    // 沿道路法向量向内推回 (-signD * n(s))
+                    vx += -signD * sp.nx * wallForce;
+                    vy += -signD * sp.ny * wallForce;
+                } else {
+                    // 温和的车道中心向心力，保持在合法车道内
+                    const dErr = desiredD - proj.signedD;
+                    vx += sp.nx * dErr * effBoundary * 0.45;
+                    vy += sp.ny * dErr * effBoundary * 0.45;
+                }
+            }
+
+            // 3. 叠加动态障碍物排斥 + 切向绕行环流场（在两种模式下均生效，以对比弯道绕障效果）
+            const effVortex = vortexWeight * (isEgoQuery ? state.telemetry.capVortexBoost : 1.0);
+            for (let i = 0; i < state.obstacles.length; i++) {
+                const obs = state.obstacles[i];
+                const dx = px - obs.x;
+                const dy = py - obs.y;
+                const dist = Math.hypot(dx, dy);
+                const influenceR = obs.r + rSocial * 1.65;
+
+                if (dist < influenceR && dist > 1e-3) {
+                    const rx = dx / dist;
+                    const ry = dy / dist;
+                    const norm = Math.max(0, 1 - (dist - obs.r * 0.65) / (influenceR - obs.r * 0.65));
+                    const w = Math.pow(norm, 1.8);
+
+                    // 径向排斥推力
+                    const repMag = vMax * 1.35 * w;
+                    vx += rx * repMag;
+                    vy += ry * repMag;
+
+                    // 切向绕行涡旋分量：智能选择朝向道路中心空旷侧绕行！
+                    const obsProj = projectToRoadManifold(obs.x, obs.y);
+                    // 若障碍物偏道路左侧 (signedD > 0)，引导流线向道路右侧 (-n) 绕行，反之亦然
+                    const swirlSign = obsProj.signedD >= 0 ? 1 : -1;
+                    const tx = -ry * swirlSign;
+                    const ty = rx * swirlSign;
+                    const vorMag = effVortex * vMax * 1.15 * w;
+                    vx += tx * vorMag;
+                    vy += ty * vorMag;
+                }
+            }
+
+            // 4. 弯后斑马线红绿灯门控场（沿道路弧长距离判断）
+            const light = state.trafficLight.state;
+            if (light === 'RED' || light === 'YELLOW') {
+                const stopS = state.totalRoadLength * state.trafficLight.crosswalkSRatio - 26;
+                const distBeforeStop = stopS - proj.s;
+                // 仅对停止线前方 135px 区间内的来向流施加以切向投影为主的阻尼门控
+                if (distBeforeStop > -12 && distBeforeStop < 135 && Math.abs(proj.signedD) < roadHalfWidth * 1.25) {
+                    const alongSpeed = vx * sp.tx + vy * sp.ty;
+                    if (alongSpeed > 0) {
+                        const gateRatio = Math.max(0, Math.min(1, (distBeforeStop - 10) / 120));
+                        const minPass = light === 'RED' ? 0.0 : 0.2;
+                        const factor = minPass + (1 - minPass) * Math.pow(gateRatio, 1.4);
+                        // 衰减沿道路切线方向的前进分量
+                        const reduceAlong = alongSpeed * (1 - factor);
+                        vx -= sp.tx * reduceAlong;
+                        vy -= sp.ty * reduceAlong;
+                    }
+                }
+            }
+
+            // 速度上限裁剪
+            const spd = Math.hypot(vx, vy);
+            if (spd > vMax) {
+                vx = (vx / spd) * vMax;
+                vy = (vy / spd) * vMax;
+            }
+
+            return { vx, vy };
+        }
+
+        /**
+         * RK4 积分生成平滑流线
+         */
+        function integrateStreamline(startX, startY, maxSteps = 210) {
+            const pts = [{ x: startX, y: startY }];
+            let x = startX;
+            let y = startY;
+            const dt = 0.06;
+            const w = viewSize.w;
+            const h = viewSize.h;
+
+            for (let step = 0; step < maxSteps; step++) {
+                const k1 = evaluateVectorField(x, y, false);
+                if (Math.hypot(k1.vx, k1.vy) < 4.0) break;
+
+                const k2 = evaluateVectorField(x + 0.5 * dt * k1.vx, y + 0.5 * dt * k1.vy, false);
+                const k3 = evaluateVectorField(x + 0.5 * dt * k2.vx, y + 0.5 * dt * k2.vy, false);
+                const k4 = evaluateVectorField(x + dt * k3.vx, y + dt * k3.vy, false);
+
+                x += (dt / 6) * (k1.vx + 2 * k2.vx + 2 * k3.vx + k4.vx);
+                y += (dt / 6) * (k1.vy + 2 * k2.vy + 2 * k3.vy + k4.vy);
+                pts.push({ x, y });
+
+                if (Math.hypot(x - state.goal.x, y - state.goal.y) < 14) break;
+                if (x < 0 || x > w || y < 0 || y > h) break;
+            }
+            return pts;
+        }
+
+        // ==========================================
+        // 6. 物理世界步进
+        // ==========================================
+        function stepSimulation(dt) {
+            // 1. 自动信号灯周期
+            if (state.trafficLight.autoCycle) {
+                state.trafficLight.timer += dt;
+                const mod = state.trafficLight.timer % 14;
+                if (mod < 7) setTrafficLight('GREEN');
+                else if (mod < 9) setTrafficLight('YELLOW');
+                else setTrafficLight('RED');
+            }
+
+            // 2. 动态障碍物运动
+            if (state.obsMoving && state.roadSamples.length > 2) {
+                state.obstacles.forEach(obs => {
+                    if (state.dragging && state.dragging.type === 'obs' && state.dragging.id === obs.id) return;
+
+                    if (obs.kind === 'ped') {
+                        // 行人沿道路法向往返横穿
+                        obs.oscPhase = (obs.oscPhase || 0) + dt * 0.95;
+                        const offset = Math.sin(obs.oscPhase) * (state.params.roadHalfWidth * 0.88);
+                        const ax = obs.anchorX !== undefined ? obs.anchorX : obs.x;
+                        const ay = obs.anchorY !== undefined ? obs.anchorY : obs.y;
+                        const axis = obs.oscAxis || { nx: 0, ny: 1 };
+                        const nextX = ax + axis.nx * offset;
+                        const nextY = ay + axis.ny * offset;
+                        obs.vx = (nextX - obs.x) / Math.max(dt, 1e-3);
+                        obs.vy = (nextY - obs.y) / Math.max(dt, 1e-3);
+                        obs.x = nextX;
+                        obs.y = nextY;
+                    } else if (obs.kind === 'veh') {
+                        // 车辆沿道路弧长 s 缓慢巡航
+                        obs.sCursor = ((obs.sCursor || 0) + dt * 24) % Math.max(100, state.totalRoadLength * 0.85);
+                        let sp = state.roadSamples[0];
+                        for (let i = 0; i < state.roadSamples.length; i++) {
+                            if (state.roadSamples[i].s >= obs.sCursor) {
+                                sp = state.roadSamples[i];
+                                break;
+                            }
+                        }
+                        obs.x = sp.x - sp.nx * 16;
+                        obs.y = sp.y - sp.ny * 16;
+                        obs.vx = sp.tx * 24;
+                        obs.vy = sp.ty * 24;
+                        obs.heading = Math.atan2(sp.ty, sp.tx);
+                    }
+                });
+            }
+
+            // 3. 运行 CaP Harness 监督器
+            runCaPHarness();
+
+            // 4. 更新机器人运动
+            if (state.robot.running) {
+                const f = evaluateVectorField(state.robot.x, state.robot.y, true);
+                const scale = state.telemetry.capSpeedScale;
+                const targetVx = f.vx * scale;
+                const targetVy = f.vy * scale;
+
+                const alpha = Math.min(1, dt * 7.0);
+                state.robot.vx += (targetVx - state.robot.vx) * alpha;
+                state.robot.vy += (targetVy - state.robot.vy) * alpha;
+
+                state.robot.x += state.robot.vx * dt;
+                state.robot.y += state.robot.vy * dt;
+
+                const spd = Math.hypot(state.robot.vx, state.robot.vy);
+                if (spd > 2.5) {
+                    state.robot.heading = Math.atan2(state.robot.vy, state.robot.vx);
+                }
+
+                // 检测是否切弯越过路沿边界
+                const projNow = projectToRoadManifold(state.robot.x, state.robot.y);
+                const violated = Math.abs(projNow.signedD) > state.params.roadHalfWidth;
+                if (violated) {
+                    state.robot.violationFrames += 1;
+                    updateViolationBadge();
+                }
+
+                const last = state.robot.trail[state.robot.trail.length - 1];
+                if (!last || Math.hypot(state.robot.x - last.x, state.robot.y - last.y) > 4) {
+                    state.robot.trail.push({ x: state.robot.x, y: state.robot.y, violated });
+                    if (state.robot.trail.length > 320) state.robot.trail.shift();
+                }
+
+                if (Math.hypot(state.robot.x - state.goal.x, state.robot.y - state.goal.y) < 14) {
+                    state.robot.running = false;
+                    updateRobotButtonUI();
+                }
+            }
+
+            // 更新遥测栏数字
+            const pxPerM = 12;
+            const spdMps = state.robot.running ? Math.hypot(state.robot.vx, state.robot.vy) / pxPerM : 0;
+            document.getElementById('tele-v').textContent = `${spdMps.toFixed(2)} m/s`;
+            document.getElementById('tele-k-ego').textContent = `${(state.telemetry.kappaEgo * pxPerM).toFixed(3)}`;
+            document.getElementById('tele-k-ahead').textContent = `${(state.telemetry.kappaAhead * pxPerM).toFixed(3)}`;
+            document.getElementById('tele-d').textContent = `${(state.telemetry.lateralD / pxPerM).toFixed(2)} m`;
+            document.getElementById('tele-obs').textContent = `${(state.telemetry.minObsDist / pxPerM).toFixed(2)} m`;
+        }
+
+        function updateViolationBadge() {
+            const el = document.getElementById('stat-violation');
+            const count = state.robot.violationFrames;
+            el.textContent = `路沿越界帧数: ${count}`;
+            if (count > 0) {
+                el.className = 'px-2 py-0.5 rounded bg-rose-500/25 text-rose-300 border border-rose-500/50 font-semibold';
+            } else {
+                el.className = 'px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+            }
+        }
+
+        // ==========================================
+        // 7. BEV 画布渲染引擎
+        // ==========================================
+        function drawArrow(ctx, x1, y1, x2, y2, color, width = 1.4, headLen = 5) {
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const len = Math.hypot(dx, dy);
+            if (len < 2) return;
+            const ang = Math.atan2(dy, dx);
+            ctx.save();
+            ctx.strokeStyle = color;
+            ctx.fillStyle = color;
+            ctx.lineWidth = width;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(x2, y2);
+            ctx.lineTo(x2 - headLen * Math.cos(ang - Math.PI / 6), y2 - headLen * Math.sin(ang - Math.PI / 6));
+            ctx.lineTo(x2 - headLen * Math.cos(ang + Math.PI / 6), y2 - headLen * Math.sin(ang + Math.PI / 6));
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+        }
+
+        function renderBEV() {
+            const w = viewSize.w;
+            const h = viewSize.h;
+            ctx.clearRect(0, 0, w, h);
+
+            // 1. 深色战术底图网格
+            ctx.fillStyle = '#050811';
+            ctx.fillRect(0, 0, w, h);
+
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.045)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let x = 0; x <= w; x += 32) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
+            for (let y = 0; y <= h; y += 32) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
+            ctx.stroke();
+
+            const samples = state.roadSamples;
+            const halfW = state.params.roadHalfWidth;
+
+            if (samples.length > 1) {
+                // 2. 绘制弯曲沥青道路多边形与路沿边界
+                const leftEdge = samples.map(s => ({ x: s.x + s.nx * halfW, y: s.y + s.ny * halfW }));
+                const rightEdge = samples.map(s => ({ x: s.x - s.nx * halfW, y: s.y - s.ny * halfW }));
+
+                ctx.save();
+                ctx.beginPath();
+                leftEdge.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+                for (let i = rightEdge.length - 1; i >= 0; i--) {
+                    ctx.lineTo(rightEdge[i].x, rightEdge[i].y);
+                }
+                ctx.closePath();
+                ctx.fillStyle = '#111827';
+                ctx.fill();
+
+                // 3. 曲率热力带可视化（急弯处呈现暖琥珀/玫瑰色带）
+                if (state.showCurvatureHeatmap) {
+                    for (let i = 0; i < samples.length - 1; i++) {
+                        const s0 = samples[i];
+                        const s1 = samples[i + 1];
+                        const kNorm = Math.min(1, s0.kappa / 0.018);
+                        if (kNorm > 0.12) {
+                            ctx.strokeStyle = `rgba(245, 158, 11, ${kNorm * 0.38})`;
+                            ctx.lineWidth = halfW * 1.85;
+                            ctx.lineCap = 'butt';
+                            ctx.beginPath();
+                            ctx.moveTo(s0.x, s0.y);
+                            ctx.lineTo(s1.x, s1.y);
+                            ctx.stroke();
+                        }
+                    }
+                }
+
+                // 左右路沿实线（若当前处于直线切弯越界警告则闪烁红光）
+                ctx.strokeStyle = state.telemetry.capMode === 'BOUNDARY_VIOLATION_ALERT' ? '#f43f5e' : 'rgba(248, 250, 252, 0.75)';
+                ctx.lineWidth = 2.6;
+                ctx.beginPath();
+                leftEdge.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+                ctx.stroke();
+
+                ctx.beginPath();
+                rightEdge.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+                ctx.stroke();
+
+                // 道路中央黄色虚线
+                ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
+                ctx.lineWidth = 1.6;
+                ctx.setLineDash([12, 12]);
+                ctx.beginPath();
+                samples.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.restore();
+
+                // 4. 绘制弯后斑马线与红绿灯停止线
+                const cwIdx = Math.min(samples.length - 1, Math.floor(samples.length * state.trafficLight.crosswalkSRatio));
+                const cwSp = samples[cwIdx];
+                ctx.save();
+                ctx.translate(cwSp.x, cwSp.y);
+                ctx.rotate(Math.atan2(cwSp.ty, cwSp.tx));
+
+                // 斑马线白条
+                ctx.fillStyle = 'rgba(241, 245, 249, 0.28)';
+                for (let offsetY = -halfW + 8; offsetY < halfW - 8; offsetY += 14) {
+                    ctx.fillRect(-14, offsetY, 28, 7);
+                }
+
+                // 停止线与红绿灯阻断光幕
+                const light = state.trafficLight.state;
+                ctx.strokeStyle = light === 'RED' ? '#f43f5e' : (light === 'YELLOW' ? '#f59e0b' : '#ffffff');
+                ctx.lineWidth = 3.5;
+                ctx.beginPath();
+                ctx.moveTo(-24, -halfW + 2);
+                ctx.lineTo(-24, halfW - 2);
+                ctx.stroke();
+
+                if (light === 'RED' || light === 'YELLOW') {
+                    const grad = ctx.createLinearGradient(-75, 0, -24, 0);
+                    const rgb = light === 'RED' ? '244, 63, 94' : '245, 158, 11';
+                    grad.addColorStop(0, `rgba(${rgb}, 0)`);
+                    grad.addColorStop(1, `rgba(${rgb}, 0.30)`);
+                    ctx.fillStyle = grad;
+                    ctx.fillRect(-75, -halfW + 2, 51, (halfW - 2) * 2);
+                }
+
+                // 路侧信号灯指示灯组
+                ctx.fillStyle = '#020617';
+                ctx.strokeStyle = '#475569';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.roundRect(-34, halfW + 8, 42, 15, 5);
+                ctx.fill();
+                ctx.stroke();
+
+                [
+                    { st: 'RED', cx: -25, col: '#f43f5e' },
+                    { st: 'YELLOW', cx: -13, col: '#f59e0b' },
+                    { st: 'GREEN', cx: -1, col: '#10b981' }
+                ].forEach(l => {
+                    ctx.fillStyle = light === l.st ? l.col : 'rgba(100, 116, 139, 0.25)';
+                    ctx.beginPath();
+                    ctx.arc(l.cx, halfW + 15.5, 4, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+                ctx.restore();
+            }
+
+            // 5. 绘制 BEV 二维连续速度场箭头网格
+            if (state.params.showArrows) {
+                const cols = 25;
+                const rows = 14;
+                for (let r = 0; r < rows; r++) {
+                    for (let c = 0; c < cols; c++) {
+                        const gx = ((c + 0.5) / cols) * w;
+                        const gy = ((r + 0.5) / rows) * h;
+                        const { vx, vy } = evaluateVectorField(gx, gy, false);
+                        const spd = Math.hypot(vx, vy);
+                        if (spd < 3) continue;
+                        const nx = vx / spd;
+                        const ny = vy / spd;
+                        const len = Math.min(17, 4 + spd * 0.11);
+
+                        const proj = projectToRoadManifold(gx, gy);
+                        const insideRoad = Math.abs(proj.signedD) <= halfW;
+                        const color = insideRoad
+                            ? 'rgba(56, 189, 248, 0.42)'
+                            : 'rgba(129, 140, 248, 0.16)';
+                        drawArrow(ctx, gx - nx * len * 0.4, gy - ny * len * 0.4, gx + nx * len * 0.6, gy + ny * len * 0.6, color, 1.15, 4);
+                    }
+                }
+            }
+
+            // 6. 绘制多流线走廊束（观察整束流线如何在急弯处贴弯 or 切弯）
+            const startProj = projectToRoadManifold(state.start.x, state.start.y);
+            if (state.params.showBundle) {
+                const offsets = [-34, -17, 17, 34];
+                ctx.save();
+                ctx.strokeStyle = state.guidanceMode === 'naive'
+                    ? 'rgba(244, 63, 94, 0.26)'
+                    : 'rgba(56, 189, 248, 0.24)';
+                ctx.lineWidth = 1.4;
+                offsets.forEach(od => {
+                    const sx = state.start.x + startProj.sample.nx * od;
+                    const sy = state.start.y + startProj.sample.ny * od;
+                    const flow = integrateStreamline(sx, sy, 180);
+                    ctx.beginPath();
+                    flow.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+                    ctx.stroke();
+                });
+                ctx.restore();
+            }
+
+            // 7. 绘制主规划流线（RK4 积分）
+            const anchor = state.robot.running ? { x: state.robot.x, y: state.robot.y } : state.start;
+            const mainFlow = integrateStreamline(anchor.x, anchor.y, 230);
+            if (mainFlow.length > 1) {
+                const mainColor = state.guidanceMode === 'naive' ? '#f43f5e' : '#38bdf8';
+                ctx.save();
+                ctx.strokeStyle = state.guidanceMode === 'naive' ? 'rgba(244, 63, 94, 0.25)' : 'rgba(56, 189, 248, 0.25)';
+                ctx.lineWidth = 9;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                mainFlow.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+                ctx.stroke();
+
+                ctx.strokeStyle = mainColor;
+                ctx.lineWidth = 2.8;
+                ctx.beginPath();
+                mainFlow.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+                ctx.stroke();
+
+                // 流动粒子指示方向
+                for (let k = 0; k < 12; k++) {
+                    const phase = ((state.time * 0.42) + k / 12) % 1;
+                    const idx = Math.floor(phase * (mainFlow.length - 1));
+                    const pt = mainFlow[idx];
+                    ctx.fillStyle = '#ffffff';
+                    ctx.beginPath();
+                    ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+            }
+
+            // 8. 绘制动态障碍物（行人圆形社交圈 & 车辆定向矩形）
+            state.obstacles.forEach(obs => {
+                const isSel = obs.id === state.selectedObsId;
+                ctx.save();
+
+                if (state.params.showZones) {
+                    const zr = obs.r + state.params.rSocial;
+                    ctx.strokeStyle = obs.kind === 'ped' ? 'rgba(251, 191, 36, 0.35)' : 'rgba(244, 63, 94, 0.35)';
+                    ctx.fillStyle = obs.kind === 'ped' ? 'rgba(251, 191, 36, 0.06)' : 'rgba(244, 63, 94, 0.06)';
+                    ctx.lineWidth = 1.2;
+                    ctx.setLineDash([4, 4]);
+                    ctx.beginPath();
+                    ctx.arc(obs.x, obs.y, zr, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+                }
+
+                if (obs.kind === 'ped') {
+                    ctx.fillStyle = '#f59e0b';
+                    ctx.strokeStyle = isSel ? '#ffffff' : '#fef3c7';
+                    ctx.lineWidth = isSel ? 2.5 : 1.5;
+                    ctx.beginPath();
+                    ctx.arc(obs.x, obs.y, obs.r, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.stroke();
+
+                    if (Math.hypot(obs.vx, obs.vy) > 1) {
+                        drawArrow(ctx, obs.x, obs.y, obs.x + obs.vx * 0.75, obs.y + obs.vy * 0.75, '#fde68a', 1.6, 5);
+                    }
+                } else {
+                    ctx.translate(obs.x, obs.y);
+                    ctx.rotate(obs.heading || 0);
+                    const len = obs.length || 48;
+                    const wid = obs.width || 24;
+                    ctx.fillStyle = '#e11d48';
+                    ctx.strokeStyle = isSel ? '#ffffff' : '#fecdd3';
+                    ctx.lineWidth = isSel ? 2.5 : 1.5;
+                    ctx.beginPath();
+                    ctx.roundRect(-len / 2, -wid / 2, len, wid, 5);
+                    ctx.fill();
+                    ctx.stroke();
+                }
+                ctx.restore();
+            });
+
+            // 9. 绘制可拖拽的道路骨架控制点（黄色菱形）
+            if (state.params.showSpine) {
+                state.roadControlPts.forEach((cp, idx) => {
+                    const cx = cp.x * w;
+                    const cy = cp.y * h;
+                    ctx.save();
+                    ctx.translate(cx, cy);
+                    ctx.rotate(Math.PI / 4);
+                    ctx.fillStyle = '#fbbf24';
+                    ctx.strokeStyle = '#050811';
+                    ctx.lineWidth = 2;
+                    ctx.fillRect(-6, -6, 12, 12);
+                    ctx.strokeRect(-6, -6, 12, 12);
+                    ctx.restore();
+
+                    ctx.fillStyle = 'rgba(253, 230, 138, 0.85)';
+                    ctx.font = '600 10px JetBrains Mono';
+                    ctx.fillText(`R${idx}`, cx + 9, cy - 8);
+                });
+            }
+
+            // 10. 绘制起点与终点
+            ctx.save();
+            ctx.fillStyle = '#10b981';
+            ctx.beginPath();
+            ctx.arc(state.start.x, state.start.y, 6.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#a7f3d0';
+            ctx.font = '600 10px JetBrains Mono';
+            ctx.fillText('START', state.start.x - 15, state.start.y - 12);
+
+            const pulse = 12 + Math.sin(state.time * 4) * 3;
+            ctx.strokeStyle = 'rgba(244, 63, 94, 0.55)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(state.goal.x, state.goal.y, pulse, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = '#f43f5e';
+            ctx.beginPath();
+            ctx.arc(state.goal.x, state.goal.y, 6.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#fecdd3';
+            ctx.fillText('GOAL', state.goal.x - 13, state.goal.y - 14);
+            ctx.restore();
+
+            // 11. 绘制机器人历史轨迹（越界段用玫瑰红标出）与机器人本体
+            if (state.robot.trail.length > 1) {
+                for (let i = 1; i < state.robot.trail.length; i++) {
+                    const p0 = state.robot.trail[i - 1];
+                    const p1 = state.robot.trail[i];
+                    ctx.strokeStyle = p1.violated ? '#f43f5e' : '#10b981';
+                    ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.moveTo(p0.x, p0.y);
+                    ctx.lineTo(p1.x, p1.y);
+                    ctx.stroke();
+                }
+            }
+
+            ctx.save();
+            ctx.translate(state.robot.x, state.robot.y);
+            ctx.rotate(state.robot.heading);
+            ctx.fillStyle = '#0ea5e9';
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(0, 0, 11, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.moveTo(8, 0);
+            ctx.lineTo(-4, -4.5);
+            ctx.lineTo(-4, 4.5);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+        }
+
+        // ==========================================
+        // 8. 指针拖拽与交互绑定
+        // ==========================================
+        function resizeCanvas() {
+            const dpr = window.devicePixelRatio || 1;
+            const wrap = document.getElementById('bev-wrapper');
+            const rect = wrap.getBoundingClientRect();
+            const prevW = viewSize.w;
+            const prevH = viewSize.h;
+
+            viewSize = { w: rect.width, h: rect.height };
+            canvas.width = rect.width * dpr;
+            canvas.height = rect.height * dpr;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            if (state.roadControlPts.length > 0) {
+                rebuildRoadGeometry();
+                if (prevW > 0 && prevH > 0) {
+                    const sx = viewSize.w / prevW;
+                    const sy = viewSize.h / prevH;
+                    state.start.x *= sx; state.start.y *= sy;
+                    state.goal.x *= sx; state.goal.y *= sy;
+                    state.robot.x *= sx; state.robot.y *= sy;
+                    state.obstacles.forEach(o => {
+                        o.x *= sx; o.y *= sy;
+                        if (o.anchorX !== undefined) { o.anchorX *= sx; o.anchorY *= sy; }
+                    });
+                }
+            }
+        }
+
+        function getPointerPos(e) {
+            const rect = canvas.getBoundingClientRect();
+            const cx = e.touches ? e.touches[0].clientX : e.clientX;
+            const cy = e.touches ? e.touches[0].clientY : e.clientY;
+            return { x: cx - rect.left, y: cy - rect.top };
+        }
+
+        function updateDeleteBtn() {
+            document.getElementById('btn-del-obs').disabled = state.selectedObsId === null;
+        }
+
+        canvas.addEventListener('pointerdown', (e) => {
+            const pos = getPointerPos(e);
+            const w = viewSize.w;
+            const h = viewSize.h;
+
+            if (state.tool === 'add_ped') {
+                const proj = projectToRoadManifold(pos.x, pos.y);
+                const newObs = {
+                    id: state.nextObsId++, kind: 'ped',
+                    x: pos.x, y: pos.y, vx: 0, vy: 0, r: 12,
+                    anchorX: proj.sample.x, anchorY: proj.sample.y,
+                    oscPhase: 0, oscAxis: { nx: proj.sample.nx, ny: proj.sample.ny }
+                };
+                state.obstacles.push(newObs);
+                state.selectedObsId = newObs.id;
+                updateDeleteBtn();
+                return;
+            }
+            if (state.tool === 'add_veh') {
+                const proj = projectToRoadManifold(pos.x, pos.y);
+                const newObs = {
+                    id: state.nextObsId++, kind: 'veh',
+                    x: pos.x, y: pos.y, vx: proj.sample.tx * 16, vy: proj.sample.ty * 16,
+                    heading: Math.atan2(proj.sample.ty, proj.sample.tx),
+                    r: 20, length: 48, width: 24, sCursor: proj.s
+                };
+                state.obstacles.push(newObs);
+                state.selectedObsId = newObs.id;
+                updateDeleteBtn();
+                return;
+            }
+
+            // 1. 优先检测是否命中道路骨架控制点
+            if (state.params.showSpine) {
+                for (let i = 0; i < state.roadControlPts.length; i++) {
+                    const cp = state.roadControlPts[i];
+                    if (Math.hypot(cp.x * w - pos.x, cp.y * h - pos.y) < 18) {
+                        state.dragging = { type: 'road', index: i };
+                        canvas.setPointerCapture(e.pointerId);
+                        return;
+                    }
+                }
+            }
+
+            // 2. 检测起点与终点
+            if (Math.hypot(pos.x - state.start.x, pos.y - state.start.y) < 20) {
+                state.dragging = { type: 'start' };
+                canvas.setPointerCapture(e.pointerId);
+                return;
+            }
+            if (Math.hypot(pos.x - state.goal.x, pos.y - state.goal.y) < 20) {
+                state.dragging = { type: 'goal' };
+                canvas.setPointerCapture(e.pointerId);
+                return;
+            }
+
+            // 3. 检测动态障碍物
+            for (let i = state.obstacles.length - 1; i >= 0; i--) {
+                const obs = state.obstacles[i];
+                if (Math.hypot(pos.x - obs.x, pos.y - obs.y) < 26) {
+                    state.dragging = { type: 'obs', id: obs.id };
+                    state.selectedObsId = obs.id;
+                    updateDeleteBtn();
+                    canvas.setPointerCapture(e.pointerId);
+                    return;
+                }
+            }
+
+            state.selectedObsId = null;
+            updateDeleteBtn();
+        });
+
+        canvas.addEventListener('pointermove', (e) => {
+            const pos = getPointerPos(e);
+            const w = viewSize.w;
+            const h = viewSize.h;
+            const cx = Math.max(24, Math.min(w - 24, pos.x));
+            const cy = Math.max(24, Math.min(h - 24, pos.y));
+
+            if (!state.dragging) {
+                if (state.tool !== 'drag') {
+                    canvas.style.cursor = 'crosshair';
+                    return;
+                }
+                const nearRoad = state.params.showSpine && state.roadControlPts.some(cp => Math.hypot(cp.x * w - pos.x, cp.y * h - pos.y) < 18);
+                const nearEnd = Math.hypot(pos.x - state.start.x, pos.y - state.start.y) < 18 || Math.hypot(pos.x - state.goal.x, pos.y - state.goal.y) < 18;
+                const nearObs = state.obstacles.some(o => Math.hypot(pos.x - o.x, pos.y - o.y) < 24);
+                canvas.style.cursor = (nearRoad || nearEnd || nearObs) ? 'grab' : 'default';
+                return;
+            }
+
+            canvas.style.cursor = 'grabbing';
+            if (state.dragging.type === 'road') {
+                const cp = state.roadControlPts[state.dragging.index];
+                cp.x = cx / w;
+                cp.y = cy / h;
+                rebuildRoadGeometry();
+            } else if (state.dragging.type === 'start') {
+                state.start.x = cx;
+                state.start.y = cy;
+                if (!state.robot.running) resetRobot();
+            } else if (state.dragging.type === 'goal') {
+                state.goal.x = cx;
+                state.goal.y = cy;
+            } else if (state.dragging.type === 'obs') {
+                const obs = state.obstacles.find(o => o.id === state.dragging.id);
+                if (obs) {
+                    obs.x = cx;
+                    obs.y = cy;
+                    const proj = projectToRoadManifold(cx, cy);
+                    obs.anchorX = proj.sample.x;
+                    obs.anchorY = proj.sample.y;
+                    obs.oscAxis = { nx: proj.sample.nx, ny: proj.sample.ny };
+                    obs.sCursor = proj.s;
+                }
+            }
+        });
+
+        const endDrag = () => {
+            state.dragging = null;
+            canvas.style.cursor = state.tool === 'drag' ? 'default' : 'crosshair';
+        };
+        canvas.addEventListener('pointerup', endDrag);
+        canvas.addEventListener('pointercancel', endDrag);
+
+        // 引导场模式切换（流形切向引导 vs 传统全局直线吸引）
+        document.querySelectorAll('.guidance-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.guidanceMode = btn.dataset.guidance;
+                document.querySelectorAll('.guidance-btn').forEach(b => {
+                    const active = b.dataset.guidance === state.guidanceMode;
+                    if (!active) {
+                        b.className = 'guidance-btn px-3 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center justify-center gap-2 bg-tactical-950 border-slate-800 text-slate-400 hover:text-slate-200';
+                    } else if (state.guidanceMode === 'manifold') {
+                        b.className = 'guidance-btn px-3 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center justify-center gap-2 bg-sky-500/20 border-sky-400/60 text-sky-200 shadow-sm';
+                    } else {
+                        b.className = 'guidance-btn px-3 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center justify-center gap-2 bg-rose-500/20 border-rose-400/60 text-rose-200 shadow-sm';
+                    }
+                });
+
+                const diag = document.getElementById('diagnosis-text');
+                if (state.guidanceMode === 'manifold') {
+                    diag.innerHTML = '当前处于<strong class="text-sky-400">道路流形切向引导 + SDF 边界势场</strong>模式：速度场沿样条切向量 <code class="font-mono text-sky-300">t(s)</code> 与自适应前瞻点推进，并由道路有向距离场梯度 <code class="font-mono text-indigo-300">-∇SDF</code> 防止切弯越界。';
+                } else {
+                    diag.innerHTML = '当前处于<strong class="text-rose-400">传统全局直线吸引场 (Naive Euclidean)</strong>模式：流线直接拉向终点，在连续 S 弯与直角急弯处会<strong class="text-rose-300">严重切弯并冲出路沿边界</strong>，触发安全护盾越界报警！';
+                }
+            });
+        });
+
+        // 道路拓扑预设按钮
+        document.querySelectorAll('.preset-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.preset-btn').forEach(b => {
+                    b.className = 'preset-btn px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 transition whitespace-nowrap';
+                });
+                btn.className = 'preset-btn px-2.5 py-1 rounded-lg text-xs font-medium bg-tactical-800 text-sky-400 shadow-sm transition whitespace-nowrap';
+                loadRoadPreset(btn.dataset.preset);
+            });
+        });
+
+        // 工具按钮切换
+        document.querySelectorAll('.tool-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.tool = btn.dataset.tool;
+                document.querySelectorAll('.tool-btn').forEach(b => {
+                    const active = b.dataset.tool === state.tool;
+                    b.className = active
+                        ? 'tool-btn px-2.5 py-1 rounded-md font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                        : 'tool-btn px-2.5 py-1 rounded-md font-medium bg-tactical-850 text-slate-300 border border-slate-700/80 hover:border-slate-500';
+                });
+            });
+        });
+
+        document.getElementById('btn-del-obs').addEventListener('click', () => {
+            if (state.selectedObsId !== null) {
+                state.obstacles = state.obstacles.filter(o => o.id !== state.selectedObsId);
+                state.selectedObsId = null;
+                updateDeleteBtn();
+            }
+        });
+
+        // 信号灯按钮
+        document.querySelectorAll('.light-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.trafficLight.autoCycle = false;
+                document.getElementById('chk-auto-light').checked = false;
+                setTrafficLight(btn.dataset.light);
+            });
+        });
+        document.getElementById('chk-auto-light').addEventListener('change', e => state.trafficLight.autoCycle = e.target.checked);
+
+        // 机器人启停与重置
+        function updateRobotButtonUI() {
+            const btn = document.getElementById('btn-robot-toggle');
+            const icon = document.getElementById('robot-btn-icon');
+            const text = document.getElementById('robot-btn-text');
+            if (state.robot.running) {
+                btn.className = 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20 transition flex items-center gap-1.5';
+                icon.textContent = '⏸';
+                text.textContent = '暂停机器人巡航';
+            } else {
+                btn.className = 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 transition flex items-center gap-1.5';
+                icon.textContent = '▶';
+                text.textContent = '启动机器人沿流线行进';
+            }
+        }
+
+        document.getElementById('btn-robot-toggle').addEventListener('click', () => {
+            if (!state.robot.running && Math.hypot(state.robot.x - state.goal.x, state.robot.y - state.goal.y) < 16) {
+                resetRobot();
+            }
+            state.robot.running = !state.robot.running;
+            updateRobotButtonUI();
+        });
+
+        document.getElementById('btn-robot-reset').addEventListener('click', () => {
+            state.robot.running = false;
+            updateRobotButtonUI();
+            resetRobot();
+        });
+
+        document.getElementById('btn-curvature-heatmap').addEventListener('click', () => {
+            state.showCurvatureHeatmap = !state.showCurvatureHeatmap;
+            document.getElementById('heatmap-dot').style.opacity = state.showCurvatureHeatmap ? '1' : '0.3';
+        });
+
+        document.getElementById('chk-obs-move').addEventListener('change', e => state.obsMoving = e.target.checked);
+
+        // 滑块参数绑定
+        const bindRange = (id, key, labelId, fmt) => {
+            const el = document.getElementById(id);
+            el.addEventListener('input', () => {
+                state.params[key] = parseFloat(el.value);
+                document.getElementById(labelId).textContent = fmt(state.params[key]);
+            });
+        };
+
+        bindRange('param-tangent', 'kTangent', 'val-tangent', v => v.toFixed(2));
+        bindRange('param-boundary', 'kBoundary', 'val-boundary', v => v.toFixed(2));
+        bindRange('param-vmax', 'vMax', 'val-vmax', v => `${v} px/s`);
+        bindRange('param-rsocial', 'rSocial', 'val-rsocial', v => `${v} px`);
+        bindRange('param-vortex', 'vortexWeight', 'val-vortex', v => v.toFixed(2));
+        bindRange('param-roadwidth', 'roadHalfWidth', 'val-roadwidth', v => `${v} px`);
+
+        document.getElementById('chk-show-arrows').addEventListener('change', e => state.params.showArrows = e.target.checked);
+        document.getElementById('chk-show-bundle').addEventListener('change', e => state.params.showBundle = e.target.checked);
+        document.getElementById('chk-show-spine').addEventListener('change', e => state.params.showSpine = e.target.checked);
+        document.getElementById('chk-show-zones').addEventListener('change', e => state.params.showZones = e.target.checked);
+
+        // ==========================================
+        // 9. 主动画循环
+        // ==========================================
+        let lastTime = performance.now();
+        function mainLoop(now) {
+            const dt = Math.min(0.05, (now - lastTime) / 1000);
+            lastTime = now;
+            state.time += dt;
+
+            stepSimulation(dt);
+            renderBEV();
+
+            requestAnimationFrame(mainLoop);
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+        window.onload = function () {
+            resizeCanvas();
+            loadRoadPreset('scurve');
+            requestAnimationFrame(mainLoop);
+        };
+    </script>
+</body>
+</html>

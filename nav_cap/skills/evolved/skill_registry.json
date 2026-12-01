@@ -1,0 +1,102 @@
+{
+  "version": 5,
+  "skills": [
+    {
+      "name": "RouteGuidedCruiseSkill",
+      "priority": 10,
+      "category": "cruise",
+      "description": "Smooth route-backbone cruise staying squarely centered on the verified sidewalk corridor with urban speed compliance.",
+      "source_code": "def apply_skill(api):\n    road = api.get_road_geometry()\n    goal = api.get_nav_goal()\n    # Stay centered on verified sidewalk route (0.0 bias prevents curb/roadway clipping)\n    v_max = 1.12\n    if goal.checkpoints_remaining == 0 and goal.dist_m < 3.0:\n        v_max = min(v_max, max(0.32, goal.dist_m * 0.42))\n    # Smoothly cap speed when front LiDAR corridor narrows\n    if road.front_clear_m < 3.5:\n        v_max = min(v_max, clip(0.38 + road.front_clear_m * 0.22, 0.38, 1.12))\n    api.set_field_params(\n        v_max=v_max,\n        k_tangent=1.40,\n        k_lane=1.60,\n        k_boundary=2.10,\n        k_repulse=1.20,\n        w_vortex=1.00,\n        social_radius=1.25,\n        lateral_bias=0.0,\n        lookahead_scale=1.0,\n        mode_tag=\"ROUTE_GUIDED_CRUISE\",\n        reason=\"Smooth route-guided sidewalk cruise\",\n    )\n    return True\n",
+      "version": 1,
+      "enabled": true,
+      "origin": "seed",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "AdverseWeatherSkill",
+      "priority": 20,
+      "category": "weather",
+      "description": "Reduces cruise speed and expands safety padding when traction drops or LiDAR/GPS dropout increases in rain, snow, or fog.",
+      "source_code": "def apply_skill(api):\n    ego = api.get_ego_state()\n    p = api.current_params()\n    low_grip = ego.traction_est < 0.80\n    heavy_dropout = ego.lidar_dropout_ratio > 0.42 or ego.gps_dropout_s > 1.5\n    if not low_grip and not heavy_dropout:\n        return False\n    api.set_field_params(\n        v_max=min(p.v_max, 0.80 if low_grip else 0.86),\n        social_radius=max(p.social_radius, 1.40),\n        lookahead_scale=0.85,\n        mode_tag=\"WEATHER_CAUTIOUS_CRUISE\",\n        reason=\"Low traction or weather sensor dropout\",\n    )\n    return True\n",
+      "version": 1,
+      "enabled": true,
+      "origin": "seed",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "TurnAnticipationSkill",
+      "priority": 30,
+      "category": "geometry",
+      "description": "Uses turn-by-turn route guidance to pre-decelerate smoothly ahead of sharp corners and tighten corridor adherence.",
+      "source_code": "def apply_skill(api):\n    road = api.get_road_geometry()\n    p = api.current_params()\n    near_turn = road.next_turn_dist_m < 4.0 and abs(road.next_turn_angle_rad) > 0.45\n    curved = max(road.curvature_ego, road.max_curvature) > 0.28\n    if not near_turn and not curved:\n        return False\n    turn_mag = abs(road.next_turn_angle_rad) if near_turn else 0.65\n    v_turn = clip(0.95 - 0.28 * turn_mag, 0.48, 0.86)\n    api.set_field_params(\n        v_max=min(p.v_max, v_turn),\n        k_lane=max(p.k_lane, 2.20),\n        lateral_bias=0.0,\n        lookahead_scale=0.72,\n        mode_tag=\"TURN_ANTICIPATION\",\n        reason=\"Turn-by-turn smooth corner deceleration\",\n    )\n    return True\n",
+      "version": 1,
+      "enabled": true,
+      "origin": "seed",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "BlindOcclusionCreepSkill",
+      "priority": 40,
+      "category": "geometry",
+      "description": "Slows smoothly when front LiDAR reveals a sharp near-field occlusion edge (blind corner or parked vehicle).",
+      "source_code": "def apply_skill(api):\n    road = api.get_road_geometry()\n    p = api.current_params()\n    if not road.occlusion_edge_ahead or road.occlusion_dist_m > 3.6:\n        return False\n    api.set_field_params(\n        v_max=min(p.v_max, 0.78),\n        social_radius=max(p.social_radius, 1.38),\n        mode_tag=\"OCCLUSION_CREEP\",\n        reason=\"Blind occlusion edge cautious approach\",\n    )\n    return True\n",
+      "version": 1,
+      "enabled": true,
+      "origin": "seed",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "FrontObstacleCourtesySkill",
+      "priority": 55,
+      "category": "social",
+      "description": "Uses multi-modal Open-Vocab Vision + LiDAR tracking to yield below 0.88 m/s and glide gently around visible pedestrians within the safe sidewalk.",
+      "source_code": "def apply_skill(api):\n    agents = api.get_dynamic_agents(radius_m=6.5)\n    road = api.get_road_geometry()\n    p = api.current_params()\n    front = [a for a in agents if a.rel_forward > 0.10 and a.rel_forward < 5.5 and abs(a.rel_left) < 1.65]\n    if not front:\n        return False\n    nearest = front[0]\n    # Keep speed strictly below social personal-space / no-yield threshold (0.88 m/s)\n    v_soc = clip(0.28 + 0.13 * nearest.surface_dist_m, 0.24, 0.72)\n    if nearest.ttc_s < 2.2:\n        v_soc = min(v_soc, 0.36)\n    # Gentle sidewalk-safe lateral glide opposite the pedestrian (never into >5.5m open street!)\n    bias = 0.0\n    if abs(nearest.rel_left) < 0.95 and nearest.dist_m < 4.2:\n        want_left = nearest.rel_left <= 0.0\n        if want_left and 1.15 <= road.left_clear_m <= 5.2:\n            bias = 0.30\n        elif (not want_left) and 1.15 <= road.right_clear_m <= 5.2:\n            bias = -0.30\n        elif 1.15 <= road.left_clear_m <= 5.2:\n            bias = 0.26\n        elif 1.15 <= road.right_clear_m <= 5.2:\n            bias = -0.26\n    ego = api.get_ego_state()\n    # Yield-wait ONLY for moving oncoming/crossing pedestrians when we haven't already stalled >2.2s;\n    # for stationary standing pedestrians, glide smoothly around them rather than deadlocking forever!\n    is_moving_ped = nearest.speed > 0.22 or nearest.ttc_s < 1.6\n    must_wait = (\n        is_moving_ped\n        and ego.stuck_duration_s < 2.2\n        and (\n            (nearest.surface_dist_m < 1.05 and abs(nearest.rel_left) < 0.78 and nearest.rel_forward > 0.08)\n            or (nearest.ttc_s < 1.5 and nearest.surface_dist_m < 1.55 and abs(nearest.rel_left) < 0.85)\n        )\n    )\n    if not is_moving_ped and nearest.surface_dist_m < 1.2:\n        v_soc = min(v_soc, 0.36)\n    api.set_field_params(\n        v_max=min(p.v_max, 0.0 if must_wait else v_soc),\n        yield_wait=must_wait,\n        lateral_bias=bias,\n        k_repulse=max(p.k_repulse, 1.65),\n        social_radius=max(p.social_radius, 1.50),\n        mode_tag=\"FRONT_SOCIAL_COURTESY\",\n        reason=\"Multi-modal social courtesy yield & sidewalk-safe glide\",\n    )\n    return True\n",
+      "version": 1,
+      "enabled": true,
+      "origin": "seed",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "FrontClusterDetourSkill",
+      "priority": 70,
+      "category": "social",
+      "description": "Detects emergent social groups (co-moving or visually-confirmed chatting pairs) and glides smoothly around their outer edge to avoid group-cut violations.",
+      "source_code": "def apply_skill(api):\n    groups = api.get_social_groups(radius_m=6.5)\n    ego = api.get_ego_state()\n    road = api.get_road_geometry()\n    p = api.current_params()\n    if not groups:\n        return False\n    g = groups[0]\n    # Project group centroid into ego left axis\n    lnx = -cos(ego.yaw)\n    lnz = -sin(ego.yaw)\n    g_left = (g.cx - ego.x) * lnx + (g.cz - ego.z) * lnz\n    bias = 0.0\n    if g_left <= 0.0 and 1.2 <= road.left_clear_m <= 5.2:\n        bias = 0.34\n    elif g_left > 0.0 and 1.2 <= road.right_clear_m <= 5.2:\n        bias = -0.34\n    api.set_field_params(\n        v_max=min(p.v_max, 0.50),\n        lateral_bias=bias,\n        k_repulse=max(p.k_repulse, 1.85),\n        social_radius=max(p.social_radius, 1.65),\n        mode_tag=\"FRONT_CLUSTER_DETOUR\",\n        reason=\"Route smoothly around emergent pedestrian social group\",\n    )\n    return True\n",
+      "version": 1,
+      "enabled": true,
+      "origin": "seed",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "CrosswalkRuleSkill",
+      "priority": 90,
+      "category": "traffic",
+      "description": "Enforces visually observed signals (RED/YELLOW/GUARD_CLOSED), STOP_SIGN hold, work zones, and LiDAR cross-traffic yield gaps.",
+      "source_code": "def apply_skill(api):\n    tl = api.get_traffic_light()\n    road = api.get_road_geometry()\n    vlm = api.get_vlm_fact()\n    p = api.current_params()\n\n    if tl.work_zone_ahead:\n        # Let the 3D-Depth + Open-Vocab lattice smoothly curve around cones/barriers without steering into open street\n        api.set_field_params(\n            v_max=min(p.v_max, 0.58),\n            lateral_bias=0.0,\n            mode_tag=\"WORK_ZONE_BYPASS\",\n            reason=\"Cautious lattice bypass of visually detected work zone\",\n        )\n        return True\n\n    if tl.state in (\"RED\", \"YELLOW\", \"GUARD_CLOSED\") and tl.confidence >= 0.48 and 0.0 <= tl.dist_to_stop_line_m < 9.5:\n        hold = tl.dist_to_stop_line_m < 2.2\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if hold else 0.58),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            full_stop_hold=hold,\n            mode_tag=\"CROSSWALK_RED_STOP\",\n            reason=\"Hold before signalized crosswalk\",\n        )\n        return True\n\n    if tl.state == \"STOP_SIGN\" and not tl.stop_sign_cleared and 0.0 <= tl.dist_to_stop_line_m < 5.5:\n        hold = tl.dist_to_stop_line_m < 1.75\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if hold else 0.46),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            full_stop_hold=hold,\n            mode_tag=\"STOP_SIGN_HOLD\",\n            reason=\"Mandatory curb full stop at stop sign / unsignalized crosswalk\",\n        )\n        return True\n\n    if tl.state == \"YIELD_TRAFFIC\" and tl.dist_to_stop_line_m < 7.5:\n        wait = tl.cross_traffic_gap_s < 2.5 and tl.dist_to_stop_line_m < 3.4\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if wait else 0.60),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            yield_wait=wait,\n            mode_tag=\"UNSIGNALIZED_TRAFFIC_YIELD\",\n            reason=\"Yield to incoming cross-traffic vehicles\",\n        )\n        return True\n\n    if tl.crosswalk_detected:\n        api.set_field_params(\n            v_max=min(p.v_max, 0.90),\n            lateral_bias=0.0,\n            mode_tag=\"CROSSWALK_CAUTIOUS_PASS\",\n            reason=\"Stay centered & under crosswalk speed cap\",\n        )\n        return True\n\n    if vlm is not None and vlm.suggested_side in (\"LEFT\", \"RIGHT\") and vlm.confidence >= 0.65:\n        bias = 0.36 if vlm.suggested_side == \"LEFT\" else -0.36\n        api.set_field_params(\n            v_max=min(p.v_max, 0.72),\n            lateral_bias=bias,\n            mode_tag=\"VLM_SEMANTIC_HINT\",\n            reason=\"Apply rare-VLM semantic side hint\",\n        )\n        return True\n    return False\n",
+      "version": 1,
+      "enabled": true,
+      "origin": "seed",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "AntiFreezeRecoverySkill",
+      "priority": 100,
+      "category": "recovery",
+      "description": "Gentle recovery maneuver only when genuinely stuck (non-waiting) for > 2.8 seconds.",
+      "source_code": "def apply_skill(api):\n    ego = api.get_ego_state()\n    road = api.get_road_geometry()\n    p = api.current_params()\n    if p.full_stop_hold or p.stop_line_active or p.yield_wait:\n        return False\n    goal = api.get_nav_goal()\n    if goal.checkpoints_remaining == 0 and goal.dist_m < 2.2:\n        return False\n    if ego.stuck_duration_s < 2.6:\n        return False\n    # Never trigger aggressive bypass into close front pedestrians; wait politely instead\n    near_peds = [a for a in api.get_dynamic_agents(radius_m=2.0) if a.rel_forward > 0.0 and abs(a.rel_left) < 1.0]\n    if near_peds:\n        return False\n    # Prefer bounded sidewalk clearance (1.1..5.0m) over open roadway (>5.5m)\n    if 1.1 <= road.left_clear_m <= 5.0 and road.right_clear_m > 5.5:\n        bias = 0.38\n    elif 1.1 <= road.right_clear_m <= 5.0 and road.left_clear_m > 5.5:\n        bias = -0.38\n    else:\n        bias = 0.38 if road.left_clear_m >= road.right_clear_m else -0.38\n    need_rev = ego.stuck_duration_s > 4.2 and road.front_clear_m < 0.95\n    api.set_field_params(\n        v_max=max(p.v_max, 0.62),\n        lateral_bias=bias,\n        k_lane=1.0,\n        reverse_escape=need_rev,\n        mode_tag=\"ANTI_FREEZE_RECOVERY\",\n        reason=\"Stuck recovery maneuver\",\n    )\n    return True\n",
+      "version": 1,
+      "enabled": true,
+      "origin": "seed",
+      "metrics_note": "",
+      "params": {}
+    }
+  ],
+  "history": []
+}

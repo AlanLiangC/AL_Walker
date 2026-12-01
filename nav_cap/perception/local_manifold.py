@@ -1,0 +1,438 @@
+"""Physical LocalManifoldSkill: Corner-Safe Route Spline + Rolling LiDAR EDT-SDF.
+
+Builds:
+  1. Corner-safe arc-length-parameterized manifold from sparse `mission.route`
+     (respects ordered `mission.checkpoints` and avoids cutting 90-deg corners
+     into roadways or corner buildings).
+  2. Ego-centered rolling static occupancy grid + exact Euclidean Distance
+     Transform (EDT-SDF) and its gradient strictly from 2D LiDAR scans.
+  3. Corridor clearance (left/right/front) and sharp occlusion-edge detection
+     for blind-corner pedestrian emergence protection.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+from scipy.ndimage import distance_transform_edt
+
+from nav_cap.perception.state_estimator import heading_xz, wrap_angle
+from nav_cap.types import EgoState, NavGoal, RawSensorBundle, RoadGeometry
+
+
+def build_corner_safe_manifold(route: np.ndarray, fillet_radius: float = 0.28, step_m: float = 0.30) -> np.ndarray:
+    """Convert a sparse XZ polyline into dense (S, 8) manifold samples:
+    columns: [x, z, tx, tz, left_nx, left_nz, s, kappa].
+
+    Uses bounded circular corner fillets rather than unconstrained Catmull-Rom
+    splines so 90-degree sidewalk corners never cut into vehicle lanes or walls.
+    """
+    pts = np.asarray(route, dtype=np.float64).reshape(-1, 2)
+    # Deduplicate near-identical consecutive waypoints
+    clean = [pts[0]]
+    for p in pts[1:]:
+        if np.linalg.norm(p - clean[-1]) > 0.05:
+            clean.append(p)
+    if len(clean) < 2:
+        p0 = clean[0] if clean else np.zeros(2)
+        return np.array([[p0[0], p0[1], 0.0, -1.0, -1.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+
+    poly = [clean[0]]
+    n = len(clean)
+    for i in range(1, n - 1):
+        p_prev, p_curr, p_next = clean[i - 1], clean[i], clean[i + 1]
+        v_in = p_curr - p_prev
+        v_out = p_next - p_curr
+        l_in = float(np.linalg.norm(v_in))
+        l_out = float(np.linalg.norm(v_out))
+        if l_in < 1e-3 or l_out < 1e-3:
+            continue
+        u_in = v_in / l_in
+        u_out = v_out / l_out
+        cos_a = float(np.clip(np.dot(u_in, u_out), -1.0, 1.0))
+        turn_angle = math.acos(cos_a)
+        if turn_angle < 0.12:
+            poly.append(p_curr)
+            continue
+        # Bound fillet trim so it never exceeds 35% of either adjacent segment
+        trim = min(fillet_radius * math.tan(min(turn_angle * 0.5, 1.35)), 0.35 * l_in, 0.35 * l_out, 1.1)
+        p_a = p_curr - u_in * trim
+        p_b = p_curr + u_out * trim
+        # Quadratic Bezier corner blend strictly inside convex corner triangle (no overshoot!)
+        for k in range(5):
+            t = k / 4.0
+            q = (1 - t) ** 2 * p_a + 2 * (1 - t) * t * p_curr + t ** 2 * p_b
+            poly.append(q)
+    poly.append(clean[-1])
+
+    # Uniform arc-length resampling
+    raw = [poly[0]]
+    for a, b in zip(poly[:-1], poly[1:]):
+        seg_len = float(np.linalg.norm(b - a))
+        if seg_len < 1e-4:
+            continue
+        n_sub = max(1, int(math.ceil(seg_len / step_m)))
+        for k in range(1, n_sub + 1):
+            raw.append(a + (b - a) * (k / n_sub))
+    arr = np.asarray(raw, dtype=np.float64)
+    m = len(arr)
+
+    s_vals = np.zeros(m, dtype=np.float64)
+    if m > 1:
+        ds_seg = np.linalg.norm(arr[1:] - arr[:-1], axis=1)
+        s_vals[1:] = np.cumsum(ds_seg)
+
+    tx = np.zeros(m, dtype=np.float64)
+    tz = np.zeros(m, dtype=np.float64)
+    for i in range(m):
+        i0 = max(0, i - 1)
+        i1 = min(m - 1, i + 1)
+        dx = arr[i1, 0] - arr[i0, 0]
+        dz = arr[i1, 1] - arr[i0, 1]
+        norm = math.hypot(dx, dz) or 1.0
+        tx[i] = dx / norm
+        tz[i] = dz / norm
+
+    # Left normal in CityNav XZ (+X right, -Z forward => left of (0,-1) is (-1,0) = (tz, -tx))
+    lnx = tz
+    lnz = -tx
+
+    kappa = np.zeros(m, dtype=np.float64)
+    for i in range(m):
+        i0 = max(0, i - 2)
+        i1 = min(m - 1, i + 2)
+        ds = max(1e-3, s_vals[i1] - s_vals[i0])
+        kappa[i] = math.hypot(tx[i1] - tx[i0], tz[i1] - tz[i0]) / ds
+
+    return np.column_stack([arr[:, 0], arr[:, 1], tx, tz, lnx, lnz, s_vals, kappa]).astype(np.float32)
+
+
+class LocalManifoldSkill:
+    """Maintains active route manifold + rolling ego-centered LiDAR EDT-SDF."""
+
+    def __init__(self, cfg: dict[str, Any] | None = None) -> None:
+        cfg = cfg or {}
+        self.grid_size_m = float(cfg.get("grid_size_m", 22.0))
+        self.grid_res_m = float(cfg.get("grid_res_m", 0.15))
+        self.grid_n = int(round(self.grid_size_m / self.grid_res_m))
+        if self.grid_n % 2 == 0:
+            self.grid_n += 1
+        self.static_decay = float(cfg.get("static_decay", 0.92))
+        self.static_hit_inc = float(cfg.get("static_hit_inc", 0.35))
+        self.static_free_dec = float(cfg.get("static_free_dec", 0.14))
+        self.reset()
+
+    def reset(self) -> None:
+        self._route_sig: tuple[int, float, float] | None = None
+        self._manifold: np.ndarray | None = None
+        self._raw_route: np.ndarray = np.zeros((0, 2), dtype=np.float32)
+        self._active_wp_idx: int = 1
+        self._cp_s: list[float] = []
+        self._last_s_idx: int = 0
+        # World-aligned rolling occupancy log-odds / persistence grid
+        self._occ_grid = np.zeros((self.grid_n, self.grid_n), dtype=np.float32)
+        self._origin_ix = 0
+        self._origin_iz = 0
+        self._grid_initialized = False
+        self._sdf_grid = np.full((self.grid_n, self.grid_n), 5.0, dtype=np.float32)
+        self._sdf_gx = np.zeros((self.grid_n, self.grid_n), dtype=np.float32)
+        self._sdf_gz = np.zeros((self.grid_n, self.grid_n), dtype=np.float32)
+
+    def _ensure_manifold(self, route: np.ndarray, checkpoints: np.ndarray) -> np.ndarray:
+        sig = (len(route), float(route[0, 0]), float(route[-1, 1])) if len(route) else (0, 0.0, 0.0)
+        if self._manifold is None or self._route_sig != sig:
+            self._manifold = build_corner_safe_manifold(route, fillet_radius=0.14, step_m=0.25)
+            self._raw_route = np.asarray(route, dtype=np.float32).reshape(-1, 2)
+            self._active_wp_idx = min(1, max(0, len(self._raw_route) - 1))
+            self._route_sig = sig
+            self._last_s_idx = 0
+            self._cp_s = []
+            for cp in checkpoints:
+                d2 = (self._manifold[:, 0] - cp[0]) ** 2 + (self._manifold[:, 1] - cp[1]) ** 2
+                self._cp_s.append(float(self._manifold[int(np.argmin(d2)), 6]))
+        return self._manifold
+
+    def _shift_grid(self, ego_x: float, ego_z: float) -> None:
+        half = self.grid_n // 2
+        target_ix = int(math.floor(ego_x / self.grid_res_m)) - half
+        target_iz = int(math.floor(ego_z / self.grid_res_m)) - half
+        if not self._grid_initialized:
+            self._origin_ix = target_ix
+            self._origin_iz = target_iz
+            self._occ_grid.fill(0.0)
+            self._grid_initialized = True
+            return
+        dx = target_ix - self._origin_ix
+        dz = target_iz - self._origin_iz
+        if dx == 0 and dz == 0:
+            return
+        if abs(dx) >= self.grid_n or abs(dz) >= self.grid_n:
+            self._occ_grid.fill(0.0)
+        else:
+            new_grid = np.zeros_like(self._occ_grid)
+            src_x0 = max(0, dx)
+            src_x1 = min(self.grid_n, self.grid_n + dx)
+            src_z0 = max(0, dz)
+            src_z1 = min(self.grid_n, self.grid_n + dz)
+            dst_x0 = max(0, -dx)
+            dst_x1 = dst_x0 + (src_x1 - src_x0)
+            dst_z0 = max(0, -dz)
+            dst_z1 = dst_z0 + (src_z1 - src_z0)
+            new_grid[dst_z0:dst_z1, dst_x0:dst_x1] = self._occ_grid[src_z0:src_z1, src_x0:src_x1]
+            self._occ_grid = new_grid
+        self._origin_ix = target_ix
+        self._origin_iz = target_iz
+
+    def _update_sdf(self, ego: EgoState, obs: RawSensorBundle) -> None:
+        self._shift_grid(ego.x, ego.z)
+        self._occ_grid *= self.static_decay
+
+        if obs.lidar_valid and len(obs.lidar_ranges) > 0:
+            ranges = obs.lidar_ranges
+            n = len(ranges)
+            angles = obs.lidar_angle_min + np.arange(n, dtype=np.float32) * obs.lidar_angle_step
+            fx, fz = math.sin(ego.yaw), -math.cos(ego.yaw)
+            rx, rz = math.cos(ego.yaw), math.sin(ego.yaw)
+            sx = ego.x + fx * obs.lidar_forward_offset
+            sz = ego.z + fz * obs.lidar_forward_offset
+
+            cos_a = np.cos(angles)
+            sin_a = np.sin(angles)
+            dir_x = fx * cos_a + rx * sin_a
+            dir_z = fz * cos_a + rz * sin_a
+
+            # Clear free space along rays (coarse 3-sample clearing for speed)
+            capped_r = np.minimum(ranges, min(obs.lidar_max_range, self.grid_size_m * 0.48))
+            for frac in (0.35, 0.65, 0.85):
+                px = sx + dir_x * (capped_r * frac)
+                pz = sz + dir_z * (capped_r * frac)
+                gx = np.floor(px / self.grid_res_m).astype(np.int32) - self._origin_ix
+                gz = np.floor(pz / self.grid_res_m).astype(np.int32) - self._origin_iz
+                inside = (gx >= 0) & (gx < self.grid_n) & (gz >= 0) & (gz < self.grid_n)
+                self._occ_grid[gz[inside], gx[inside]] = np.maximum(
+                    0.0, self._occ_grid[gz[inside], gx[inside]] - self.static_free_dec
+                )
+
+            # Mark valid hits
+            hit_mask = np.isfinite(ranges) & (ranges > 0.12) & (ranges < obs.lidar_max_range * 0.96)
+            if np.any(hit_mask):
+                hx = sx + dir_x[hit_mask] * ranges[hit_mask]
+                hz = sz + dir_z[hit_mask] * ranges[hit_mask]
+                gx = np.floor(hx / self.grid_res_m).astype(np.int32) - self._origin_ix
+                gz = np.floor(hz / self.grid_res_m).astype(np.int32) - self._origin_iz
+                inside = (gx >= 0) & (gx < self.grid_n) & (gz >= 0) & (gz < self.grid_n)
+                self._occ_grid[gz[inside], gx[inside]] = np.minimum(
+                    1.0, self._occ_grid[gz[inside], gx[inside]] + self.static_hit_inc
+                )
+
+        # Threshold persistent static obstacles (>= 0.48) vs transient dynamic movers
+        free_mask = self._occ_grid < 0.48
+        # Always keep robot's own footprint center free to avoid self-trapping
+        ego_gx = int(math.floor(ego.x / self.grid_res_m)) - self._origin_ix
+        ego_gz = int(math.floor(ego.z / self.grid_res_m)) - self._origin_iz
+        if 1 <= ego_gx < self.grid_n - 1 and 1 <= ego_gz < self.grid_n - 1:
+            free_mask[ego_gz - 1 : ego_gz + 2, ego_gx - 1 : ego_gx + 2] = True
+
+        sdf_cells = distance_transform_edt(free_mask).astype(np.float32)
+        self._sdf_grid = sdf_cells * self.grid_res_m
+        # Central-difference gradient pointing AWAY from obstacles (+grad SDF)
+        dz_g, dx_g = np.gradient(self._sdf_grid, self.grid_res_m)
+        norm = np.hypot(dx_g, dz_g) + 1e-6
+        self._sdf_gx = (dx_g / norm).astype(np.float32)
+        self._sdf_gz = (dz_g / norm).astype(np.float32)
+
+    @property
+    def origin_world(self) -> tuple[float, float]:
+        return self._origin_ix * self.grid_res_m, self._origin_iz * self.grid_res_m
+
+    def is_static_cell(self, wx: float, wz: float, threshold: float = 0.52) -> bool:
+        gx = int(math.floor(wx / self.grid_res_m)) - self._origin_ix
+        gz = int(math.floor(wz / self.grid_res_m)) - self._origin_iz
+        if 0 <= gx < self.grid_n and 0 <= gz < self.grid_n:
+            # Check 3x3 neighborhood so slightly noisy wall hits are still classified as static
+            x0, x1 = max(0, gx - 1), min(self.grid_n, gx + 2)
+            z0, z1 = max(0, gz - 1), min(self.grid_n, gz + 2)
+            return bool(np.max(self._occ_grid[z0:z1, x0:x1]) >= threshold)
+        return False
+
+    def _ray_clear_in_sdf(self, x0: float, z0: float, dx: float, dz: float, max_dist: float, min_clear: float = 0.25) -> float:
+        ox, oz = self.origin_world
+        step = self.grid_res_m
+        d = step
+        while d <= max_dist:
+            wx = x0 + dx * d
+            wz = z0 + dz * d
+            gx = int(math.floor((wx - ox) / self.grid_res_m))
+            gz = int(math.floor((wz - oz) / self.grid_res_m))
+            if not (0 <= gx < self.grid_n and 0 <= gz < self.grid_n):
+                return d
+            if self._sdf_grid[gz, gx] < min_clear:
+                return max(0.0, d - min_clear)
+            d += step
+        return max_dist
+
+    def _detect_occlusion_edge(self, ego: EgoState, obs: RawSensorBundle) -> tuple[bool, float]:
+        """Detect sharp LiDAR range discontinuities (blind corners / parked vans)."""
+        if not obs.lidar_valid or len(obs.lidar_ranges) < 10:
+            return False, 99.0
+        ranges = obs.lidar_ranges
+        angles = obs.lidar_angle_min + np.arange(len(ranges), dtype=np.float32) * obs.lidar_angle_step
+        front = np.abs(angles) < math.radians(52.0)
+        idx = np.nonzero(front)[0]
+        if len(idx) < 4:
+            return False, 99.0
+        r = ranges[idx]
+        dr = np.abs(np.diff(r))
+        near = np.minimum(r[:-1], r[1:])
+        edges = (dr > 2.2) & (near > 0.8) & (near < 5.5)
+        if np.any(edges):
+            return True, float(np.min(near[edges]))
+        return False, 99.0
+
+    def update(self, ego: EgoState, obs: RawSensorBundle) -> tuple[RoadGeometry, NavGoal, np.ndarray]:
+        manifold = self._ensure_manifold(obs.route, obs.checkpoints)
+        self._update_sdf(ego, obs)
+
+        # Restrict projection search window to active checkpoint leg so looping/crossing routes never jump
+        s_col = manifold[:, 6]
+        total_len = float(s_col[-1])
+        leg_lo = 0.0
+        leg_hi = total_len
+        if len(self._cp_s) > 0:
+            if obs.next_checkpoint > 0 and obs.next_checkpoint - 1 < len(self._cp_s):
+                leg_lo = max(0.0, self._cp_s[obs.next_checkpoint - 1] - 4.0)
+            if obs.next_checkpoint < len(self._cp_s):
+                leg_hi = min(total_len, self._cp_s[obs.next_checkpoint] + 4.0)
+
+        # Monotone local window around last progress (prevents jumping across self-crossing routes)
+        prev_s = float(s_col[self._last_s_idx]) if self._last_s_idx < len(s_col) else leg_lo
+        win_lo = max(leg_lo, prev_s - 3.0)
+        win_hi = min(leg_hi, prev_s + 10.0)
+        leg_mask = (s_col >= win_lo) & (s_col <= win_hi)
+        cand_idx = np.nonzero(leg_mask)[0]
+        if len(cand_idx) == 0:
+            leg_mask = (s_col >= leg_lo) & (s_col <= leg_hi)
+            cand_idx = np.nonzero(leg_mask)[0]
+        if len(cand_idx) == 0:
+            cand_idx = np.arange(len(manifold))
+
+        dx = ego.x - manifold[cand_idx, 0]
+        dz = ego.z - manifold[cand_idx, 1]
+        d2 = dx * dx + dz * dz
+        best_local = int(np.argmin(d2))
+        best_idx = int(cand_idx[best_local])
+        # Fallback global leg search if somehow far from local window (> 4m)
+        if float(d2[best_local]) > 16.0:
+            full_mask = (s_col >= leg_lo) & (s_col <= leg_hi)
+            full_idx = np.nonzero(full_mask)[0]
+            if len(full_idx) > 0:
+                fdx = ego.x - manifold[full_idx, 0]
+                fdz = ego.z - manifold[full_idx, 1]
+                best_idx = int(full_idx[int(np.argmin(fdx * fdx + fdz * fdz))])
+        self._last_s_idx = best_idx
+
+        sp = manifold[best_idx]
+        sx, sz, tx, tz, lnx, lnz, s_now, kappa_ego = [float(v) for v in sp]
+        signed_d = (ego.x - sx) * lnx + (ego.z - sz) * lnz
+        tangent_yaw = math.atan2(tx, -tz)
+        heading_err = wrap_angle(tangent_yaw - ego.yaw)
+
+        # Lookahead curvature & upcoming turn within 12m
+        look_mask = (s_col >= s_now) & (s_col <= s_now + 10.0)
+        max_kappa = float(np.max(manifold[look_mask, 7])) if np.any(look_mask) else kappa_ego
+
+        next_turn_dist = 99.0
+        next_turn_angle = 0.0
+        ahead_idx = np.nonzero((s_col > s_now + 0.5) & (s_col <= s_now + 14.0))[0]
+        for j in ahead_idx:
+            t_yaw = math.atan2(float(manifold[j, 2]), float(-manifold[j, 3]))
+            ang = wrap_angle(t_yaw - tangent_yaw)
+            if abs(ang) > 0.35:
+                next_turn_dist = float(s_col[j] - s_now)
+                next_turn_angle = ang
+                break
+
+        # Physical LiDAR-based corridor clearances (use body half-width for front ray so parallel side walls
+        # at 0.33m don't falsely report front_clear=0.0m, and report true wall distance for left/right!)
+        left_clear = self._ray_clear_in_sdf(ego.x, ego.z, lnx, lnz, max_dist=6.0, min_clear=0.16)
+        right_clear = self._ray_clear_in_sdf(ego.x, ego.z, -lnx, -lnz, max_dist=6.0, min_clear=0.16)
+        front_clear = self._ray_clear_in_sdf(
+            ego.x, ego.z, tx, tz, max_dist=9.0, min_clear=min(ego.robot_radius * 0.56, 0.26)
+        )
+        corridor_w = min(8.0, left_clear + right_clear + 0.32)
+
+        occ_edge, occ_dist = self._detect_occlusion_edge(ego, obs)
+
+        # Track exact active raw route segment vertex (advances on proximity OR passing vertex plane!)
+        seg_end_x = float(obs.route[-1, 0])
+        seg_end_z = float(obs.route[-1, 1])
+        seg_rem = 99.0
+        if len(self._raw_route) >= 2:
+            while self._active_wp_idx < len(self._raw_route) - 1:
+                wx_p = float(self._raw_route[self._active_wp_idx - 1, 0])
+                wz_p = float(self._raw_route[self._active_wp_idx - 1, 1])
+                wx_t = float(self._raw_route[self._active_wp_idx, 0])
+                wz_t = float(self._raw_route[self._active_wp_idx, 1])
+                dist_wp = math.hypot(wx_t - ego.x, wz_t - ego.z)
+                seg_dx = wx_t - wx_p
+                seg_dz = wz_t - wz_p
+                seg_l = math.hypot(seg_dx, seg_dz) + 1e-6
+                # Check if robot already passed the waypoint plane while detouring around an obstacle
+                past_along = ((ego.x - wx_t) * seg_dx + (ego.z - wz_t) * seg_dz) / seg_l
+                if dist_wp < 0.32 or (past_along > 0.12 and dist_wp < 1.8):
+                    self._active_wp_idx += 1
+                else:
+                    break
+            seg_end_x = float(self._raw_route[self._active_wp_idx, 0])
+            seg_end_z = float(self._raw_route[self._active_wp_idx, 1])
+            seg_rem = math.hypot(seg_end_x - ego.x, seg_end_z - ego.z)
+
+        road = RoadGeometry(
+            s=s_now,
+            total_length=total_len,
+            center_offset_m=signed_d,
+            heading_err_rad=heading_err,
+            tangent_x=tx,
+            tangent_z=tz,
+            left_nx=lnx,
+            left_nz=lnz,
+            curvature_ego=kappa_ego,
+            max_curvature=max_kappa,
+            next_turn_dist_m=next_turn_dist,
+            next_turn_angle_rad=next_turn_angle,
+            left_clear_m=left_clear,
+            right_clear_m=right_clear,
+            front_clear_m=front_clear,
+            corridor_width_m=corridor_w,
+            occlusion_edge_ahead=occ_edge,
+            occlusion_dist_m=occ_dist,
+            active_seg_end_x=seg_end_x,
+            active_seg_end_z=seg_end_z,
+            active_seg_rem_m=seg_rem,
+        )
+
+        # Navigation goal (next checkpoint if active, else final goal)
+        cps_rem = max(0, len(obs.checkpoints) - obs.next_checkpoint)
+        if cps_rem > 0:
+            gx, gz = float(obs.checkpoints[obs.next_checkpoint, 0]), float(obs.checkpoints[obs.next_checkpoint, 1])
+            mode = "CHECKPOINT"
+        else:
+            gx, gz = float(obs.route[-1, 0]), float(obs.route[-1, 1])
+            mode = "POINT"
+        dist_goal = math.hypot(gx - ego.x, gz - ego.z)
+        remaining_m = max(0.0, total_len - s_now)
+        if cps_rem == 0 and dist_goal < 4.0:
+            mode = "APPROACH"
+        bearing = wrap_angle(heading_xz(np.array([ego.x, ego.z]), np.array([gx, gz])) - ego.yaw)
+
+        nav_goal = NavGoal(
+            goal_x=gx,
+            goal_z=gz,
+            dist_m=dist_goal,
+            bearing_rad=bearing,
+            remaining_route_m=remaining_m,
+            checkpoints_remaining=cps_rem,
+            mode=mode,
+        )
+        return road, nav_goal, manifold

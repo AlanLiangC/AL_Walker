@@ -1,0 +1,26 @@
+# 本地开源 vLLM 模型部署映射（均为实测已存在于本机的权重路径）
+models:
+  qwen36_moe:
+    path: "/inspire/hdd/global_public/models/Qwen3.6-35B-A3B-W8A8"
+    served_name: "coap-architect"
+    has_vision: true
+    tensor_parallel: 1
+    gpu_memory_utilization: 0.85
+    max_model_len: 16384
+    extra_args: "--trust-remote-code"
+  qwen25_vl_7b:
+    path: "/inspire/hdd/global_public/public_models/Qwen/Qwen2.5-VL-7B-Instruct"
+    served_name: "coap-vlm-7b"
+    has_vision: true
+    tensor_parallel: 1
+    gpu_memory_utilization: 0.55
+    max_model_len: 8192
+    extra_args: ""
+  qwen35_9b:
+    path: "/inspire/hdd/global_public/public_models/Qwen/Qwen3.5-9B"
+    served_name: "coap-vlm-9b"
+    has_vision: true
+    tensor_parallel: 1
+    gpu_memory_utilization: 0.65
+    max_model_len: 12288
+    extra_args: "--trust-remote-code"

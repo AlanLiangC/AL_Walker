@@ -1,0 +1,29 @@
+# 离线代码技能库进化配置（严格 100% 纯传感器，零真值策略观测）
+vllm:
+  base_url: "http://127.0.0.1:8000/v1"
+  model: "coap-architect"
+  temperature: 0.25
+  max_tokens: 1100
+  timeout_s: 240.0
+
+evolution:
+  iterations: 6
+  workers: 6
+  max_repair_attempts: 3
+  param_tune_every: 3
+  # 优先在训练集的代表性社会交互 + 标准 + 极端天气切片上进化，并在独立验证集上执行 Pareto 晋升门控
+  train_episodes_per_iter: 12
+  val_anchor_episodes: 10
+  rendered_endpoint: null     # 若传入 http://127.0.0.1:8771 则连同真实渲染 RGB 一并采样进化
+  method: null                # 自动根据 episode 前缀选择 city-native / city-ue
+  seed_base: 1729
+  objective_weights:
+    success_rate: 100.0
+    mean_score: 0.55
+    spl: 12.0
+    critical_rate: -20.0
+    personal_space_ps: -6.0
+    group_intrusions: -9.0
+    timeout_rate: -15.0
+  min_val_gain: 0.25
+  max_regression_count: 0

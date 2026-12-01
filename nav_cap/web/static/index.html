@@ -1,0 +1,1319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AL_Walker · CoaP 城市社交导航实时测试台</title>
+<style>
+  :root {
+    --bg-0: #040812;
+    --bg-1: #091022;
+    --bg-2: #0f1932;
+    --bg-3: #162445;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-hi: rgba(56, 189, 248, 0.45);
+    --text-0: #f1f5f9;
+    --text-1: #94a3b8;
+    --text-2: #64748b;
+    --cyan: #38bdf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --rose: #fb7185;
+    --violet: #a78bfa;
+    --font-sans: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: radial-gradient(circle at 18% 0%, #0d1a38 0%, var(--bg-0) 58%);
+    color: var(--text-0);
+    font-family: var(--font-sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148,163,184,.22); border-radius: 99px; }
+
+  /* Header */
+  header {
+    position: sticky; top: 0; z-index: 40;
+    background: rgba(6, 11, 24, 0.88);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 18px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-logo {
+    width: 38px; height: 38px; border-radius: 11px;
+    background: linear-gradient(135deg, #22d3ee, #3b82f6 55%, #6366f1);
+    display: grid; place-items: center;
+    box-shadow: 0 0 22px rgba(56, 189, 248, 0.35);
+    flex-shrink: 0;
+  }
+  .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .brand p { font-size: 11px; color: var(--text-1); margin-top: 2px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    border: 1px solid var(--border); background: rgba(15, 25, 50, 0.85); color: var(--text-1);
+  }
+  .pill.cyan { color: var(--cyan); border-color: rgba(56,189,248,.4); background: rgba(56,189,248,.12); }
+  .pill.emerald { color: var(--emerald); border-color: rgba(52,211,153,.4); background: rgba(52,211,153,.12); }
+  .pill.amber { color: var(--amber); border-color: rgba(251,191,36,.4); background: rgba(251,191,36,.12); }
+  .pill.rose { color: var(--rose); border-color: rgba(251,113,133,.45); background: rgba(251,113,133,.14); }
+  .pill.violet { color: var(--violet); border-color: rgba(167,139,250,.45); background: rgba(167,139,250,.14); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-2); display: inline-block; }
+  .dot.on { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  .dot.err { background: var(--rose); box-shadow: 0 0 8px var(--rose); }
+
+  .hdr-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* Main Layout */
+  main {
+    max-width: 1840px; margin: 0 auto; padding: 14px 16px 24px;
+    display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px;
+  }
+  @media (max-width: 1220px) { main { grid-template-columns: 1fr; } }
+
+  .left-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .right-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+  .card {
+    background: linear-gradient(180deg, rgba(13, 22, 44, 0.92), rgba(8, 14, 29, 0.96));
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    overflow: hidden;
+  }
+  .card-hd {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(5, 10, 22, 0.65);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .card-title { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #cbd5e1; display: flex; align-items: center; gap: 8px; }
+  .card-body { padding: 12px 14px; }
+
+  /* Dual Viewport */
+  .viewports {
+    display: grid; grid-template-columns: 1.08fr 1fr; gap: 14px;
+  }
+  @media (max-width: 980px) { .viewports { grid-template-columns: 1fr; } }
+
+  .cam-stage {
+    position: relative; aspect-ratio: 16 / 9; width: 100%;
+    background: radial-gradient(circle at center, #0e1a33, #030712);
+    display: grid; place-items: center; overflow: hidden;
+  }
+  .cam-stage img#rgb-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cam-stage canvas#rgb-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+  .cam-placeholder { text-align: center; color: var(--text-1); font-size: 12px; padding: 20px; }
+  .hud-top-left { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: none; }
+  .hud-bottom {
+    position: absolute; left: 10px; right: 10px; bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; pointer-events: none;
+  }
+  .hud-box {
+    background: rgba(4, 9, 20, 0.78); backdrop-filter: blur(8px);
+    border: 1px solid rgba(148,163,184,0.22); border-radius: 10px;
+    padding: 5px 10px; font-family: var(--font-mono); font-size: 11px; color: var(--text-0);
+  }
+  .depth-pip {
+    position: absolute; top: 10px; right: 10px; width: 152px; aspect-ratio: 16 / 9;
+    border-radius: 9px; overflow: hidden; border: 1px solid rgba(56,189,248,0.5);
+    background: #020617; box-shadow: 0 6px 20px rgba(0,0,0,.5); display: none;
+  }
+  .depth-pip img { width: 100%; height: 100%; object-fit: cover; }
+  .depth-pip span {
+    position: absolute; bottom: 2px; left: 5px; font-size: 9px; font-family: var(--font-mono);
+    color: var(--cyan); text-shadow: 0 1px 3px #000;
+  }
+  .shield-banner {
+    position: absolute; top: 48px; left: 50%; transform: translateX(-50%);
+    padding: 5px 14px; border-radius: 999px; font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    background: rgba(244, 63, 94, 0.88); color: #fff; border: 1px solid #fecdd3;
+    box-shadow: 0 0 20px rgba(244,63,94,0.65); display: none;
+  }
+
+  /* BEV Canvas */
+  .bev-stage { position: relative; aspect-ratio: 16 / 10; width: 100%; background: #030712; overflow: hidden; }
+  canvas#bev-canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  .bev-legend {
+    position: absolute; top: 10px; right: 10px;
+    background: rgba(4, 9, 20, 0.82); backdrop-filter: blur(8px);
+    border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px;
+    font-size: 10px; color: #cbd5e1; display: grid; gap: 4px; pointer-events: none;
+  }
+  .bev-legend div { display: flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+  .bev-controls {
+    position: absolute; bottom: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap;
+  }
+
+  /* Telemetry Strip */
+  .tele-strip {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px;
+    padding: 9px 14px; border-top: 1px solid var(--border); background: rgba(4, 8, 18, 0.85);
+    font-family: var(--font-mono); font-size: 11px;
+  }
+  @media (max-width: 720px) { .tele-strip { grid-template-columns: repeat(3, 1fr); } }
+  .tele-item span { display: block; color: var(--text-2); font-size: 10px; }
+  .tele-item strong { color: var(--cyan); font-size: 12px; }
+
+  /* Tabs & Code Panel */
+  .tabs { display: flex; gap: 6px; }
+  .tab-btn {
+    border: 1px solid var(--border); background: rgba(15, 25, 50, 0.7); color: var(--text-1);
+    padding: 4px 11px; border-radius: 8px; font-size: 11px; font-weight: 600; cursor: pointer; transition: .15s;
+  }
+  .tab-btn.active { background: rgba(56,189,248,0.18); border-color: var(--border-hi); color: var(--cyan); }
+
+  .code-grid { display: grid; grid-template-columns: 1.35fr 0.9fr; gap: 12px; }
+  @media (max-width: 900px) { .code-grid { grid-template-columns: 1fr; } }
+
+  pre.code-view, textarea.code-editor {
+    width: 100%; min-height: 220px; max-height: 290px; overflow: auto;
+    background: #030712; border: 1px solid var(--border); border-radius: 11px;
+    padding: 11px 13px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55;
+    color: #e2e8f0; tab-size: 4; resize: vertical;
+  }
+  .kw { color: #c084fc; font-weight: 600; }
+  .fn { color: #38bdf8; }
+  .str { color: #fde68a; }
+  .num { color: #34d399; }
+  .cmt { color: #64748b; font-style: italic; }
+
+  .skill-cascade { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .param-chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .param-chip {
+    background: rgba(4, 9, 20, 0.85); border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 9px; font-family: var(--font-mono); font-size: 11px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .param-chip span { color: var(--text-2); }
+  .param-chip strong { color: #e2e8f0; }
+
+  /* Buttons & Inputs */
+  .btn {
+    border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
+    padding: 7px 12px; border-radius: 10px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: all .15s ease; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .btn:hover { border-color: var(--border-hi); background: var(--bg-3); }
+  .btn.primary { background: linear-gradient(135deg, #10b981, #06b6d4); color: #03111c; border-color: transparent; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.warn { background: rgba(251,191,36,0.16); color: var(--amber); border-color: rgba(251,191,36,0.45); }
+  .btn.danger { background: rgba(244,63,94,0.16); color: var(--rose); border-color: rgba(244,63,94,0.45); }
+  .btn.sm { padding: 4px 9px; font-size: 11px; border-radius: 8px; }
+
+  select, input[type="number"] {
+    width: 100%; background: #040916; color: var(--text-0); border: 1px solid var(--border);
+    border-radius: 9px; padding: 7px 10px; font-size: 12px; font-family: var(--font-sans); outline: none;
+  }
+  select:focus { border-color: var(--cyan); }
+  label.fld { display: block; font-size: 11px; color: var(--text-1); margin-bottom: 4px; }
+
+  .mode-switch {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    background: #040916; padding: 4px; border-radius: 12px; border: 1px solid var(--border);
+  }
+  .mode-btn {
+    border: 1px solid transparent; background: transparent; color: var(--text-1);
+    padding: 8px 6px; border-radius: 9px; font-size: 11px; font-weight: 700; cursor: pointer; transition: .15s;
+    text-align: center;
+  }
+  .mode-btn.active-code { background: rgba(52,211,153,0.18); border-color: rgba(52,211,153,0.5); color: var(--emerald); }
+  .mode-btn.active-vlm { background: rgba(167,139,250,0.20); border-color: rgba(167,139,250,0.55); color: var(--violet); }
+
+  .slider-row { margin-bottom: 9px; }
+  .slider-row:last-child { margin-bottom: 0; }
+  .slider-hd { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px; }
+  .slider-hd code { font-family: var(--font-mono); color: var(--cyan); }
+  input[type="range"] { width: 100%; accent-color: #38bdf8; cursor: pointer; }
+
+  .metric-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .metric-box {
+    background: #040916; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+  }
+  .metric-box .k { font-size: 10px; color: var(--text-2); }
+  .metric-box .v { font-family: var(--font-mono); font-size: 15px; font-weight: 700; margin-top: 2px; }
+
+  .event-feed { max-height: 135px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+  .event-item {
+    font-family: var(--font-mono); font-size: 10.5px; padding: 5px 8px; border-radius: 8px;
+    background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.3); color: #fecdd3;
+    display: flex; justify-content: space-between; gap: 6px;
+  }
+  .event-item.soft { background: rgba(251,191,36,0.10); border-color: rgba(251,191,36,0.3); color: #fde68a; }
+
+  .skill-list { max-height: 230px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+  .skill-row {
+    padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border); background: #040916;
+    cursor: pointer; display: flex; justify-content: space-between; align-items: center; font-size: 11.5px;
+  }
+  .skill-row:hover, .skill-row.selected { border-color: var(--cyan); background: rgba(56,189,248,0.10); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="brand-logo">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round">
+        <path d="M4 19 C 4 10, 11 15, 12 10 C 13 5, 20 11, 20 4"/>
+        <circle cx="4" cy="19" r="2" fill="#fff"/>
+        <circle cx="20" cy="4" r="2" fill="#fff"/>
+      </svg>
+    </div>
+    <div>
+      <h1>AL_Walker · Code-Only-as-Policy 城市社交导航测试台 <span class="pill cyan" id="hdr-reg-ver">SkillLib v0</span></h1>
+      <p>100% 纯物理传感器闭环（RGB · Depth · 2D LiDAR · IMU · GPS · Route）· 导航骨干光滑轨迹簇 (Smooth Lattice) + 离线进化纯代码技能库</p>
+    </div>
+  </div>
+  <div class="hdr-right">
+    <span class="pill" id="led-ue"><span class="dot"></span>UE5 渲染</span>
+    <span class="pill" id="led-vlm"><span class="dot"></span>本地 vLLM</span>
+    <span class="pill" id="led-ws"><span class="dot"></span>WS 连接</span>
+  </div>
+</header>
+
+<main>
+  <!-- Left Workspace -->
+  <div class="left-col">
+    <!-- Dual Viewport: UE5 RGB + Live BEV Vector Field -->
+    <div class="viewports">
+      <!-- UE5 First-Person Camera -->
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="dot on"></span>UE5 机器人第一视角 RGB · Grounding-DINO 开放检测</div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span class="pill cyan" id="hud-fps">-- FPS</span>
+            <span class="pill emerald" id="hud-mode-pill">100% CODE-ONLY</span>
+            <button class="btn sm" id="btn-toggle-boxes">开放检测框: 开</button>
+            <button class="btn sm" id="btn-toggle-depth">Depth 画中画</button>
+          </div>
+        </div>
+        <div class="cam-stage">
+          <img id="rgb-img" alt="UE5 Street View" decoding="async" style="display:none;" />
+          <canvas id="rgb-overlay"></canvas>
+          <div class="cam-placeholder" id="cam-placeholder">
+            选择左侧/右侧场景并点击 <strong>「加载任务」</strong> 即可接入 UE5 实时写实渲染与纯传感器闭环
+          </div>
+          <div class="hud-top-left">
+            <span class="pill cyan" id="hud-ep">native-01-s01</span>
+            <span class="pill emerald" id="hud-nav-turn">NAV: 直行</span>
+            <span class="pill" id="hud-tl">SIGNAL: NONE</span>
+            <span class="pill violet" id="hud-vlm-rate">VLM: 0.0%</span>
+          </div>
+          <div class="depth-pip" id="depth-pip">
+            <img id="depth-img" alt="Metric Depth" />
+            <span>METRIC DEPTH (144×256)</span>
+          </div>
+          <div class="shield-banner" id="shield-banner">SAFETY SHIELD ACTIVE</div>
+          <div class="hud-bottom">
+            <div class="hud-box" id="hud-skill-box">SKILL: ManifoldCruiseSkill</div>
+            <div class="hud-box" id="hud-kin-box">v=0.00 m/s · thr=0.00 · turn=0.00</div>
+          </div>
+        </div>
+        <div class="tele-strip">
+          <div class="tele-item"><span>当前速度</span><strong id="t-speed">0.00 m/s</strong></div>
+          <div class="tele-item"><span>单步耗时</span><strong id="t-ms">0.0 ms</strong></div>
+          <div class="tele-item"><span>横向偏移 d</span><strong id="t-d">0.00 m</strong></div>
+          <div class="tele-item"><span>前瞻曲率 κ</span><strong id="t-kappa">0.000</strong></div>
+          <div class="tele-item"><span>左/右净空</span><strong id="t-clear">-- / -- m</strong></div>
+          <div class="tele-item"><span>剩余路程</span><strong id="t-rem">-- m</strong></div>
+        </div>
+      </div>
+
+      <!-- Live BEV Vector Field & Pure-Sensor Perception Canvas -->
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="dot on" style="background:var(--cyan);box-shadow:0 0 8px var(--cyan);"></span>实时 BEV 光滑轨迹簇 · LiDAR+Depth · 矢量场</div>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <button class="btn sm" id="btn-bev-zoom-in">+</button>
+            <button class="btn sm" id="btn-bev-zoom-out">-</button>
+            <button class="btn sm" id="btn-bev-heading">车头朝上</button>
+          </div>
+        </div>
+        <div class="bev-stage">
+          <canvas id="bev-canvas"></canvas>
+          <div class="bev-legend">
+            <div><span class="swatch" style="background:#38bdf8;height:4px;"></span>最优光滑规划弧线</div>
+            <div><span class="swatch" style="background:rgba(56,189,248,0.45);height:2px;"></span>候选可行轨迹簇 (Lattice)</div>
+            <div><span class="swatch" style="background:#34d399;height:4px;"></span>机器人实际轨迹</div>
+            <div><span class="swatch" style="background:#22d3ee;"></span>2D LiDAR 实时点云</div>
+            <div><span class="swatch" style="background:#fbbf24;"></span>前视可见动态目标</div>
+            <div><span class="swatch" style="background:#fb7185;"></span>障碍 / 不可行弧线 / 急弯</div>
+          </div>
+          <div class="bev-controls">
+            <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chk-lattice" checked style="margin-right:4px;">轨迹簇</label>
+            <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chk-arrows" style="margin-right:4px;">矢量场</label>
+            <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chk-lidar" checked style="margin-right:4px;">LiDAR</label>
+            <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chk-rings" checked style="margin-right:4px;">安全圈</label>
+            <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chk-groups" checked style="margin-right:4px;">人群簇</label>
+          </div>
+        </div>
+        <div class="tele-strip">
+          <div class="tele-item"><span>跟踪动态体</span><strong id="t-agents">0</strong></div>
+          <div class="tele-item"><span>识别群组</span><strong id="t-groups">0</strong></div>
+          <div class="tele-item"><span>卡滞计时</span><strong id="t-stuck">0.0 s</strong></div>
+          <div class="tele-item"><span>抓地估计</span><strong id="t-grip">1.00</strong></div>
+          <div class="tele-item"><span>雷达丢点</span><strong id="t-drop">0%</strong></div>
+          <div class="tele-item"><span>仿真时钟</span><strong id="t-simt">0.0 s</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Panel: Live Code-Only Supervisor & Interactive Skill Library IDE -->
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">
+          <span class="pill violet">CaP HARNESS SUPERVISOR</span>
+          <span>实时执行纯代码技能与 AST 沙箱工作台</span>
+        </div>
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="live">实时激活技能源码</button>
+          <button class="tab-btn" data-tab="editor">技能库浏览与 AST 热编辑</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <!-- Tab 1: Live Executing Skill -->
+        <div id="tab-live" class="code-grid">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;gap:8px;flex-wrap:wrap;">
+              <div class="skill-cascade" id="fired-cascade" style="margin-bottom:0;">
+                <span class="pill cyan">ManifoldCruiseSkill</span>
+              </div>
+              <span class="pill emerald" id="active-mode-badge">CRUISE_ON_MANIFOLD</span>
+            </div>
+            <pre class="code-view" id="live-code-view"># 等待加载任务...</pre>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div>
+              <div style="font-size:11px;color:var(--text-1);margin-bottom:6px;font-weight:600;">当前下发矢量场参数（AST 裁剪后 FieldParams）</div>
+              <div class="param-chips" id="field-param-chips"></div>
+            </div>
+            <div style="background:#040916;border:1px solid var(--border);border-radius:11px;padding:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span style="font-size:11px;font-weight:700;color:var(--violet);">Rare-VLM 语义兜底监控</span>
+                <span class="pill violet" id="vlm-stat-pill">0 次 · 0.0%</span>
+              </div>
+              <div id="vlm-detail-text" style="font-family:var(--font-mono);font-size:11px;color:var(--text-1);line-height:1.5;">
+                当前处于 100% Code-Only 推理模式（0 GPU / 0 VLM 介入）。切换为「Code + Rare-VLM」后，仅在路口歧义/未知围挡/长时间卡滞时低频异步调用本地 vLLM。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Skill Library Browser & Live AST Editor -->
+        <div id="tab-editor" class="code-grid" style="display:none;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong id="ed-title" style="font-size:12px;color:var(--cyan);font-family:var(--font-mono);">选择右侧技能进行查看或在线编辑</strong>
+              <div style="display:flex;gap:6px;">
+                <button class="btn sm primary" id="btn-save-skill">AST 校验并热更新</button>
+              </div>
+            </div>
+            <textarea class="code-editor" id="skill-editor-box" spellcheck="false"></textarea>
+            <div id="editor-msg" style="margin-top:6px;font-family:var(--font-mono);font-size:11px;color:var(--text-1);"></div>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <span style="font-size:11px;font-weight:600;color:var(--text-1);">版本化纯代码技能库（点击编辑）</span>
+              <button class="btn sm" id="btn-refresh-skills">刷新</button>
+            </div>
+            <div class="skill-list" id="skill-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right Control Dock -->
+  <aside class="right-col">
+    <!-- Mission & Execution Control -->
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">任务控制与推理模式</div>
+        <span class="pill" id="run-status-pill">IDLE</span>
+      </div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div>
+          <label class="fld">场景分组</label>
+          <select id="sel-group">
+            <option value="native_social">UE5 原生写实 · 社交导航（推荐）</option>
+            <option value="native_extended">UE5 原生写实 · 长距离必经点</option>
+            <option value="synthetic_social">合成街区 · 社交导航（Train/Val/Test）</option>
+          </select>
+        </div>
+        <div>
+          <label class="fld">Episode 任务</label>
+          <select id="sel-episode"></select>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label class="fld">机器人机型</label>
+            <select id="sel-robot">
+              <option value="go2">Go2 四足 (r=0.46m)</option>
+              <option value="b2">B2 重载 (r=0.60m)</option>
+              <option value="g1">G1 人形 (r=0.34m)</option>
+            </select>
+          </div>
+          <div>
+            <label class="fld">渲染模式</label>
+            <select id="sel-render">
+              <option value="1">UE5 实时渲染 (纯传感器)</option>
+              <option value="0">极速无头 (仅 LiDAR/IMU/GPS)</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label class="fld">仿真步进粒度（越小画面越细腻）</label>
+          <select id="sel-ticks">
+            <option value="2" selected>10 Hz 标准步进 (2 ticks · 速度平衡)</option>
+            <option value="1">20 Hz 丝滑步进 (1 tick · 画面更细腻)</option>
+            <option value="3">6.7 Hz 快进预览 (3 ticks · 推进更快)</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="fld">推理策略模式</label>
+          <div class="mode-switch">
+            <button class="mode-btn active-code" id="btn-mode-code">⚡ 100% CODE-ONLY</button>
+            <button class="mode-btn" id="btn-mode-vlm">👁 CODE + RARE-VLM</button>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;">
+          <button class="btn primary" id="btn-load-run">▶ 加载并运行</button>
+          <button class="btn warn" id="btn-pause">⏸ 暂停</button>
+          <button class="btn" id="btn-step">⏭ 单步推进</button>
+          <button class="btn" id="btn-reset">↺ 重新加载</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Real-Time Social & Safety Scoreboard -->
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">实时安全与社交评价指标</div>
+        <span class="pill emerald" id="eval-score-pill">100.0 分</span>
+      </div>
+      <div class="card-body">
+        <div class="metric-grid">
+          <div class="metric-box"><div class="k">个人空间侵入 (人·秒)</div><div class="v" id="m-ps" style="color:var(--emerald);">0.00</div></div>
+          <div class="metric-box"><div class="k">穿行群体次数</div><div class="v" id="m-grp" style="color:var(--emerald);">0</div></div>
+          <div class="metric-box"><div class="k">最小表面净距</div><div class="v" id="m-clr" style="color:var(--cyan);">-- m</div></div>
+          <div class="metric-box"><div class="k">近失碰 / 行人接触</div><div class="v" id="m-nm" style="color:var(--amber);">0 / 0</div></div>
+        </div>
+        <div class="event-feed" id="event-feed">
+          <div style="font-size:11px;color:var(--text-2);text-align:center;padding:8px;">暂无违规事件 · 合规通行中</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Vector Field Modulation Sliders -->
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">连续矢量场实时微调</div>
+        <button class="btn sm" id="btn-reset-sliders">恢复默认</button>
+      </div>
+      <div class="card-body">
+        <div class="slider-row">
+          <div class="slider-hd"><span>巡航速度倍率 <code>v_max_scale</code></span><code id="sv-vmax">1.00x</code></div>
+          <input type="range" id="sl-vmax" min="0.4" max="1.3" step="0.05" value="1.00">
+        </div>
+        <div class="slider-row">
+          <div class="slider-hd"><span>切向流形引导 <code>k_tangent</code></span><code id="sv-ktan">1.45</code></div>
+          <input type="range" id="sl-ktan" min="0.5" max="2.6" step="0.05" value="1.45">
+        </div>
+        <div class="slider-row">
+          <div class="slider-hd"><span>LiDAR SDF 边界刚度 <code>k_boundary</code></span><code id="sv-kbnd">1.85</code></div>
+          <input type="range" id="sl-kbnd" min="0.5" max="3.5" step="0.1" value="1.85">
+        </div>
+        <div class="slider-row">
+          <div class="slider-hd"><span>切向绕行环流 <code>w_vortex</code></span><code id="sv-wvor">1.35</code></div>
+          <input type="range" id="sl-wvor" min="0.0" max="2.8" step="0.05" value="1.35">
+        </div>
+        <div class="slider-row">
+          <div class="slider-hd"><span>社交舒适半径 <code>social_radius</code></span><code id="sv-rsoc">1.25 m</code></div>
+          <input type="range" id="sl-rsoc" min="0.6" max="2.4" step="0.05" value="1.25">
+        </div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const state = {
+    ws: null,
+    episodes: { native_social: [], native_extended: [], synthetic_social: [] },
+    skills: [],
+    selectedSkill: null,
+    mode: 'code-only',
+    running: false,
+    showDepth: false,
+    showBoxes: true,
+    headingUp: true,
+    bevScale: 22,   // px per meter
+    lastFrame: null,
+    prevFrame: null,
+    lastFrameAt: 0,
+    emaFrameMs: 110,
+    domCache: {
+      code: null,
+      fired: null,
+      params: null,
+      events: null,
+    },
+  };
+
+  // --- Syntax Highlighting (safe HTML escape) ---
+  function highlightPython(code) {
+    const esc = (code || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    return esc.split('\n').map(line => {
+      const cIdx = line.indexOf('#');
+      let body = cIdx >= 0 ? line.slice(0, cIdx) : line;
+      const cmt = cIdx >= 0 ? `<span class="cmt">${line.slice(cIdx)}</span>` : '';
+      body = body
+        .replace(/(".*?"|'.*?')/g, '<span class="str">$1</span>')
+        .replace(/\b(def|if|elif|else|for|in|not|and|or|return|True|False|None)\b/g, '<span class="kw">$1</span>')
+        .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="num">$1</span>')
+        .replace(/\b(apply_skill|get_ego_state|get_road_geometry|get_traffic_light|get_dynamic_agents|get_social_groups|get_visual_detections|get_nav_goal|get_vlm_fact|set_field_params|current_params|clip)\b/g, '<span class="fn">$1</span>');
+      return body + cmt;
+    }).join('\n');
+  }
+
+  // --- WebSocket Connection ---
+  function connectWS() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    state.ws = ws;
+    ws.onopen = () => {
+      $('led-ws').innerHTML = '<span class="dot on"></span>WS 在线';
+      $('led-ws').className = 'pill emerald';
+    };
+    ws.onclose = () => {
+      $('led-ws').innerHTML = '<span class="dot err"></span>WS 断开';
+      $('led-ws').className = 'pill rose';
+      setTimeout(connectWS, 2000);
+    };
+    ws.onmessage = ev => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'frame') {
+        const now = performance.now();
+        const sameEp = state.lastFrame && state.lastFrame.episode_id === msg.episode_id && msg.step > state.lastFrame.step;
+        if (sameEp) {
+          const dt = now - state.lastFrameAt;
+          if (dt > 15 && dt < 600) {
+            state.emaFrameMs = 0.72 * state.emaFrameMs + 0.28 * dt;
+          }
+          state.prevFrame = state.lastFrame;
+        } else {
+          state.prevFrame = null;
+        }
+        state.lastFrame = msg;
+        state.lastFrameAt = now;
+        state.running = !!msg.running;
+        renderFrame(msg);
+      } else if (msg.type === 'state') {
+        if (msg.running !== undefined) state.running = msg.running;
+        if (!state.running && state.lastFrame) drawBEV(state.lastFrame, 1.0);
+        updateRunPill();
+      } else if (msg.type === 'error') {
+        $('run-status-pill').textContent = 'ERR';
+        $('run-status-pill').className = 'pill rose';
+        alert(msg.message);
+      }
+    };
+  }
+  function sendCmd(obj) {
+    if (state.ws && state.ws.readyState === 1) state.ws.send(JSON.stringify(obj));
+  }
+
+  // --- Initial REST Fetches ---
+  async function initData() {
+    try {
+      const [epRes, stRes, skRes] = await Promise.all([
+        fetch('/api/episodes').then(r => r.json()),
+        fetch('/api/status').then(r => r.json()),
+        fetch('/api/skills').then(r => r.json()),
+      ]);
+      state.episodes = epRes;
+      populateEpisodes();
+      applyStatus(stRes);
+      applySkills(skRes);
+    } catch (e) { console.error(e); }
+    setInterval(async () => {
+      try { applyStatus(await fetch('/api/status').then(r => r.json())); } catch {}
+    }, 6000);
+  }
+
+  function applyStatus(st) {
+    $('led-ue').innerHTML = `<span class="dot ${st.render_online ? 'on' : 'warn'}"></span>UE5 ${st.render_online ? '在线' : '离线'}`;
+    $('led-ue').className = `pill ${st.render_online ? 'emerald' : 'amber'}`;
+    $('led-vlm').innerHTML = `<span class="dot ${st.vlm_online ? 'on' : 'warn'}"></span>vLLM ${st.vlm_online ? '在线' : '待机'}`;
+    $('led-vlm').className = `pill ${st.vlm_online ? 'violet' : ''}`;
+  }
+
+  function applySkills(sk) {
+    state.skills = sk.skills || [];
+    $('hdr-reg-ver').textContent = `SkillLib v${sk.version ?? 0} (${state.skills.length} skills)`;
+    const list = $('skill-list');
+    list.innerHTML = '';
+    state.skills.forEach(s => {
+      const div = document.createElement('div');
+      div.className = 'skill-row' + (state.selectedSkill?.name === s.name ? ' selected' : '');
+      div.innerHTML = `
+        <div>
+          <strong style="font-family:var(--font-mono);color:#e2e8f0;">${s.name}</strong>
+          <div style="font-size:10px;color:var(--text-2);margin-top:2px;">prio=${s.priority} · ${s.category}</div>
+        </div>
+        <span class="pill ${s.origin === 'evolved' ? 'violet' : 'cyan'}">${s.origin} v${s.version}</span>
+      `;
+      div.onclick = () => selectSkillForEdit(s);
+      list.appendChild(div);
+    });
+    if (!state.selectedSkill && state.skills.length) selectSkillForEdit(state.skills[0]);
+  }
+
+  function selectSkillForEdit(s) {
+    state.selectedSkill = s;
+    $('ed-title').textContent = `${s.name} (priority=${s.priority}, ${s.origin} v${s.version})`;
+    $('skill-editor-box').value = s.source_code;
+    $('editor-msg').textContent = s.description || '';
+    document.querySelectorAll('.skill-row').forEach((el, idx) => {
+      el.classList.toggle('selected', state.skills[idx]?.name === s.name);
+    });
+  }
+
+  function populateEpisodes() {
+    const grp = $('sel-group').value;
+    const list = state.episodes[grp] || [];
+    const sel = $('sel-episode');
+    sel.innerHTML = '';
+    list.forEach(e => {
+      const opt = document.createElement('option');
+      opt.value = e.id;
+      const cw = e.crossings?.length ? ` [${e.crossings.join('/')}]` : '';
+      opt.textContent = `${e.id} · ${e.name || e.kind} (${e.domain}, ${e.length}m)${cw}`;
+      sel.appendChild(opt);
+    });
+  }
+
+  function updateRunPill() {
+    const p = $('run-status-pill');
+    const done = state.lastFrame?.done;
+    const st = state.lastFrame?.eval?.status;
+    if (done) {
+      p.textContent = st === 'success' ? 'ARRIVED ✓' : `ENDED (${state.lastFrame?.eval?.reason || st})`;
+      p.className = `pill ${st === 'success' ? 'emerald' : 'rose'}`;
+    } else if (state.running) {
+      p.textContent = 'RUNNING';
+      p.className = 'pill emerald';
+    } else {
+      p.textContent = 'PAUSED';
+      p.className = 'pill amber';
+    }
+  }
+
+  // --- Frame Renderer ---
+  function renderFrame(msg) {
+    updateRunPill();
+    const tele = msg.telemetry || {};
+    const ego = tele.ego || {};
+    const road = tele.road || {};
+    const tl = tele.traffic || {};
+    const pol = tele.policy || {};
+    const act = tele.action || {};
+    const vlm = tele.vlm || {};
+    const ev = msg.eval || {};
+
+    // Camera RGB + Depth
+    if (msg.rgb_b64) {
+      $('rgb-img').src = 'data:image/jpeg;base64,' + msg.rgb_b64;
+      $('rgb-img').style.display = 'block';
+      $('cam-placeholder').style.display = 'none';
+    } else {
+      $('rgb-img').style.display = 'none';
+      $('cam-placeholder').style.display = 'block';
+      $('cam-placeholder').innerHTML = `无头纯 LiDAR/IMU/GPS 模式运行中（Step ${msg.step}）<br/>切换「UE5 实时渲染」可同步查看写实街景 RGB 与深度图`;
+    }
+    if (msg.depth_b64 && state.showDepth) {
+      $('depth-img').src = 'data:image/jpeg;base64,' + msg.depth_b64;
+      $('depth-pip').style.display = 'block';
+    } else {
+      $('depth-pip').style.display = 'none';
+    }
+
+    // HUD Pills
+    if (msg.fps != null) {
+      const clientFps = state.running && state.emaFrameMs > 1 ? (1000.0 / state.emaFrameMs) : msg.fps;
+      $('hud-fps').textContent = `${clientFps.toFixed(1)} FPS · ${(msg.frame_ms ?? 0).toFixed(0)}ms`;
+    }
+    $('hud-ep').textContent = `${msg.episode_id} · ${msg.robot_id}`;
+    const td = road.next_turn_dist_m ?? 99;
+    const ta = road.next_turn_angle_deg ?? 0;
+    const segRem = road.active_seg_rem_m ?? 0;
+    if (td < 12 && Math.abs(ta) > 20) {
+      const dir = ta > 0 ? '右转 ↱' : '左转 ↰';
+      $('hud-nav-turn').textContent = `NAV: ${td.toFixed(1)}m后${dir} (${Math.abs(ta).toFixed(0)}°)`;
+      $('hud-nav-turn').className = 'pill amber';
+    } else {
+      $('hud-nav-turn').textContent = `NAV: 沿导航直行 (段余 ${segRem.toFixed(1)}m)`;
+      $('hud-nav-turn').className = 'pill emerald';
+    }
+    const tlTag = `${tl.state || 'NONE'}${tl.dist_m < 20 ? ` @${tl.dist_m}m` : ''} (${tl.source || 'none'})`;
+    $('hud-tl').textContent = `SIGNAL: ${tlTag}`;
+    $('hud-tl').className = `pill ${['RED','GUARD_CLOSED','STOP_SIGN'].includes(tl.state) ? 'rose' : tl.state === 'GREEN' ? 'emerald' : tl.state === 'YIELD_TRAFFIC' ? 'amber' : ''}`;
+    $('hud-vlm-rate').textContent = `VLM: ${(vlm.vlm_call_rate_pct ?? 0).toFixed(2)}% (${vlm.vlm_calls ?? 0})`;
+    $('hud-skill-box').textContent = `SKILL: ${pol.active_skill || '--'} · ${pol.mode_tag || ''}`;
+    $('hud-kin-box').textContent = `v=${(ego.speed ?? 0).toFixed(2)} m/s · thr=${(act.throttle ?? 0).toFixed(2)} · turn=${(act.turn ?? 0).toFixed(2)}${act.brake ? ' · BRAKE' : ''}`;
+
+    const sh = $('shield-banner');
+    if (act.shield_triggered) {
+      sh.textContent = `🛡 SHIELD: ${act.shield_reason}`;
+      sh.style.display = 'block';
+    } else {
+      sh.style.display = 'none';
+    }
+
+    // Telemetry strips
+    $('t-speed').textContent = `${(ego.speed ?? 0).toFixed(2)} m/s`;
+    $('t-ms').textContent = `${(tele.step_ms ?? 0).toFixed(1)} ms`;
+    $('t-d').textContent = `${(road.center_offset_m ?? 0).toFixed(2)} m`;
+    $('t-kappa').textContent = `${(road.max_curvature ?? 0).toFixed(3)}`;
+    $('t-clear').textContent = `${(road.left_clear_m ?? 0).toFixed(1)} / ${(road.right_clear_m ?? 0).toFixed(1)} m`;
+    $('t-rem').textContent = `${(tele.goal?.remaining_m ?? 0).toFixed(1)} m`;
+    $('t-agents').textContent = `${(tele.agents || []).length}`;
+    $('t-groups').textContent = `${(tele.groups || []).length}`;
+    $('t-stuck').textContent = `${(ego.stuck_s ?? 0).toFixed(1)} s`;
+    $('t-grip').textContent = `${(ego.traction_est ?? 1).toFixed(2)}`;
+    $('t-drop').textContent = `${Math.round((ego.lidar_dropout ?? 0) * 100)}%`;
+    $('t-simt').textContent = `${(tele.sim_time ?? 0).toFixed(1)} s`;
+
+    // Live Code Supervisor (DOM-diffed to avoid layout thrash every frame)
+    $('active-mode-badge').textContent = pol.mode_tag || 'CRUISE_ON_MANIFOLD';
+    const fired = pol.fired_skills || [];
+    const firedKey = fired.join('|');
+    if (state.domCache.fired !== firedKey) {
+      state.domCache.fired = firedKey;
+      $('fired-cascade').innerHTML = fired.map((name, i) =>
+        `<span class="pill ${i === fired.length - 1 ? 'cyan' : ''}">${name}</span>`
+      ).join('');
+    }
+    const srcCode = pol.source_code || '# no active code';
+    if (state.domCache.code !== srcCode) {
+      state.domCache.code = srcCode;
+      $('live-code-view').innerHTML = highlightPython(srcCode);
+    }
+
+    const fp = pol.field_params || {};
+    const paramPairs = [
+      ['v_max', `${fp.v_max} m/s`],
+      ['w_vortex', fp.w_vortex],
+      ['k_boundary', fp.k_boundary],
+      ['social_r', `${fp.social_radius} m`],
+      ['lat_bias', `${fp.lateral_bias} m`],
+      ['gate_stop', fp.stop_line_active || fp.full_stop_hold ? 'ACTIVE' : 'OFF'],
+    ];
+    const paramsKey = paramPairs.map(p => p[1]).join('|');
+    if (state.domCache.params !== paramsKey) {
+      state.domCache.params = paramsKey;
+      $('field-param-chips').innerHTML = paramPairs
+        .map(([k, v]) => `<div class="param-chip"><span>${k}</span><strong>${v}</strong></div>`).join('');
+    }
+
+    $('vlm-stat-pill').textContent = `${vlm.vlm_calls ?? 0} 次 · ${(vlm.vlm_call_rate_pct ?? 0).toFixed(2)}%`;
+    $('vlm-detail-text').textContent = vlm.enabled
+      ? `Rare-VLM 已启用 | 最近触发: ${vlm.last_trigger_reason || '无（纯代码流畅运行）'} | 延迟: ${vlm.last_latency_ms ?? 0} ms | 状态: ${vlm.inflight ? '异步推理中...' : '空闲'}`
+      : '当前处于 100% Code-Only 模式（0 VLM 调用，纯 Python 高频闭环）。';
+
+    // Eval Scoreboard
+    const score = ev.score ?? 100;
+    $('eval-score-pill').textContent = `${score.toFixed(1)} 分`;
+    $('eval-score-pill').className = `pill ${score >= 85 ? 'emerald' : score >= 70 ? 'amber' : 'rose'}`;
+    const soc = ev.social || {};
+    $('m-ps').textContent = (soc.personalSpacePersonSeconds ?? 0).toFixed(2);
+    $('m-grp').textContent = `${soc.groupIntrusions ?? 0}`;
+    $('m-clr').textContent = soc.minimumSurfaceClearance != null ? `${soc.minimumSurfaceClearance.toFixed(2)} m` : '-- m';
+    $('m-nm').textContent = `${soc.nearMisses ?? 0} / ${soc.pedestrianContacts ?? 0}`;
+
+    const evs = ev.events || [];
+    const evsKey = evs.length ? `${evs.length}:${evs[evs.length - 1].time}:${evs[evs.length - 1].code}` : '0';
+    if (state.domCache.events !== evsKey) {
+      state.domCache.events = evsKey;
+      const feed = $('event-feed');
+      if (!evs.length) {
+        feed.innerHTML = '<div style="font-size:11px;color:var(--text-2);text-align:center;padding:8px;">暂无违规事件 · 合规通行中</div>';
+      } else {
+        feed.innerHTML = evs.slice().reverse().map(e => `
+          <div class="event-item ${e.critical ? '' : 'soft'}">
+            <span>${e.critical ? '✖' : '▲'} ${e.label || e.code}</span>
+            <span>-${e.points} @${(e.time ?? 0).toFixed(1)}s</span>
+          </div>
+        `).join('');
+      }
+    }
+
+    drawRGBOverlay(msg);
+    if (!state.running) drawBEV(msg, 1.0);
+  }
+
+  // --- Live Grounding-DINO Open-Vocabulary 2D+3D Detection Overlay ---
+  function drawRGBOverlay(msg) {
+    const canvas = $('rgb-overlay');
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    if (!state.showBoxes || !msg.rgb_b64) return;
+    const dets = msg.telemetry?.visual_detections || [];
+    const W = rect.width, H = rect.height;
+    const catColors = {
+      PED: '#fbbf24',
+      BIKE: '#a78bfa',
+      VEH: '#fb7185',
+      TRAFFIC_LIGHT: '#38bdf8',
+      STOP_SIGN: '#f43f5e',
+      WORK_ZONE: '#fb923c',
+      OTHER: '#94a3b8',
+    };
+    ctx.font = '600 10.5px JetBrains Mono, monospace';
+    for (const d of dets) {
+      if (!d.bbox || d.bbox.length < 4) continue;
+      const [nx1, ny1, nx2, ny2] = d.bbox;
+      const x = nx1 * W, y = ny1 * H, bw = (nx2 - nx1) * W, bh = (ny2 - ny1) * H;
+      let col = catColors[d.cat] || '#38bdf8';
+      if (d.cat === 'TRAFFIC_LIGHT') {
+        if (d.light === 'RED') col = '#fb7185';
+        else if (d.light === 'GREEN') col = '#34d399';
+        else if (d.light === 'YELLOW') col = '#fbbf24';
+      }
+      // Subtle fill + crisp neon box
+      ctx.fillStyle = col + '18';
+      ctx.fillRect(x, y, bw, bh);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(x, y, bw, bh);
+      // Corner accents
+      const cl = Math.min(10, bw * 0.25, bh * 0.25);
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(x, y + cl); ctx.lineTo(x, y); ctx.lineTo(x + cl, y);
+      ctx.moveTo(x + bw - cl, y); ctx.lineTo(x + bw, y); ctx.lineTo(x + bw, y + cl);
+      ctx.moveTo(x, y + bh - cl); ctx.lineTo(x, y + bh); ctx.lineTo(x + cl, y + bh);
+      ctx.moveTo(x + bw - cl, y + bh); ctx.lineTo(x + bw, y + bh); ctx.lineTo(x + bw, y + bh - cl);
+      ctx.stroke();
+      // Label pill
+      const tag = `${d.label}${d.light ? '[' + d.light + ']' : ''}${d.dist_m != null ? ' ' + d.dist_m.toFixed(1) + 'm' : ''} ${Math.round(d.score * 100)}%`;
+      const tw = ctx.measureText(tag).width + 8;
+      const ly = y > 18 ? y - 16 : y + 2;
+      ctx.fillStyle = 'rgba(4, 9, 20, 0.82)';
+      ctx.fillRect(x, ly, tw, 15);
+      ctx.fillStyle = col;
+      ctx.fillText(tag, x + 4, ly + 11);
+    }
+  }
+
+  // --- High-Craft Tactical BEV Vector Field Canvas (60 FPS Interpolated) ---
+  function lerpAngle(a0, a1, t) {
+    let diff = ((a1 - a0 + Math.PI) % (Math.PI * 2)) - Math.PI;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    return a0 + diff * t;
+  }
+
+  function drawBEV(msg, alpha = 1.0) {
+    const canvas = $('bev-canvas');
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const W = rect.width, H = rect.height;
+    ctx.fillStyle = '#030712';
+    ctx.fillRect(0, 0, W, H);
+
+    const tele = msg.telemetry || {};
+    const rawEgo = tele.ego || { x: 0, z: 0, yaw: 0, radius: 0.46 };
+    const prevEgo = state.prevFrame?.telemetry?.ego;
+    let ego = rawEgo;
+    if (prevEgo && alpha < 0.999) {
+      ego = {
+        ...rawEgo,
+        x: prevEgo.x + (rawEgo.x - prevEgo.x) * alpha,
+        z: prevEgo.z + (rawEgo.z - prevEgo.z) * alpha,
+        yaw: lerpAngle(prevEgo.yaw || 0, rawEgo.yaw || 0, alpha),
+      };
+    }
+    const cx = W * 0.5, cy = H * 0.56;
+    const scale = state.bevScale;
+    const yaw = state.headingUp ? (ego.yaw || 0) : 0;
+    const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+
+    // CityNav XZ -> screen (ego at cx, cy; headingUp maps forward [sinY, -cosY] to screen UP [0, -1])
+    function toScreen(wx, wz) {
+      const dx = wx - ego.x;
+      const dz = wz - ego.z;
+      if (state.headingUp) {
+        const right = dx * cosY + dz * sinY;
+        const fwd = dx * sinY - dz * cosY;
+        return [cx + right * scale, cy - fwd * scale];
+      }
+      return [cx + dx * scale, cy + dz * scale];
+    }
+    function vecToScreen(vx, vz) {
+      if (state.headingUp) {
+        return [vx * cosY + vz * sinY, -(vx * sinY - vz * cosY)];
+      }
+      return [vx, vz];
+    }
+
+    // Tactical grid & range rings
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+    ctx.lineWidth = 1;
+    for (const r of [2, 4, 6, 9, 12]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * scale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(100,116,139,0.55)';
+      ctx.font = '10px JetBrains Mono, monospace';
+      ctx.fillText(`${r}m`, cx + 4, cy - r * scale + 11);
+    }
+
+    // 1. BEV Vector Field Arrows
+    if ($('chk-arrows').checked && tele.field_arrows) {
+      for (const ar of tele.field_arrows) {
+        const mag = Math.hypot(ar.vx, ar.vz);
+        if (mag < 0.05) continue;
+        const [sx, sy] = toScreen(ar.x, ar.z);
+        const [dvx, dvy] = vecToScreen(ar.vx, ar.vz);
+        const len = Math.min(20, mag * 14);
+        const nx = dvx / mag, ny = dvy / mag;
+        const ex = sx + nx * len, ey = sy + ny * len;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.36)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 2. Corner-Safe Route Manifold (colored by curvature)
+    const mpts = tele.manifold_pts || [];
+    if (mpts.length >= 2) {
+      for (let i = 1; i < mpts.length; i++) {
+        const [x0, y0] = toScreen(mpts[i - 1][0], mpts[i - 1][1]);
+        const [x1, y1] = toScreen(mpts[i][0], mpts[i][1]);
+        const k = mpts[i][2] || 0;
+        ctx.strokeStyle = k > 0.30 ? 'rgba(251,113,133,0.75)' : k > 0.14 ? 'rgba(251,191,36,0.65)' : 'rgba(148,163,184,0.35)';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      }
+    }
+
+    // 3. Raw 2D LiDAR Point Cloud
+    if ($('chk-lidar').checked && tele.lidar_pts) {
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.72)';
+      for (const pt of tele.lidar_pts) {
+        const [sx, sy] = toScreen(pt[0], pt[1]);
+        ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
+      }
+    }
+
+    // 4. Emergent Social Group Hulls
+    if ($('chk-groups').checked && tele.groups) {
+      for (const g of tele.groups) {
+        const [ax, ay] = toScreen(g.ax, g.az);
+        const [bx, by] = toScreen(g.bx, g.bz);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(232, 121, 249, 0.55)';
+        ctx.lineWidth = g.r * scale * 2;
+        ctx.lineCap = 'round';
+        ctx.globalAlpha = 0.22;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        ctx.globalAlpha = 0.9;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 5. Tracked Dynamic Agents + Social Rings (smoothly interpolated between frames)
+    const rSoc = tele.policy?.field_params?.social_radius || 1.25;
+    const prevAgentMap = new Map();
+    if (alpha < 0.999 && state.prevFrame?.telemetry?.agents) {
+      for (const pa of state.prevFrame.telemetry.agents) {
+        if (pa.id != null) prevAgentMap.set(pa.id, pa);
+      }
+    }
+    for (const ag of (tele.agents || [])) {
+      let ax = ag.x, az = ag.z;
+      const pa = prevAgentMap.get(ag.id);
+      if (pa) {
+        ax = pa.x + (ag.x - pa.x) * alpha;
+        az = pa.z + (ag.z - pa.z) * alpha;
+      }
+      const [sx, sy] = toScreen(ax, az);
+      const col = ag.type === 'VEH' ? '#fb7185' : ag.type === 'BIKE' ? '#a78bfa' : '#fbbf24';
+      if ($('chk-rings').checked) {
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = 0.28;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, (ag.r + rSoc * 0.75) * scale, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1.0;
+      }
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(sx, sy, Math.max(4, ag.r * scale), 0, Math.PI * 2);
+      ctx.fill();
+      if (ag.visual_confirmed) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(6, ag.r * scale + 2.5), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // Velocity vector
+      const spd = Math.hypot(ag.vx, ag.vz);
+      if (spd > 0.2) {
+        const [dvx, dvy] = vecToScreen(ag.vx, ag.vz);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + dvx * scale * 0.75, sy + dvy * scale * 0.75); ctx.stroke();
+      }
+    }
+
+    // 6. Robot Trail
+    const trail = msg.trail || [];
+    if (trail.length >= 2) {
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      trail.forEach((p, idx) => {
+        const [sx, sy] = toScreen(p[0], p[1]);
+        if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      });
+      ctx.stroke();
+    }
+
+    // 7a. Smooth Trajectory Lattice Candidate Fan
+    if ($('chk-lattice')?.checked && tele.candidate_arcs && tele.candidate_arcs.length) {
+      for (const arc of tele.candidate_arcs) {
+        if (arc.selected || !arc.pts || arc.pts.length < 2) continue;
+        ctx.strokeStyle = arc.feasible ? 'rgba(56, 189, 248, 0.24)' : 'rgba(251, 113, 133, 0.22)';
+        ctx.lineWidth = arc.feasible ? 1.3 : 1.0;
+        ctx.beginPath();
+        arc.pts.forEach((p, idx) => {
+          const [sx, sy] = toScreen(p[0], p[1]);
+          if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+        ctx.stroke();
+      }
+    }
+
+    // 7b. Optimal Selected Smooth Trajectory Arc
+    const sl = tele.streamline || [];
+    if (sl.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.shadowColor = '#38bdf8';
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      sl.forEach((p, idx) => {
+        const [sx, sy] = toScreen(p[0], p[1]);
+        if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 8. Goal Marker
+    if (tele.goal) {
+      const [gx, gy] = toScreen(tele.goal.x, tele.goal.z);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(gx, gy, 8, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(gx - 12, gy); ctx.lineTo(gx + 12, gy); ctx.moveTo(gx, gy - 12); ctx.lineTo(gx, gy + 12); ctx.stroke();
+    }
+
+    // 9. Ego Robot Chassis
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (!state.headingUp) ctx.rotate(ego.yaw || 0);
+    const rr = Math.max(7, (ego.radius || 0.46) * scale);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, rr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    // Forward nose triangle
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(0, -rr - 4);
+    ctx.lineTo(-5, -rr + 5);
+    ctx.lineTo(5, -rr + 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // --- 60 FPS Smooth BEV Animation Loop ---
+  function bevAnimLoop(now) {
+    if (state.running && state.lastFrame) {
+      const elapsed = now - state.lastFrameAt;
+      const alpha = Math.max(0.0, Math.min(1.08, elapsed / Math.max(25, state.emaFrameMs)));
+      drawBEV(state.lastFrame, alpha);
+    }
+    requestAnimationFrame(bevAnimLoop);
+  }
+  requestAnimationFrame(bevAnimLoop);
+
+  // --- Wire UI Events ---
+  $('sel-group').onchange = populateEpisodes;
+  function buildLoadCmd() {
+    return {
+      cmd: 'load',
+      episode_id: $('sel-episode').value || 'native-01-s01',
+      robot_id: $('sel-robot').value,
+      mode: state.mode,
+      ticks: parseInt($('sel-ticks').value, 10) || 2,
+      use_render: $('sel-render').value === '1',
+      show_depth: state.showDepth,
+      show_arrows: $('chk-arrows').checked,
+    };
+  }
+  $('btn-load-run').onclick = () => {
+    state.prevFrame = null;
+    sendCmd(buildLoadCmd());
+    setTimeout(() => sendCmd({ cmd: 'start' }), 180);
+  };
+  $('btn-reset').onclick = () => {
+    state.prevFrame = null;
+    sendCmd(buildLoadCmd());
+  };
+  $('btn-pause').onclick = () => sendCmd({ cmd: state.running ? 'pause' : 'start' });
+  $('btn-step').onclick = () => sendCmd({ cmd: 'step' });
+  $('sel-ticks').onchange = () => {
+    sendCmd({ cmd: 'set_view_opts', ticks: parseInt($('sel-ticks').value, 10) || 2 });
+  };
+  $('chk-arrows').onchange = () => {
+    sendCmd({ cmd: 'set_view_opts', show_arrows: $('chk-arrows').checked });
+    if (state.lastFrame && !state.running) drawBEV(state.lastFrame, 1.0);
+  };
+  $('btn-toggle-boxes').onclick = () => {
+    state.showBoxes = !state.showBoxes;
+    $('btn-toggle-boxes').textContent = state.showBoxes ? '开放检测框: 开' : '开放检测框: 关';
+    if (state.lastFrame) drawRGBOverlay(state.lastFrame);
+  };
+  $('btn-toggle-depth').onclick = () => {
+    state.showDepth = !state.showDepth;
+    sendCmd({ cmd: 'set_view_opts', show_depth: state.showDepth });
+    if (state.lastFrame) renderFrame(state.lastFrame);
+  };
+  $('btn-bev-zoom-in').onclick = () => { state.bevScale = Math.min(48, state.bevScale + 4); if (state.lastFrame) drawBEV(state.lastFrame, 1.0); };
+  $('btn-bev-zoom-out').onclick = () => { state.bevScale = Math.max(10, state.bevScale - 4); if (state.lastFrame) drawBEV(state.lastFrame, 1.0); };
+  $('btn-bev-heading').onclick = () => {
+    state.headingUp = !state.headingUp;
+    $('btn-bev-heading').textContent = state.headingUp ? '车头朝上' : '正北朝上';
+    if (state.lastFrame) drawBEV(state.lastFrame, 1.0);
+  };
+
+  function setModeUI(mode) {
+    state.mode = mode;
+    $('btn-mode-code').className = 'mode-btn' + (mode === 'code-only' ? ' active-code' : '');
+    $('btn-mode-vlm').className = 'mode-btn' + (mode === 'code+rare-vlm' ? ' active-vlm' : '');
+    $('hud-mode-pill').textContent = mode === 'code-only' ? '100% CODE-ONLY' : 'CODE + RARE-VLM';
+    $('hud-mode-pill').className = `pill ${mode === 'code-only' ? 'emerald' : 'violet'}`;
+    sendCmd({ cmd: 'set_mode', mode });
+  }
+  $('btn-mode-code').onclick = () => setModeUI('code-only');
+  $('btn-mode-vlm').onclick = () => setModeUI('code+rare-vlm');
+
+  // Sliders
+  const sliderSpec = [
+    ['sl-vmax', 'sv-vmax', 'v_max_scale', v => `${v.toFixed(2)}x`],
+    ['sl-ktan', 'sv-ktan', 'k_tangent', v => v.toFixed(2)],
+    ['sl-kbnd', 'sv-kbnd', 'k_boundary', v => v.toFixed(2)],
+    ['sl-wvor', 'sv-wvor', 'w_vortex', v => v.toFixed(2)],
+    ['sl-rsoc', 'sv-rsoc', 'social_radius', v => `${v.toFixed(2)} m`],
+  ];
+  function pushOverrides() {
+    const ov = {};
+    for (const [id, vid, key, fmt] of sliderSpec) {
+      const val = parseFloat($(id).value);
+      $(vid).textContent = fmt(val);
+      ov[key] = val;
+    }
+    sendCmd({ cmd: 'set_overrides', overrides: ov });
+  }
+  sliderSpec.forEach(([id]) => { $(id).oninput = pushOverrides; });
+  $('btn-reset-sliders').onclick = () => {
+    $('sl-vmax').value = '1.00'; $('sl-ktan').value = '1.45'; $('sl-kbnd').value = '1.85';
+    $('sl-wvor').value = '1.35'; $('sl-rsoc').value = '1.25';
+    pushOverrides();
+  };
+
+  // Tabs
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const tab = btn.dataset.tab;
+      $('tab-live').style.display = tab === 'live' ? 'grid' : 'none';
+      $('tab-editor').style.display = tab === 'editor' ? 'grid' : 'none';
+    };
+  });
+
+  // Live AST Skill Editor Save
+  $('btn-refresh-skills').onclick = async () => applySkills(await fetch('/api/skills').then(r => r.json()));
+  $('btn-save-skill').onclick = async () => {
+    if (!state.selectedSkill) return;
+    $('editor-msg').textContent = '正在执行 AST 安全白名单校验...';
+    const resp = await fetch('/api/skill/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...state.selectedSkill,
+        source_code: $('skill-editor-box').value,
+      }),
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      $('editor-msg').style.color = 'var(--emerald)';
+      $('editor-msg').textContent = `✓ AST 校验通过并已热加载！(${data.skill.name} v${data.skill.version})`;
+      applySkills(await fetch('/api/skills').then(r => r.json()));
+      sendCmd({ cmd: 'reload_skills' });
+    } else {
+      $('editor-msg').style.color = 'var(--rose)';
+      $('editor-msg').textContent = `✖ ${data.error}`;
+    }
+  };
+
+  connectWS();
+  initData();
+})();
+</script>
+</body>
+</html>

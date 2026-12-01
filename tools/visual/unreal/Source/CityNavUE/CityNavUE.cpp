@@ -159,6 +159,32 @@ private:
         return Result;
     }
 
+    static void ConfigureDynamicActorTree(USceneComponent* Root)
+    {
+        if (!Root)
+        {
+            return;
+        }
+        TArray<USceneComponent*> All;
+        All.Add(Root);
+        Root->GetChildrenComponents(true, All);
+        for (USceneComponent* Comp : All)
+        {
+            if (!Comp)
+            {
+                continue;
+            }
+            Comp->SetMobility(EComponentMobility::Movable);
+            if (auto* Prim = Cast<UPrimitiveComponent>(Comp))
+            {
+                Prim->SetBoundsScale(4.0f);
+                Prim->bUseAttachParentBound = false;
+                Prim->bNeverDistanceCull = true;
+                Prim->bAllowCullDistanceVolume = false;
+            }
+        }
+    }
+
     bool Open(UWorld* World, const FJsonObject& Options)
     {
         Actors.Reset();
@@ -189,6 +215,7 @@ private:
             {
                 return false;
             }
+            ConfigureDynamicActorTree(Actor.Root);
             if (Actor.Mesh.StartsWith(TEXT("pedestrian:")))
             {
                 for (int32 Pose = 0; Pose < 25; ++Pose)
@@ -806,6 +833,8 @@ private:
                         Actor->Walk[Actor->Pose]->SetVisibility(false, true);
                     }
                     Actor->Walk[Pose]->SetVisibility(true, true);
+                    Actor->Walk[Pose]->UpdateComponentToWorld();
+                    Actor->Walk[Pose]->MarkRenderStateDirty();
                     Actor->Pose = Pose;
                 }
             }
@@ -844,6 +873,18 @@ private:
             Viewport->SetRealtime(false);
         }
         IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"))->Set(120, ECVF_SetByCode);
+        if (auto* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AllowOcclusionQueries")))
+        {
+            CVar->Set(0, ECVF_SetByCode);
+        }
+        if (auto* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.HZBOcclusion")))
+        {
+            CVar->Set(0, ECVF_SetByCode);
+        }
+        if (auto* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.TemporalAACurrentFrameWeight")))
+        {
+            CVar->Set(0.45f, ECVF_SetByCode);
+        }
         GEditor->SmoothedFrameRateRange = FFloatRange::All();
         Capture = World->SpawnActor<ASceneCapture2D>();
         auto* Camera = Capture->GetCaptureComponent2D();
@@ -975,6 +1016,7 @@ private:
             FReadSurfaceDataFlags Flags(RCM_UNorm);
             Flags.SetLinearToGamma(false);
             bool bRead = false;
+            World->SendAllEndOfFrameUpdates();
             const int32 Captures = bSceneChanged ? 3 : 1;
             for (int32 Pass = 0; Pass < Captures; ++Pass)
             {

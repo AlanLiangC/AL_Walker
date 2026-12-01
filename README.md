@@ -100,4 +100,71 @@ try {
 }
 ```
 
-更多技术资料见 [历史渲染与闭环测试](task/02-rendered-loop.md)、[合成布局 UE5 实现](task/03-urban-rebuild.md) 和 [素材来源及许可](assets/visual/NOTICE.md)。
+## CoaP 城市社交导航框架与交互式网页测试台
+
+`nav_cap/` 实现了基于 **Code-Only-as-Policy（纯传感器 + Grounding-DINO 开放词汇视觉与 3D 深度反投影 + 240° 抗闪烁多模态跟踪 + 导航骨干光滑轨迹簇 Smooth Trajectory Lattice + 离线进化纯代码技能库）** 的城市社交导航框架，并提供实时交互式网页测试台 [CoaP Studio](http://127.0.0.1:8790/)。策略严格遵循真实物理世界约束，仅读取原始 `RGB`、`Depth`、`2D LiDAR`、`IMU`、`GPS` 与全局导航折线，零真值泄漏。
+
+详细架构与实景渲染评测报告均保存在项目工作空间 [`docs/`](docs/) 目录：
+- [CoaP 架构与光滑轨迹簇技术方案](docs/coap_architecture.md)
+- [UE5 实景渲染闭环评测报告](docs/coap_benchmark_report.md)
+
+### 1. 启动服务
+
+在项目根目录按需打开以下终端（其中 UE5 渲染与网页测试台为必选，本地 vLLM 仅在使用 `CODE + RARE-VLM` 兜底或离线技能库进化时必选）：
+
+```bash
+# 终端 1：启动 UE5 写实街景渲染服务（默认端口 8771，指定 GPU 0）
+bash tools/visual/run.sh --native --photo-gpu 0 --port 8771
+
+# 终端 2（可选）：启动本地开源 vLLM（默认 GPU 3、端口 8000，加载 Qwen-3.6-35B-A3B-FP8）
+# 也可用 --fast-7b 切换至 Qwen2.5-VL-7B-Instruct，或 --fast-9b 切换至 Qwen3.5-9B
+bash scripts/serve_vllm.sh --gpu 3 --port 8000
+
+# 终端 3：启动 CoaP 交互式网页测试台（默认监听 0.0.0.0:8790）
+bash scripts/run_web_studio.sh --port 8790
+```
+
+### 2. 打开网页测试台
+
+- **本机浏览器**：直接访问 [http://127.0.0.1:8790/](http://127.0.0.1:8790/)。
+- **远程 GPU 服务器 / 容器访问**：
+  - 若通过 VS Code / Cursor / Jupyter 等远程连接，在「端口（Ports）」面板转发 `8790` 端口后访问 `http://127.0.0.1:8790/`；
+  - 若通过 SSH 连接，在本地电脑执行端口转发后打开 `http://127.0.0.1:8790/`：
+    ```bash
+    ssh -N -L 8790:127.0.0.1:8790 <user>@<server-ip>
+    ```
+
+### 3. 测试台操作说明
+
+1. 确认页面右上角状态灯：`UE5 在线`（端口 `8771`）、`WS 在线`，启用 `Rare-VLM` 时需同时看到 `vLLM 在线`（端口 `8000`）。
+2. 在右侧控制栏选择场景分组（推荐「UE5 原生写实 · 社交导航」，如 `native-01-s01` / `native-01-s07`）、机型（`go2` / `b2` / `g1`），保持渲染模式为「UE5 实时渲染」。
+3. 选择推理模式：
+   - **`100% CODE-ONLY`**：纯 Python 高频闭环（0 VLM 介入、单步约 8–10 ms）。
+   - **`CODE + RARE-VLM`**：快回路保持纯代码，仅在路口歧义/未知围挡/长时间卡滞时低频异步调用本地 vLLM（< 2% 帧）。
+4. 点击 **「▶ 加载并运行」**（也可用「⏭ 单步推进」逐帧观察）：
+   - **左上视口**：实时查看 UE5 第一视角街景、**Grounding-DINO 开放词汇 2D+3D 检测框叠加（行人/车辆/红绿灯判色/锥桶围挡及米制测距）**、`Depth 画中画`、逐向导航转向提示与安全护盾 HUD。
+   - **右上视口**：实时查看 2D LiDAR 点云、导航骨干流形、**光滑候选轨迹簇（Smooth Trajectory Lattice）与最优高亮弧线**、240° 抗闪烁多模态动态跟踪（白圈标识视觉确认目标）与涌现社交群组凸包。
+   - **底部工作台**：可实时查看当前激活的纯代码技能源码与下发参数；切到 **「技能库浏览与 AST 热编辑」** 可直接修改技能代码并经 AST 安全白名单校验后热加载生效。
+   - **右侧滑块与看板**：可在线微调 `v_max_scale`、`k_tangent`、`k_boundary`、`w_vortex`、`social_radius`，实时观察安全得分、个人空间侵入、群组穿插与违规事件流。
+
+### 4. 命令行批量评测与离线技能库进化
+
+```bash
+source tools/eden/env.sh
+export PYTHONPATH="$CITYNAV_EDEN_ROOT/social/python:$PYTHONPATH:."
+
+# 原生 UE5 街区批量评测（可选 --mode code-only 或 --mode code+rare-vlm）
+"$EDEN_PY" scripts/run_benchmark.py \
+  --episodes native-01-s01,native-01-s04,native-01-s07,native-01-s08,native-01-s10 \
+  --endpoint http://127.0.0.1:8771 --mode code-only --ticks 2
+
+# 基于本地 vLLM 与渲染训练集离线进化纯代码技能库（结果自动晋升至 nav_cap/skills/evolved/skill_registry.json）
+"$EDEN_PY" scripts/evolve_skills.py \
+  --iterations 5 --endpoint http://127.0.0.1:8771 \
+  --vlm-url http://127.0.0.1:8000/v1 --vlm-model coap-architect
+
+# 运行框架核心与网页端自动化测试
+"$EDEN_PY" -m unittest tests/test_nav_cap_core.py tests/test_web_studio.py -v
+```
+
+更多技术资料见 [历史渲染与闭环测试](task/02-rendered-loop.md)、[合成布局 UE5 实现](task/03-urban-rebuild.md)、[框架设计思想](task/07-coap.md) 和 [素材来源及许可](assets/visual/NOTICE.md)。

@@ -249,7 +249,7 @@ class NativeCity:
         for k,v in {"image_size_x":"960","image_size_y":"540","fov":str(camera["fov"]),
                     "sensor_tick":"0.0","motion_blur_intensity":"0.0","post_process_profile":"AutomotiveHDRClean",
                     "use_ray_tracing":"true",
-                    "enable_dlss":"true","dlss_screen_percentage":str(screen_percentage),"lens_k":"0"}.items():
+                    "enable_dlss":"false","dlss_screen_percentage":str(screen_percentage),"lens_k":"0"}.items():
             if blueprint.has_attribute(k):blueprint.set_attribute(k,v)
         self.rgb,self.rgb_queue=self._collector(blueprint,transform)
         self.depth=self.depth_queue=None
@@ -469,17 +469,17 @@ class NativeCity:
                     step_ratio=max(0.7,min(1.4,dt/max(self.fixed_dt,1e-3)))
                     target_walk=min(2.4,(ds/dt)*step_ratio)
                     motion["idle_ticks"]=0 if ds>0.002 else motion["idle_ticks"]+1
-                    if motion["idle_ticks"]>=2:target_walk=0.0
+                    if motion["idle_ticks"]>=4:target_walk=0.0
                 elif spawned:
                     target_walk=1.15
                 else:
                     target_walk=motion["walk_speed"]
                 if target_walk<0.05:
-                    motion["walk_speed"]=0.0 if motion["walk_speed"]<0.15 else motion["walk_speed"]*0.25
+                    motion["walk_speed"]=0.0 if motion["walk_speed"]<0.15 else motion["walk_speed"]*0.35
                 else:
-                    alpha=0.55 if target_walk>=motion["walk_speed"] else 0.7
+                    alpha=0.50 if target_walk>=motion["walk_speed"] else 0.60
                     motion["walk_speed"]=(1.0-alpha)*motion["walk_speed"]+alpha*target_walk
-                target=(row['x'],row['z'],ground_y+offset,disp_yaw,0.0,0.0)
+                target=(round(row['x'],3),round(row['z'],3),round(ground_y+offset,3),round(disp_yaw,1),0.0,0.0)
                 if self.last_transforms.get(actor.id)!=target:
                     commands.append(c.command.ApplyTransform(actor.id,c.Transform(c.Location(
                         x=row["x"],y=row["z"],z=ground_y+offset),c.Rotation(yaw=disp_yaw))))

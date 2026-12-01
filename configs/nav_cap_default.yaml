@@ -1,0 +1,61 @@
+# AL_Walker Code-Only-as-Policy (CoaP) 物理纯传感器默认配置
+robot:
+  default_id: go2
+  specs:
+    go2: { radius: 0.46, speed: 1.85, reverse: 0.95, turn: 2.60, length: 0.80, width: 0.42, height: 0.60 }
+    b2:  { radius: 0.60, speed: 2.35, reverse: 1.12, turn: 2.20, length: 1.04, width: 0.52, height: 0.78 }
+    g1:  { radius: 0.34, speed: 1.65, reverse: 0.72, turn: 2.35, length: 0.42, width: 0.48, height: 1.32 }
+
+sensors:
+  # 与 UE5 原生/合成渲染兼容的标准物理传感器套件（全纯传感器，零真值）
+  suite:
+    - { id: front, type: rgb,   height: 0.66, forward: 0.25, fov: 86 }
+    - { id: depth, type: depth, height: 0.66, forward: 0.25, fov: 86 }
+    - { id: scan,  type: lidar, height: 0.55, fov: 240, range: 35, rays: 361 }
+    - { id: imu,   type: imu }
+    - { id: gps,   type: gps }
+
+perception:
+  grid_size_m: 22.0
+  grid_res_m: 0.15
+  static_decay: 0.92
+  static_hit_inc: 0.35
+  static_free_dec: 0.14
+  cluster_jump_m: 0.38
+  cluster_euclid_m: 0.50
+  group_link_dist_m: 1.95
+  group_vel_diff_mps: 0.55
+  gps_mahalanobis_gate_m: 3.5
+
+field:
+  v_max: 1.35
+  k_tangent: 1.45
+  k_lane: 1.10
+  k_boundary: 1.85
+  k_repulse: 1.35
+  w_vortex: 1.35
+  social_radius: 1.25
+  wall_margin_m: 0.55
+  lateral_bias: -0.15        # 默认轻微靠右通行（m，左正右负）
+  rk4_steps: 14
+  rk4_dt: 0.08
+  lookahead_min_m: 1.10
+  lookahead_max_m: 3.20
+
+shield:
+  hard_stop_margin_m: 0.42
+  ttc_brake_s: 0.65
+  crossing_speed_cap_mps: 1.02
+  open_speed_cap_mps: 1.75
+  stop_sign_hold_s: 0.55
+
+rare_vlm:
+  enabled: false              # code-only 模式默认 false；code+rare-vlm 设为 true
+  base_url: "http://127.0.0.1:8000/v1"
+  model: "coap-architect"
+  timeout_s: 8.0
+  cooldown_s: 4.5
+  min_cv_confidence: 0.65
+  stuck_trigger_s: 4.0
+  max_tokens: 96
+  temperature: 0.0
