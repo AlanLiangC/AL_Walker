@@ -1,0 +1,379 @@
+"""Isolated Studio process for an installed CityNav baseline."""
+from __future__ import annotations
+
+import base64
+from collections import deque
+from contextlib import ExitStack, redirect_stdout
+from dataclasses import asdict
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from nav_baselines.classic import command, obstacle_points, route_target
+from nav_baselines.navharness import CameraAdapter, CityNavTools, ToolDialogue, setup_bridge
+from nav_baselines.navgpt3 import route_instruction
+from nav_baselines.runner import build_policy, record_rgb, write_json
+from nav_cap.adapters.citynav_adapter import DEFAULT_SENSOR_SUITE
+from nav_cap.harness.policy_engine import load_config
+from nav_cap.harness.safety_shield import SafetyShield
+from nav_cap.perception.pipeline import PerceptionPipeline
+from nav_cap.web.methods import METHODS, RUNTIME
+from nav_cap.web.server import _encode_depth_b64, _encode_rgb_b64
+
+
+def to_world(points, ego):
+    data = np.asarray(points, dtype=float)
+    sine, cosine = math.sin(ego.yaw), math.cos(ego.yaw)
+    x = ego.x + data[..., 0] * sine - data[..., 1] * cosine
+    z = ego.z - data[..., 0] * cosine - data[..., 1] * sine
+    return np.stack((x, z), axis=-1).round(3).tolist()
+
+
+class HarnessPolicy(CityNavTools):
+    def __init__(self, env, directory, args):
+        self.env, self.instruction = env, args.instruction
+        self.markers = {}
+        self.moves = deque()
+        self.end_reason = None
+        self.dialogue = None
+        self.collision = False
+        self.bridge = setup_bridge(RUNTIME, directory, directory / "memory", self.instruction)
+        self.bridge._call = self.call
+
+    def _step(self, move):
+        self.moves.extend([move] * 5)
+        return {"info": {"collision": self.collision}}
+
+    def close(self):
+        if self.dialogue is not None:
+            self.dialogue.close()
+
+    def act(self, world, obs):
+        self.last_prediction = None
+        self.world, self.obs = world, obs
+        if not self.moves:
+            if self.end_reason:
+                return None
+            if self.dialogue is None:
+                self.dialogue = ToolDialogue(self.bridge, self.url, self.model)
+            if self.collision:
+                self.dialogue.messages.append({"role": "user", "content": "The last executed motion encountered a collision."})
+            self.collision = False
+            self.last_prediction = self.dialogue.turn()
+            picked = self.last_prediction["request"]
+            if self.moves:
+                self.last_prediction["queued_ticks"] = len(self.moves)
+            self.last_prediction["decision"] = picked.get("summary") or picked.get("evidence")
+            if picked["tool"] == "close_task" or self.bridge._state.get("budget_exhausted"):
+                self.end_reason = "tool-close" if picked["tool"] == "close_task" else "tool-budget"
+        if not self.moves:
+            return None
+        move = self.moves.popleft()
+        yaw = (0, math.pi / 3, -math.pi / 3)[move - 1]
+        return command(world, 0.55 if move == 1 else 0.0, yaw)
+
+
+class Episode:
+    def __init__(self):
+        self.resources = ExitStack()
+        self.policy = None
+        self.policy_key = None
+        self.segmenter = None
+        self.env = None
+        self.directory = None
+
+    def _close_run(self):
+        if self.directory is not None:
+            write_json(self.directory / "result.json", {"mode": self.mode, "episode_id": self.episode_id,
+                       "seed": self.seed, "ticks": self.ticks, "steps": self.steps, "done": self.done,
+                       "score": self.info.get("score"), "status": self.info.get("status"), "reason": self.reason,
+                       "sim_time_s": self.obs.sim_time, "wall_s": round(time.monotonic() - self.started, 3),
+                       "events": self.info.get("events", []), "social": self.info.get("social", {}),
+                       "mean_policy_ms": self.policy_total / max(1, self.control_calls),
+                       "mean_env_ms": self.env_total / max(1, self.steps)})
+            self.directory = None
+        try:
+            self.resources.close()
+        finally:
+            self.resources = ExitStack()
+            self.env = None
+
+    def close(self):
+        try:
+            self._close_run()
+        finally:
+            if self.policy is not None and hasattr(self.policy, "close"):
+                self.policy.close()
+
+    @staticmethod
+    def _goal_paths(goal_images, directory):
+        from io import BytesIO
+
+        paths = []
+        for index, encoded in enumerate(goal_images[:8]):
+            blob = base64.b64decode(encoded, validate=True)
+            if len(blob) > 512_000:
+                raise ValueError("目标图超过 500 KB，请缩小后再上传")
+            with Image.open(BytesIO(blob)) as image:
+                if image.width * image.height > 4_000_000:
+                    raise ValueError("目标图超过 400 万像素")
+                image.thumbnail((640, 640))
+                path = directory / f"goal-{index + 1}.jpg"
+                image.convert("RGB").save(path)
+                paths.append(path)
+        if not paths:
+            raise ValueError("请按路线顺序上传至少一张目标图")
+        return paths
+
+    def load(self, request):
+        self._close_run()
+        self.started = time.monotonic()
+        self.mode = request["mode"]
+        method = METHODS[self.mode]
+        self.episode_id, self.robot_id, self.seed = request["episode_id"], request["robot_id"], request["seed"]
+        self.ticks = method.ticks or request["ticks"]
+        self.done, self.reason, self.steps = False, None, 0
+        self.show_depth = request["show_depth"]
+        self.trail, self.recent = deque(maxlen=360), deque(maxlen=8)
+        self.decision = {}
+        self.semantic = None
+        self.action = None
+        self.policy_total = self.env_total = 0.0
+        self.control_calls = 0
+        self.wall_start = time.perf_counter()
+        sensors = [dict(s) if s["type"] not in {"imu", "gps"} else {"id": s["id"], "type": s["type"]}
+                   for s in DEFAULT_SENSOR_SUITE]
+        self.env = self.resources.enter_context(CameraAdapter(
+            self.episode_id, self.robot_id, endpoint=request["endpoint"], ticks=self.ticks, sensors=sensors))
+        self.obs, self.info = self.env.reset(seed=self.seed)
+        if method.rgb and self.obs.rgb is None:
+            raise RuntimeError("此策略需要渲染 RGB")
+        if method.depth and self.obs.depth is None:
+            raise RuntimeError("此策略需要原生渲染的同步深度")
+        directory = Path(request["directory"])
+        directory.mkdir(parents=True, exist_ok=False)
+        self.run_id = directory.name
+        self.trace = self.resources.enter_context((directory / "trace.jsonl").open("w", encoding="utf-8"))
+        self.record = self.resources.enter_context(record_rgb(directory / "rgb.mp4", self.obs.rgb, self.ticks)) if request["video"] else None
+        if self.record:
+            self.record(self.obs.rgb)
+        self.directory = directory
+        args = SimpleNamespace(policy=self.mode, runtime=RUNTIME, device=request["device"], robot=self.robot_id,
+                               vlm_url=request["vlm_url"], vlm_model=request["vlm_model"], goal_image=[],
+                               instruction=request["instruction"] or route_instruction(self.obs.route))
+        if method.group == "图像目标":
+            args.goal_image = self._goal_paths(request["goal_images"], directory)
+        self.instruction = args.instruction if self.mode in {"navgpt3-vla", "navharness"} else ""
+        self.tool_map = None
+        params = load_config()
+        params["open_vocab_vision"] = params["rare_vlm"] = {"enabled": False}
+        self.perception = PerceptionPipeline(params)
+        self.shield = SafetyShield(params["shield"]) if request["shield"] and method.kind == "drive" else None
+        self.world = self.perception.process(self.obs)
+        if method.kind == "drive":
+            key = (self.mode, self.robot_id, self.ticks)
+            if self.policy is not None and key == self.policy_key and hasattr(self.policy, "reset_episode"):
+                self.policy.reset_episode(seed=self.seed, instruction=args.instruction, obs=self.obs)
+            elif self.mode == "navharness":
+                self.policy = HarnessPolicy(self.env, directory, args)
+                self.policy.url, self.policy.model = args.vlm_url, args.vlm_model
+                self.policy.collision = False
+            else:
+                if self.policy is not None and hasattr(self.policy, "close"):
+                    self.policy.close()
+                self.policy = build_policy(args, RUNTIME / "src", self.obs, self.seed)
+                if self.mode == "vlm-waypoints":
+                    self.policy.explain = True
+            self.policy_key = key
+        else:
+            self.vlm_model = args.vlm_model
+        return self.frame()
+
+    def _tick(self):
+        t0 = time.perf_counter()
+        action = self.policy.act(self.world, self.obs)
+        if action is not None and self.shield:
+            action = self.shield.filter(action, self.world)
+        ms = (time.perf_counter() - t0) * 1000
+        self.policy_total += ms
+        self.control_calls += 1
+        self.action = action
+        prediction = getattr(self.policy, "last_prediction", None)
+        if prediction:
+            self.decision = {**prediction, "sim_time": self.obs.sim_time, "compute_ms": round(ms, 2)}
+            for name in ("goal", "waypoint", "path", "candidates"):
+                points = prediction.get(f"{name}_m")
+                if points is not None:
+                    self.decision[f"{name}_xz"] = to_world(points, self.world.ego)
+            if "menu" in prediction:
+                self.decision["menu"] = [
+                    {**item, "point_xz": to_world(item["point_m"], self.world.ego)} if item.get("point_m") else item
+                    for item in prediction["menu"]
+                ]
+            note = self.decision.get("decision")
+            tool = prediction.get("request", {}).get("tool")
+            if tool == "get_map":
+                self.tool_map = prediction.get("map_b64")
+            if tool or note:
+                self.recent.appendleft({"tool": tool, "summary": note, "sim_time": self.obs.sim_time})
+        row = {"step": self.steps, "sim_time": self.obs.sim_time, "policy_ms": round(ms, 3),
+               "ego_xz": [self.world.ego.x, self.world.ego.z], "action": asdict(action) if action else None}
+        if prediction:
+            row["prediction"] = self.decision
+        self.trace.write(json.dumps(row, ensure_ascii=False, default=float) + "\n")
+        if action is None:
+            self.reason = getattr(self.policy, "end_reason", None)
+            self.done = bool(self.reason)
+            return False
+        previous_events = len(self.info.get("events", []))
+        t0 = time.perf_counter()
+        self.obs, _, term, trunc, self.info = self.env.step(action.throttle, action.turn, action.brake)
+        self.env_total += (time.perf_counter() - t0) * 1000
+        self.world = self.perception.process(self.obs, last_action=action)
+        self.steps += 1
+        self.done = term or trunc
+        self.reason = self.info.get("reason") or self.info.get("trainingTermination")
+        if self.mode == "navharness":
+            self.policy.collision |= any(event["code"].startswith("collision")
+                                         for event in self.info["events"][previous_events:])
+        if self.record:
+            self.record(self.obs.rgb)
+        point = np.array([self.world.ego.x, self.world.ego.z])
+        if not self.trail or np.linalg.norm(point - self.trail[-1]) > 0.18:
+            self.trail.append(point.tolist())
+        return True
+
+    def advance(self, batch, preview, show_depth):
+        if METHODS[self.mode].kind != "drive":
+            raise ValueError("此入口用于语义检查")
+        self.show_depth = show_depth
+        deadline = time.monotonic() + 0.25
+        for _ in range(batch):
+            if self.done or not self._tick() or time.monotonic() >= deadline:
+                break
+        frame = self.frame(preview=preview or self.done)
+        if self.done:
+            self._close_run()
+        return frame
+
+    def inspect(self):
+        if self.mode != "roam":
+            raise ValueError("当前策略没有语义检查入口")
+        start = time.perf_counter()
+        from nav_baselines.roam import load_agent, load_segmenter, semantic_layers
+
+        if self.segmenter is None:
+            self.segmenter = load_segmenter(RUNTIME)
+            self.roam = load_agent(RUNTIME, self.vlm_model)
+        image = Image.fromarray(self.obs.rgb)
+        labels, raw = self.roam.analyze(image.copy(), return_response=True)
+        if not labels:
+            raise RuntimeError("ROAM 未返回语义标签")
+        names, values = semantic_layers(self.roam, self.segmenter, image, labels)
+        layers = {}
+        for name, value in zip(names, values):
+            raster = cv2.resize(np.clip(value * 255, 0, 255).astype(np.uint8), (320, 180), interpolation=cv2.INTER_AREA)
+            _, encoded = cv2.imencode(".jpg", cv2.applyColorMap(raster, cv2.COLORMAP_TURBO))
+            layers[name] = base64.b64encode(encoded).decode()
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
+        self.semantic = {"labels": labels, "layers": layers, "response": raw.get("response", ""),
+                         "sim_time": self.obs.sim_time, "compute_ms": elapsed_ms}
+        write_json(self.directory / "semantic.json", {"labels": labels, "response": raw, "compute_ms": elapsed_ms})
+        return self.frame()
+
+    def frame(self, *, preview=True):
+        w, obs = self.world, self.obs
+        ego, road = w.ego, w.road
+        tele = {"sim_time": round(obs.sim_time, 3), "step_ms": self.policy_total / max(1, self.control_calls),
+                "ego": {"x": ego.x, "z": ego.z, "yaw": ego.yaw, "speed": ego.speed, "radius": ego.robot_radius,
+                        "stuck_s": ego.stuck_duration_s, "traction_est": ego.traction_est},
+                "road": {"center_offset_m": road.center_offset_m, "max_curvature": road.max_curvature,
+                         "left_clear_m": road.left_clear_m, "right_clear_m": road.right_clear_m,
+                         "next_turn_dist_m": road.next_turn_dist_m, "next_turn_angle_deg": math.degrees(road.next_turn_angle_rad),
+                         "active_seg_rem_m": road.active_seg_rem_m},
+                "goal": {"x": w.goal.goal_x, "z": w.goal.goal_z, "remaining_m": w.goal.remaining_route_m},
+                "action": asdict(self.action) if self.action else {}, "policy": {"active_skill": METHODS[self.mode].name}}
+        if preview:
+            points = obstacle_points(w, obs, depth=False)
+            tele["lidar_pts"] = to_world(points[::max(1, len(points) // 120)], ego)
+            tele["manifold_pts"] = w.manifold_samples[::max(1, len(w.manifold_samples) // 140), :2].round(2).tolist()
+            tele["agents"] = [{"id": a.track_id, "x": a.x, "z": a.z, "vx": a.vx, "vz": a.vz, "r": a.radius,
+                               "type": a.agent_type, "dist_m": a.dist_m, "ttc_s": min(9.9, a.ttc_s)}
+                              for a in w.agents[:16]]
+        decision = {**self.decision, "instruction": self.instruction, "recent": list(self.recent)}
+        if not preview:
+            decision.pop("map_b64", None)
+        elif self.tool_map:
+            decision["map_b64"] = self.tool_map
+        if "sim_time" not in decision:
+            for name in ("frames", "history", "context"):
+                queue = getattr(self.policy, name, None)
+                if isinstance(queue, deque) and queue.maxlen and len(queue) < queue.maxlen:
+                    decision["warmup"] = [len(queue), queue.maxlen]
+                    break
+        if METHODS[self.mode].kind == "drive" and "goal_xz" not in decision and self.mode not in {"navgpt3-vla", "gnm", "vint", "nomad"}:
+            ahead = getattr(self.policy, "lookahead", None) or 3.0
+            decision["goal_m"] = route_target(w, lookahead=ahead, clamp_corner=self.mode != "flowpilot")
+            decision["goal_xz"] = to_world(decision["goal_m"], ego)
+        camera = self.env.snapshot.get("camera", {})
+        eye, target = camera.get("eye"), camera.get("target")
+        pitch = math.atan2(target[1] - eye[1], math.hypot(target[0] - eye[0], target[2] - eye[2])) if eye and target else 0.0
+        frame_ms = (self.policy_total + self.env_total) / max(1, self.steps)
+        return {"type": "frame", "episode_id": self.episode_id, "robot_id": self.robot_id, "mode": self.mode,
+                "ticks": self.ticks, "done": self.done, "step": self.steps, "preview": preview,
+                "fps": 1000 / max(1.0, frame_ms) if self.steps else 0.0, "frame_ms": frame_ms,
+                "rendered": obs.rgb is not None, "rgb_b64": _encode_rgb_b64(obs.rgb, max_w=640) if preview else None,
+                "depth_b64": _encode_depth_b64(obs.depth) if preview and self.show_depth else None,
+                "camera": {"fov": obs.rgb_fov_deg, "pitch": pitch, "height": 0.66, "forward": 0.25,
+                           "aspect": obs.rgb.shape[1] / obs.rgb.shape[0] if obs.rgb is not None else 16 / 9},
+                "trail": list(self.trail) if preview else [], "telemetry": tele, "decision": decision,
+                "semantic": self.semantic, "run_id": self.run_id, "record_video": self.record is not None,
+                "timings": {"policy_ms": tele["step_ms"], "env_ms": self.env_total / max(1, self.steps),
+                            "sim_rate": obs.sim_time / max(0.001, time.perf_counter() - self.wall_start)},
+                "eval": {"score": self.info.get("score", 100), "status": self.info.get("status", "running"),
+                         "reason": self.reason, "events": self.info.get("events", [])[-12:],
+                         "social": self.info.get("social", {}), "checkpointProgress": self.info.get("checkpointProgress")}}
+
+
+def main():
+    worker = Episode()
+    stream = sys.stdout
+    with redirect_stdout(sys.stderr):
+        try:
+            for line in sys.stdin:
+                request = json.loads(line)
+                try:
+                    command = request.pop("command")
+                    if command == "close":
+                        break
+                    if command == "load":
+                        result = worker.load(request)
+                    elif command == "advance":
+                        result = worker.advance(**request)
+                    elif command == "inspect":
+                        result = worker.inspect()
+                    elif command == "view":
+                        worker.show_depth = request["show_depth"]
+                        result = worker.frame()
+                    else:
+                        raise ValueError("Unknown Studio worker command")
+                except Exception as exc:
+                    import traceback
+
+                    traceback.print_exc()
+                    result = {"type": "error", "message": str(exc)}
+                print(json.dumps(result, ensure_ascii=False, default=lambda x: x.item(), allow_nan=False), file=stream, flush=True)
+        finally:
+            worker.close()
+
+
+if __name__ == "__main__":
+    main()

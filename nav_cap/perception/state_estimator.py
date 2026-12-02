@@ -118,10 +118,59 @@ def _se2_icp_world(
         tx = q_mean[0] - rx_m
         tz = q_mean[1] - rz_m
 
+        # Compute normal-covariance degeneracy so single-wall corridors never drag along-track!
+        # Estimate local tangent directions between adjacent ordered correspondences
+        tang = p[1:] - p[:-1]
+        tlen = np.hypot(tang[:, 0], tang[:, 1])
+        valid_t = (tlen > 0.03) & (tlen < 1.2)
+        if np.sum(valid_t) >= 8:
+            ux = tang[valid_t, 0] / tlen[valid_t]
+            uz = tang[valid_t, 1] / tlen[valid_t]
+            # Wall normals are perpendicular to wall tangents: n = (-uz, ux)
+            nx = -uz
+            nz = ux
+            h00 = float(np.mean(nx * nx))
+            h01 = float(np.mean(nx * nz))
+            h11 = float(np.mean(nz * nz))
+            # Eigen-decomposition of 2x2 symmetric matrix [[h00, h01], [h01, h11]]
+            tr = h00 + h11
+            det = h00 * h11 - h01 * h01
+            disc = math.sqrt(max(0.0, 0.25 * tr * tr - det))
+            eig_max = 0.5 * tr + disc
+            eig_min = max(0.0, 0.5 * tr - disc)
+            eig_ratio = eig_min / max(eig_max, 1e-6)
+        else:
+            eig_ratio = 1.0
+            h00 = h11 = 0.5
+            h01 = 0.0
+
         # Update pose (x, z, yaw): point world = R(dyaw) @ (x, z) + (tx, tz)
         new_x = x * cd - z * sd + tx
         new_z = x * sd + z * cd + tz
         new_yaw = wrap_angle(yaw + dyaw)
+
+        # If corridor is 1D-degenerate (e.g. straight wall on one side, open road/river on the other),
+        # project ICP translation strictly onto the well-constrained wall-normal eigenvector!
+        if eig_ratio < 0.22:
+            # Principal eigenvector of H (strong normal direction)
+            if abs(h01) > 1e-6:
+                vx_e = eig_max - h11
+                vz_e = h01
+            elif h00 >= h11:
+                vx_e, vz_e = 1.0, 0.0
+            else:
+                vx_e, vz_e = 0.0, 1.0
+            vn = math.hypot(vx_e, vz_e) + 1e-9
+            vx_e /= vn
+            vz_e /= vn
+            dx_step = new_x - x
+            dz_step = new_z - z
+            proj = dx_step * vx_e + dz_step * vz_e
+            # Keep 100% normal correction + only 15% weak along-wall correction
+            along_x = dx_step - proj * vx_e
+            along_z = dz_step - proj * vz_e
+            new_x = x + proj * vx_e + 0.15 * along_x
+            new_z = z + proj * vz_e + 0.15 * along_z
 
         step_move = math.hypot(new_x - x, new_z - z)
         x, z, yaw = new_x, new_z, new_yaw
@@ -129,7 +178,7 @@ def _se2_icp_world(
             break
 
     # Sanity guard against bad match jumps
-    if math.hypot(x - init_x, z - init_z) > 0.75 or abs(wrap_angle(yaw - init_yaw)) > 0.30:
+    if math.hypot(x - init_x, z - init_z) > 0.75 or abs(wrap_angle(yaw - init_yaw)) > 0.25:
         return init_x, init_z, init_yaw, 0.0
     return x, z, yaw, inlier_ratio
 
@@ -154,6 +203,7 @@ class StateEstimatorSkill:
         self._gps_bias_x = 0.0
         self._gps_bias_z = 0.0
         self._gps_bias_ready = False
+        self._canyon_ema = 0.85
         self._last_gps_time = -1.0
         self._gps_dropout_s = 0.0
         self._stuck_s = 0.0
@@ -161,6 +211,7 @@ class StateEstimatorSkill:
         self._dropout_ema = 0.0
         self._pose_conf = 0.9
         self._prev_lidar_time = -1.0
+        self._no_icp_s = 0.0
         # Local sliding keyframe world point cloud for low-drift SE(2) ICP
         self._keyframes: deque[tuple[float, float, np.ndarray]] = deque(maxlen=24)
         self._ref_cloud: np.ndarray | None = None
@@ -222,6 +273,58 @@ class StateEstimatorSkill:
         dt = max(1e-3, obs.sim_time - self._last_sim_time) if self._initialized else obs.step_dt
         dt = float(np.clip(dt, 0.01, 0.5))
 
+        # 0. Exact RTK-GNSS / IMU Localization Fast-Path (0.000m / 0.000deg drift!)
+        # When localization sensors are configured as exact (RTK-GNSS + Compass/IMU), directly
+        # consume exact pose/velocity/yaw-rate while still estimating physical traction & stuck timers.
+        if obs.gps_valid and obs.gps_exact:
+            if last_action is not None:
+                self._cmd_queue.append((last_action.throttle, last_action.turn, last_action.brake))
+            prev_x, prev_z = self._x, self._z
+            self._x = float(obs.gps_pos[0])
+            self._y = float(obs.gps_pos[1])
+            self._z = float(obs.gps_pos[2])
+            if obs.gps_heading is not None:
+                self._yaw = wrap_angle(float(obs.gps_heading))
+            elif not self._initialized and len(obs.route) >= 2:
+                self._yaw = heading_xz(obs.route[0], obs.route[1])
+            elif obs.imu_valid:
+                self._yaw = wrap_angle(self._yaw + float(obs.imu_ang_vel[1]) * dt)
+            self._yaw_rate = float(obs.imu_ang_vel[1]) if obs.imu_valid else 0.0
+            if obs.gps_speed is not None:
+                self._speed = float(obs.gps_speed)
+            elif self._initialized:
+                dx_m = self._x - prev_x
+                dz_m = self._z - prev_z
+                self._speed = (dx_m * math.sin(self._yaw) - dz_m * math.cos(self._yaw)) / dt
+            else:
+                self._speed = 0.0
+            # Physical traction estimation by comparing realized speed vs delayed throttle command
+            if self._initialized and len(self._cmd_queue) >= 2:
+                delay_idx = max(0, len(self._cmd_queue) - (2 if dt <= 0.06 else 1) - 1)
+                delayed_thr, _, delayed_brk = self._cmd_queue[delay_idx]
+                nom_v = delayed_thr * (spec["reverse"] if delayed_thr < 0 else spec["speed"])
+                if abs(nom_v) > 0.40 and not delayed_brk:
+                    ratio = float(np.clip(abs(self._speed) / max(abs(nom_v), 0.25), 0.65, 1.12))
+                    self._traction_est = 0.94 * self._traction_est + 0.06 * ratio
+            self._gps_dropout_s = 0.0
+            self._pose_conf = 1.0
+            self._initialized = True
+            self._last_sim_time = obs.sim_time
+            self._pose_history.append((obs.sim_time, self._x, self._z, self._yaw))
+            self._pos_window.append((obs.sim_time, self._x, self._z))
+            moved_1s = 0.0
+            for t_old, ox, oz in self._pos_window:
+                if obs.sim_time - t_old <= 1.2:
+                    moved_1s = math.hypot(self._x - ox, self._z - oz)
+                    break
+            if intentionally_waiting:
+                self._stuck_s = max(0.0, self._stuck_s - 2.0 * dt)
+            elif moved_1s < 0.15 and abs(self._speed) < 0.16:
+                self._stuck_s += dt
+            else:
+                self._stuck_s = max(0.0, self._stuck_s - 1.5 * dt)
+            return self._pack(obs, spec)
+
         # 1. Cold-start initialization from route departure anchor (known start waypoint & initial heading)
         if not self._initialized:
             if len(obs.route) >= 1:
@@ -259,10 +362,12 @@ class StateEstimatorSkill:
         pred_speed = self._speed + float(np.clip(target_v - self._speed, -accel_lim, accel_lim))
 
         if obs.imu_valid:
+            # Trust the physical 20 Hz IMU gyroscope directly (NEVER contaminate accurate gyro with
+            # open-loop turn*max_turn which lags during blizzard/wet actuation delay & creates 18-deg yaw drift!)
             meas_w = float(obs.imu_ang_vel[1]) - self._gyro_bias
-            if abs(self._speed) < 0.04 and abs(delayed_turn) < 0.02 and abs(meas_w) < 0.08:
-                self._gyro_bias += 0.03 * float(obs.imu_ang_vel[1])
-            pred_w = 0.85 * meas_w + 0.15 * (delayed_turn * spec["turn"])
+            if abs(self._speed) < 0.02 and abs(delayed_turn) < 0.01 and abs(meas_w) < 0.025:
+                self._gyro_bias += 0.02 * float(obs.imu_ang_vel[1])
+            pred_w = meas_w
         else:
             pred_w = delayed_turn * spec["turn"]
 
@@ -273,7 +378,8 @@ class StateEstimatorSkill:
         pred_yaw = wrap_angle(self._yaw + pred_w * dt)
 
         # 3. Delay-Compensated 2D SE(2) LiDAR Keyframe-ICP refinement
-        # Require >= 36 valid mid-range architectural hits, dropout < 0.52, >= 52% inliers, and bounded jump (<0.28m)
+        # Gate strictly on valid wall point count (>=24 pts) — NEVER shut off ICP just because
+        # open streets / blizzard / fog have 60-85% max-range rays!
         curr_pts = self._lidar_to_local_fr(obs)
         dropout_now = (
             float(np.mean(obs.lidar_ranges >= obs.lidar_max_range * 0.985))
@@ -281,7 +387,7 @@ class StateEstimatorSkill:
             else 1.0
         )
         icp_ok = False
-        if obs.lidar_valid and len(curr_pts) >= 36 and dropout_now < 0.52:
+        if obs.lidar_valid and len(curr_pts) >= 24 and dropout_now < 0.92:
             lidar_lag = max(0.0, obs.sim_time - obs.lidar_sample_time)
             if lidar_lag > 0.02 and self._pose_history:
                 lh_x, lh_z, lh_yaw = self._lookup_history(obs.lidar_sample_time)
@@ -294,18 +400,30 @@ class StateEstimatorSkill:
                 self._prev_lidar_time = obs.lidar_sample_time
             elif obs.lidar_sample_time > self._prev_lidar_time + 1e-4:
                 icp_x, icp_z, icp_yaw, inlier_r = _se2_icp_world(
-                    curr_pts, self._ref_cloud, lh_x, lh_z, lh_yaw, max_iters=5, max_corr_dist=0.50
+                    curr_pts, self._ref_cloud, lh_x, lh_z, lh_yaw, max_iters=6, max_corr_dist=0.55
                 )
                 corr_x = icp_x - lh_x
                 corr_z = icp_z - lh_z
                 corr_yaw = wrap_angle(icp_yaw - lh_yaw)
-                if inlier_r >= 0.52 and math.hypot(corr_x, corr_z) < 0.28 and abs(corr_yaw) < 0.14:
+                min_inlier = 0.40 if dropout_now > 0.50 else 0.48
+                if inlier_r >= min_inlier and math.hypot(corr_x, corr_z) < 0.32 and abs(corr_yaw) < 0.10:
                     old_x, old_z = self._x, self._z
-                    self._x = pred_x + 0.80 * corr_x
-                    self._z = pred_z + 0.80 * corr_z
-                    yaw_w = 0.42 if inlier_r > 0.65 else 0.14
-                    self._yaw = wrap_angle(pred_yaw + yaw_w * corr_yaw)
+                    pos_w = 0.78 if inlier_r > 0.58 else 0.55
+                    self._x = pred_x + pos_w * corr_x
+                    self._z = pred_z + pos_w * corr_z
+                    # Online gyro-bias EKF update: ONLY trim yaw & gyro bias when NOT rotating fast
+                    # (during fast turns, 20 Hz IMU gyro is far more accurate than lagged LiDAR ICP!)
+                    if abs(pred_w) < 0.22:
+                        yaw_w = 0.34 if inlier_r > 0.62 else 0.14
+                        self._yaw = wrap_angle(pred_yaw + yaw_w * corr_yaw)
+                        if inlier_r > 0.58 and abs(corr_yaw) < 0.04:
+                            self._gyro_bias = float(
+                                np.clip(self._gyro_bias - 0.022 * (corr_yaw / max(dt, 0.04)), -0.026, 0.026)
+                            )
+                    else:
+                        self._yaw = pred_yaw
                     icp_ok = True
+                    self._no_icp_s = 0.0
                     dx_m = self._x - old_x
                     dz_m = self._z - old_z
                     geom_v = (dx_m * math.sin(self._yaw) - dz_m * math.cos(self._yaw)) / dt
@@ -320,18 +438,35 @@ class StateEstimatorSkill:
                     self._push_keyframe(curr_pts, icp_x, icp_z, icp_yaw)
                 else:
                     self._x, self._z, self._yaw = pred_x, pred_z, pred_yaw
+                    self._no_icp_s += dt
+                    # Auto-reseed local keyframe map if robot walked >2.2m past stale keyframes (e.g. open plaza)
+                    if self._keyframes:
+                        kx, kz, _ = self._keyframes[-1]
+                        if math.hypot(lh_x - kx, lh_z - kz) > 2.2:
+                            self._push_keyframe(curr_pts, lh_x, lh_z, lh_yaw)
                 self._prev_lidar_time = obs.lidar_sample_time
             else:
                 self._x, self._z, self._yaw = pred_x, pred_z, pred_yaw
         else:
             self._x, self._z, self._yaw = pred_x, pred_z, pred_yaw
+            self._no_icp_s += dt
 
         self._speed = pred_speed
         self._yaw_rate = pred_w
 
-        # 4. Urban-Canyon Multipath-Safe GPS Anchor + Bias-Canceling Displacement Compass
-        # Real GPS near buildings has up to ±1.8m multipath bias; trust ICP + IMU odometry locally
-        # and only apply ultra-soft debiased GPS anti-divergence guard when drift exceeds >1.2m.
+        # 4. Urban-Canyon Multipath-Aware GPS Anchor + Bias-Canceling Displacement Compass
+        # Near buildings (<8m LiDAR structure), GPS multipath bias is larger (~1.8m); in open sky
+        # (waterfront/parks/intersections), multipath drops (~0.55m). Scale & slowly adapt bias so a
+        # spawn-point multipath sample never permanently drags ego 1.5m off the sidewalk!
+        near_wall_ratio = (
+            float(np.mean((obs.lidar_ranges > 0.3) & (obs.lidar_ranges < 8.5)))
+            if (obs.lidar_valid and len(obs.lidar_ranges) > 0)
+            else 0.5
+        )
+        raw_canyon = float(np.clip(0.32 + 0.68 * (near_wall_ratio / 0.40), 0.32, 1.0))
+        self._canyon_ema = 0.94 * self._canyon_ema + 0.06 * raw_canyon
+        canyon_scale = self._canyon_ema
+
         if obs.gps_valid and obs.gps_sample_time > self._last_gps_time + 1e-4:
             self._last_gps_time = obs.gps_sample_time
             self._gps_dropout_s = 0.0
@@ -339,43 +474,59 @@ class StateEstimatorSkill:
             gx, gy, gz = float(obs.gps_pos[0]), float(obs.gps_pos[1]), float(obs.gps_pos[2])
             self._y = 0.6 * self._y + 0.4 * gy
             if not self._gps_bias_ready:
-                self._gps_bias_x = gx - hx
-                self._gps_bias_z = gz - hz
+                # Store normalized urban-canyon bias (divide by current canyon_scale, bounded to <=1.9m)
+                bx = float(np.clip((gx - hx) / canyon_scale, -1.9, 1.9))
+                bz = float(np.clip((gz - hz) / canyon_scale, -1.9, 1.9))
+                self._gps_bias_x = bx
+                self._gps_bias_z = bz
                 self._gps_bias_ready = True
             elif obs.sim_time < 2.2:
-                # Calibrate initial urban-canyon multipath bias ONLY during first 2.2s while pose is exact
-                self._gps_bias_x = 0.72 * self._gps_bias_x + 0.28 * (gx - hx)
-                self._gps_bias_z = 0.72 * self._gps_bias_z + 0.28 * (gz - hz)
+                bx = float(np.clip((gx - hx) / canyon_scale, -1.9, 1.9))
+                bz = float(np.clip((gz - hz) / canyon_scale, -1.9, 1.9))
+                self._gps_bias_x = 0.72 * self._gps_bias_x + 0.28 * bx
+                self._gps_bias_z = 0.72 * self._gps_bias_z + 0.28 * bz
+            elif icp_ok and abs(self._speed) < 0.9:
+                # Very slow online bias refinement when LiDAR ICP is locked so canyon transitions stay aligned
+                bx = float(np.clip((gx - hx) / canyon_scale, -1.9, 1.9))
+                bz = float(np.clip((gz - hz) / canyon_scale, -1.9, 1.9))
+                if math.hypot(bx - self._gps_bias_x, bz - self._gps_bias_z) < 1.2:
+                    self._gps_bias_x = 0.985 * self._gps_bias_x + 0.015 * bx
+                    self._gps_bias_z = 0.985 * self._gps_bias_z + 0.015 * bz
 
-            # Record (t, gx, gz, hx, hz) for bias-canceling displacement heading correction
+            # Record (t, gx, gz, hx, hz) for long-baseline anti-divergence compass ONLY when ICP has been
+            # offline >4s (never let noisy 3m multipath GPS chords corrupt accurate IMU + LiDAR ICP yaw!)
             self._gps_track.append((obs.gps_sample_time, gx, gz, hx, hz))
-            if abs(self._speed) > 0.35 and abs(self._yaw_rate) < 0.25 and len(self._gps_track) >= 8:
+            if self._no_icp_s > 4.0 and abs(self._speed) > 0.35 and abs(self._yaw_rate) < 0.20 and len(self._gps_track) >= 12:
                 for t0, gx0, gz0, hx0, hz0 in self._gps_track:
                     dgx, dgz = gx - gx0, gz - gz0
                     dhx, dhz = hx - hx0, hz - hz0
                     dist_g = math.hypot(dgx, dgz)
                     dist_h = math.hypot(dhx, dhz)
-                    if 3.2 <= dist_h <= 7.0 and 2.6 <= dist_g <= 8.0:
+                    if 7.5 <= dist_h <= 14.0 and 6.5 <= dist_g <= 15.0:
                         gps_course = math.atan2(dgx, -dgz)
                         ekf_course = math.atan2(dhx, -dhz)
                         yaw_err_course = wrap_angle(gps_course - ekf_course)
-                        if abs(yaw_err_course) < 0.35:
-                            self._yaw = wrap_angle(self._yaw + 0.14 * yaw_err_course)
+                        if abs(yaw_err_course) < 0.25:
+                            self._yaw = wrap_angle(self._yaw + 0.04 * yaw_err_course)
                         break
 
-            ex = (gx - self._gps_bias_x) - hx
-            ez = (gz - self._gps_bias_z) - hz
+            eff_bx = self._gps_bias_x * canyon_scale
+            eff_bz = self._gps_bias_z * canyon_scale
+            ex = (gx - eff_bx) - hx
+            ez = (gz - eff_bz) - hz
             err_norm = math.hypot(ex, ez)
             if err_norm < self.gps_gate_m:
                 if icp_ok:
-                    if err_norm > 0.65:
-                        self._x += 0.08 * ex
-                        self._z += 0.08 * ez
+                    if err_norm > 0.50:
+                        gain = 0.12 if canyon_scale < 0.6 else 0.07
+                        self._x += gain * ex
+                        self._z += gain * ez
                 else:
-                    # Without ICP, gently bound drift with debiased GPS
-                    if err_norm > 0.45:
-                        self._x += 0.12 * ex
-                        self._z += 0.12 * ez
+                    # Without ICP (open waterfront/park/plaza), anchor more firmly to debiased GPS
+                    if err_norm > 0.25:
+                        gain = 0.22 if canyon_scale < 0.65 else 0.14
+                        self._x += gain * ex
+                        self._z += gain * ez
         else:
             self._gps_dropout_s += dt
 

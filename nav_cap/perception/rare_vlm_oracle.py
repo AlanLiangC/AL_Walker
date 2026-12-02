@@ -210,5 +210,6 @@ class RareVlmOracleSkill:
                 "vlm_call_rate_pct": round(rate, 3),
                 "last_trigger_reason": self._last_trigger_reason,
                 "last_latency_ms": round(self._last_latency_ms, 1),
+                "rationale": self._latest_fact.rationale if self._latest_fact else "",
                 "inflight": self._inflight,
             }

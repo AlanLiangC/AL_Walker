@@ -18,10 +18,16 @@ class SafetyShield:
 
     def __init__(self, cfg: dict[str, Any] | None = None) -> None:
         cfg = cfg or {}
-        self.hard_stop_margin_m = float(cfg.get("hard_stop_margin_m", 0.42))
-        self.ttc_brake_s = float(cfg.get("ttc_brake_s", 0.65))
-        self.crossing_speed_cap = float(cfg.get("crossing_speed_cap_mps", 1.02))
+        self.hard_stop_margin_m = float(cfg.get("hard_stop_margin_m", 0.48))
+        self.ttc_brake_s = float(cfg.get("ttc_brake_s", 0.95))
+        self.crossing_speed_cap = float(cfg.get("crossing_speed_cap_mps", 1.00))
         self.open_speed_cap = float(cfg.get("open_speed_cap_mps", 1.75))
+        self._prev_sector_min: np.ndarray | None = None
+        self._prev_sim_time: float = -1.0
+
+    def reset(self) -> None:
+        self._prev_sector_min = None
+        self._prev_sim_time = -1.0
 
     def filter(self, action: ActionCommand, world: WorldState) -> ActionCommand:
         ego = world.ego
@@ -31,7 +37,80 @@ class SafetyShield:
         triggered = False
         reason = ""
 
-        # 1. Raw 2D LiDAR forward collision envelope: smooth proportional deceleration before hard stop
+        # 0. Raw 2D LiDAR Angular-Sector Closing-Rate TTC (zero-lag near-field mover guard!)
+        # Always update sector history even when braking so TTC is fresh the instant motion resumes.
+        sector_closing_brake = False
+        sector_closing_reason = ""
+        if world.raw_lidar_valid and world.raw_lidar_ranges is not None and len(world.raw_lidar_ranges) > 0:
+            ranges = world.raw_lidar_ranges
+            n = len(ranges)
+            angles = world.raw_lidar_angle_min + np.arange(n, dtype=np.float32) * world.raw_lidar_angle_step
+            # 10 sectors spanning [-60 deg, +60 deg] (12 deg each)
+            n_sec = 10
+            sec_min = np.full(n_sec, 10.0, dtype=np.float32)
+            in_fov = np.isfinite(ranges) & (ranges > 0.08) & (ranges < 6.0) & (np.abs(angles) <= math.radians(60.0))
+            if np.any(in_fov):
+                af = angles[in_fov]
+                rf = ranges[in_fov]
+                s_idx = np.clip(((af + math.radians(60.0)) / math.radians(12.0)).astype(np.int32), 0, n_sec - 1)
+                for si, rv in zip(s_idx, rf):
+                    if rv < sec_min[si]:
+                        sec_min[si] = rv
+            dt_s = world.sim_time - self._prev_sim_time if self._prev_sim_time >= 0.0 else 0.0
+            if self._prev_sector_min is not None and 0.02 <= dt_s <= 0.35 and abs(ego.yaw_rate) < 0.38:
+                # Only treat a central sector (indices 1..8 = [-48 deg, +48 deg]) as an approaching dynamic mover
+                # when it was already tracked inside 4.2m on the previous scan (rejects background->object step jumps!)
+                closing = (self._prev_sector_min - sec_min) / dt_s
+                for si in range(1, n_sec - 1):
+                    r_prev = float(self._prev_sector_min[si])
+                    r_now = float(sec_min[si])
+                    c_now = float(closing[si])
+                    if r_prev < 4.2 and r_now < 1.75 and max(0.75, abs(ego.speed) + 0.50) < c_now < 7.5:
+                        sec_ttc = max(0.0, (r_now - 0.32) / max(c_now, 0.1))
+                        if sec_ttc < 1.15 or r_now < 0.78:
+                            sector_closing_brake = True
+                            sector_closing_reason = f"RAW_LIDAR_CLOSING_TTC(r={r_now:.2f}m,v={c_now:.1f},ttc={sec_ttc:.2f}s)"
+                            break
+            self._prev_sector_min = sec_min
+            self._prev_sim_time = world.sim_time
+
+        if throttle > 0.0 and not brake and sector_closing_brake:
+            throttle = 0.0
+            brake = True
+            triggered = True
+            reason = sector_closing_reason
+
+        # 0b. Rear-bumper safety guard when reversing (prevents backing into rear walls/pedestrians!)
+        if throttle < 0.0 and not brake:
+            rear_blocked = False
+            rear_reason = ""
+            if world.raw_lidar_valid and world.raw_lidar_ranges is not None and len(world.raw_lidar_ranges) > 0:
+                ranges = world.raw_lidar_ranges
+                n = len(ranges)
+                angles = world.raw_lidar_angle_min + np.arange(n, dtype=np.float32) * world.raw_lidar_angle_step
+                ok = (np.abs(angles) >= math.radians(112.0)) & np.isfinite(ranges) & (ranges > 0.12)
+                if np.any(ok):
+                    rr = ranges[ok]
+                    aa = angles[ok]
+                    in_rear = (np.abs(rr * np.sin(aa)) <= ego.robot_radius + 0.08) & (-(rr * np.cos(aa)) > 0.08)
+                    if np.any(in_rear):
+                        r_rear = float(np.min(rr[in_rear]))
+                        if r_rear < 0.42:
+                            rear_blocked = True
+                            rear_reason = f"HARD_REAR_LIDAR_STOP(r={r_rear:.2f}m)"
+            if not rear_blocked:
+                for ag in world.agents:
+                    if ag.rel_forward < -0.10 and abs(ag.rel_left) < ego.robot_radius + ag.radius + 0.30 and ag.surface_dist_m < 0.55:
+                        rear_blocked = True
+                        rear_reason = f"HARD_REAR_AGENT_STOP(id={ag.track_id},d={ag.surface_dist_m:.2f}m)"
+                        break
+            if rear_blocked:
+                throttle = 0.0
+                brake = True
+                triggered = True
+                reason = rear_reason
+
+        # 1. Raw 2D LiDAR forward collision envelope: true geometric bumper cone (zero false side-wall freezes!)
         if throttle > 0.0 and not brake and world.raw_lidar_valid and world.raw_lidar_ranges is not None:
             ranges = world.raw_lidar_ranges
             n = len(ranges)
@@ -44,25 +123,36 @@ class SafetyShield:
                 lat = np.abs(lat_signed)
                 fwd = r_front * np.cos(a_front)
                 fwd_ego = fwd + 0.35
-                # True forward bumper tube (go2 half-width=0.21m -> 0.37m corridor) strictly ahead of nose!
-                # Side flank walls parallel to the robot (lat > 0.28 and fwd_ego < 0.42) do NOT block if
-                # steering away from that wall!
-                body_hw = max(0.28, ego.robot_radius * 0.80)
-                direct_front = (lat <= body_hw) & (fwd_ego > 0.32)
-                corner_into = (
-                    (lat <= ego.robot_radius + 0.08)
-                    & (fwd_ego > 0.20)
-                    & (((lat_signed < 0.0) & (turn <= 0.04)) | ((lat_signed >= 0.0) & (turn >= -0.04)))
+                # True forward bumper tube:
+                #   - Full chassis width + 0.08m (0.54m for go2) ONLY strictly ahead of the bumper
+                #     (fwd_ego > r_ego + 0.12 = 0.58m -> fwd > 0.23m) so parallel side walls beside our
+                #     shoulders (market-09-s15, native-02-x04) NEVER falsely freeze forward motion, while
+                #     pedestrians/obstacles ahead of the nose (native-04-s08) are still stopped early!
+                #   - Narrow nose core (lat <= r_ego * 0.70 = 0.32m) directly on the nose (fwd_ego > 0.32m).
+                #   - Corner guard ONLY when actively steering INTO the side obstacle (|turn| > 0.08).
+                #   - Filter r_front > 0.10m to reject canopy/self-hit 0.02m LiDAR artifacts (native-01-s03).
+                direct_front = (
+                    ((lat <= ego.robot_radius + 0.08) & (fwd_ego > ego.robot_radius + 0.12))
+                    | ((lat <= max(0.28, ego.robot_radius * 0.70)) & (fwd_ego > 0.32))
                 )
-                in_corridor = np.isfinite(r_front) & (r_front > 0.005) & (direct_front | corner_into)
+                corner_into = (
+                    (lat <= ego.robot_radius + 0.12)
+                    & (fwd_ego > 0.36)
+                    & (((lat_signed < 0.0) & (turn < -0.08)) | ((lat_signed >= 0.0) & (turn > 0.08)))
+                )
+                in_corridor = np.isfinite(r_front) & (r_front > 0.10) & (direct_front | corner_into)
                 if np.any(in_corridor):
                     min_fwd = float(np.min(fwd[in_corridor]))
                     d_ego = np.hypot(fwd_ego[in_corridor], lat[in_corridor])
                     min_dego = float(np.min(d_ego))
-                    base_stop = 0.38 if ego.speed < 0.38 else self.hard_stop_margin_m
-                    stop_dist = base_stop + max(0.0, ego.speed) * 0.32
-                    slow_dist = stop_dist + 0.90
-                    if min_fwd < stop_dist or (min_dego < ego.robot_radius + 0.16 and min_fwd < 0.30):
+                    # When starting slowly past an outer-edge obstacle (lat > r_ego), allow closer 0.24m creep
+                    # so parallel poles/planters at lat=0.50m don't freeze standstill starts!
+                    inner_mask = in_corridor & (lat <= ego.robot_radius)
+                    has_inner = bool(np.any(inner_mask))
+                    base_stop = (0.38 if has_inner else 0.24) if ego.speed < 0.28 else self.hard_stop_margin_m
+                    stop_dist = base_stop + max(0.0, ego.speed) * 0.42
+                    slow_dist = stop_dist + 1.15
+                    if min_fwd < stop_dist or (min_dego < ego.robot_radius + 0.16 and min_fwd < 0.32):
                         throttle = 0.0
                         brake = True
                         triggered = True
@@ -72,18 +162,17 @@ class SafetyShield:
                         elif world.road.right_clear_m > world.road.left_clear_m + 0.15:
                             turn = float(np.clip(turn + 0.35, -1.0, 1.0))
                     elif min_fwd < slow_dist:
-                        # Smooth proportional speed taper -> avoids bang-bang jerk!
-                        frac = max(0.15, (min_fwd - stop_dist) / max(0.1, slow_dist - stop_dist))
+                        frac = max(0.14, (min_fwd - stop_dist) / max(0.1, slow_dist - stop_dist))
                         throttle = min(throttle, throttle * frac)
 
         # 1b. Independent 3D Metric Depth forward guard (dpts is in robot-center frame -> add ego.robot_radius!)
         if throttle > 0.0 and not brake and world.depth_pts_fr is not None and len(world.depth_pts_fr) > 0:
             dpts = world.depth_pts_fr
-            in_d = (dpts[:, 0] > 0.12) & (np.abs(dpts[:, 1]) <= ego.robot_radius + 0.20)
+            in_d = (dpts[:, 0] > 0.22) & (np.abs(dpts[:, 1]) <= ego.robot_radius + 0.16)
             if np.any(in_d):
                 min_d_fwd = float(np.min(dpts[in_d, 0]))
-                stop_d = ego.robot_radius + 0.32 + max(0.0, ego.speed) * 0.34
-                slow_d = stop_d + 0.95
+                stop_d = ego.robot_radius + 0.36 + max(0.0, ego.speed) * 0.42
+                slow_d = stop_d + 1.05
                 if min_d_fwd < stop_d:
                     throttle = 0.0
                     brake = True
@@ -93,31 +182,62 @@ class SafetyShield:
                     frac = max(0.12, (min_d_fwd - stop_d) / max(0.1, slow_d - stop_d))
                     throttle = min(throttle, throttle * frac)
 
-        # 2. Imminent dynamic agent TTC emergency brake
+        # 2. Imminent dynamic agent TTC emergency brake (earlier margins + cyclist protection!)
         if throttle > 0.0 and not brake:
             for ag in world.agents:
-                if ag.rel_forward > 0.02 and abs(ag.rel_left) < ego.robot_radius + ag.radius + 0.36:
-                    if ag.surface_dist_m < 0.48 or (ag.ttc_s < max(self.ttc_brake_s, 1.15) and ag.dist_m < 2.8):
+                is_fast = ag.agent_type in ("BIKE", "VEH")
+                lat_pad = 0.50 if is_fast else 0.42
+                surf_cut = 0.74 if is_fast else 0.62
+                ttc_cut = 1.75 if is_fast else max(self.ttc_brake_s, 1.45)
+                dist_cut = 4.2 if is_fast else 3.4
+                # If stalled >2.6s beside a stationary flank pedestrian (>0.42m surface), allow slow crawl bypass
+                if ego.stuck_duration_s > 2.6 and ag.speed < 0.22 and ag.surface_dist_m > 0.42 and abs(ag.rel_left) > 0.48:
+                    continue
+                if ag.rel_forward > -0.02 and abs(ag.rel_left) < ego.robot_radius + ag.radius + lat_pad:
+                    if ag.surface_dist_m < surf_cut or (ag.ttc_s < ttc_cut and ag.dist_m < dist_cut):
                         throttle = 0.0
                         brake = True
                         triggered = True
                         reason = f"HARD_TTC_STOP(id={ag.track_id},ttc={ag.ttc_s:.2f}s,d={ag.surface_dist_m:.2f}m)"
                         break
 
+        # 2b. Independent Visual PED/BIKE Near-Field Guard (protects even before Kalman tracker locks!)
+        if throttle > 0.0 and not brake and world.visual_detections:
+            for vd in world.visual_detections:
+                if vd.category in ("PED", "BIKE") and vd.score >= 0.30 and 0.15 < vd.rel_forward < 1.65 and abs(vd.rel_left) < 0.90:
+                    if ego.stuck_duration_s > 2.6 and abs(vd.rel_left) > 0.52 and vd.rel_forward > 0.80:
+                        continue
+                    if vd.rel_forward < 1.15 and abs(vd.rel_left) < 0.68:
+                        throttle = 0.0
+                        brake = True
+                        triggered = True
+                        reason = f"HARD_VISUAL_{vd.category}_STOP(f={vd.rel_forward:.2f}m,l={vd.rel_left:.2f}m)"
+                        break
+                    throttle = min(throttle, 0.18)
+
+        # 2c. Visual Water / Drop-Off Edge Guard (prevents walking into canals when 2D LiDAR sees 9m clear!)
+        if throttle > 0.0 and not brake and world.diagnostics.get("water_hazard_ahead"):
+            throttle = 0.0
+            brake = True
+            triggered = True
+            reason = "HARD_WATER_EDGE_STOP"
+            # Steer strongly back toward the reference route centerline
+            turn = float(np.clip(-1.0 if world.road.center_offset_m < 0.0 else 1.0, -1.0, 1.0))
+
         # 3. Hard traffic signal / guard / stop-sign hold at stop edge
         tl = world.traffic
         if throttle > 0.0 and not brake:
-            if tl.state in ("RED", "GUARD_CLOSED") and tl.confidence >= 0.55 and 0.0 <= tl.dist_to_stop_line_m < 2.4:
+            if tl.state in ("RED", "GUARD_CLOSED") and tl.confidence >= 0.48 and 0.0 <= tl.dist_to_stop_line_m < 3.2:
                 throttle = 0.0
                 brake = True
                 triggered = True
                 reason = f"HARD_SIGNAL_STOP({tl.state},d={tl.dist_to_stop_line_m:.1f}m)"
-            elif tl.state == "STOP_SIGN" and not tl.stop_sign_cleared and 0.0 <= tl.dist_to_stop_line_m < 1.75:
+            elif tl.state == "STOP_SIGN" and not tl.stop_sign_cleared and 0.0 <= tl.dist_to_stop_line_m < 1.28:
                 throttle = 0.0
                 brake = True
                 triggered = True
-                reason = "HARD_STOP_SIGN_HOLD"
-            elif tl.state == "YIELD_TRAFFIC" and tl.cross_traffic_gap_s < 1.6 and tl.dist_to_stop_line_m < 2.6:
+                reason = f"HARD_STOP_SIGN_HOLD(d={tl.dist_to_stop_line_m:.1f}m)"
+            elif tl.state == "YIELD_TRAFFIC" and tl.cross_traffic_gap_s < 1.8 and tl.dist_to_stop_line_m < 3.2:
                 throttle = 0.0
                 brake = True
                 triggered = True

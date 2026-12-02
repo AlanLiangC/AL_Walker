@@ -134,18 +134,21 @@ class DynamicTrackerSkill:
             if span > 4.5 or (len(group) <= 2 and span < 0.14):
                 continue
             # Reject persistent static architecture/poles/planters already represented in the static SDF
+            # Within 3.5m near-field, require much higher static persistence (0.86) so emerging/standing
+            # pedestrians next to walls or work zones are never suppressed!
+            d_ray = math.hypot(cx - sx, cz - sz) + 1e-6
             static_votes = sum(
                 1 for px, pz in zip(pts_x, pts_z) if manifold_skill.is_static_cell(float(px), float(pz), threshold=0.62)
             )
             static_ratio = static_votes / max(1, len(group))
-            if static_ratio > 0.72:
+            static_cut = 0.86 if d_ray < 3.5 else 0.72
+            if static_ratio > static_cut:
                 continue
             if len(group) == 1 and float(r[group[0]]) > 6.5:
                 continue
 
             # Push centroid slightly behind front-surface hit along ray to approximate center of cylinder/body
             est_r = float(np.clip(span * 0.50, 0.26, 1.25))
-            d_ray = math.hypot(cx - sx, cz - sz) + 1e-6
             ux = (cx - sx) / d_ray
             uz = (cz - sz) / d_ray
             center_x = cx + ux * min(est_r * 0.42, 0.32)
@@ -254,11 +257,15 @@ class DynamicTrackerSkill:
         # Confirms standing/moving humans, cyclists & vehicles and prevents static-grid suppression flicker.
         if visual_detections:
             for vd in visual_detections:
-                if vd.category not in ("PED", "BIKE", "VEH") or vd.dist_m > 14.0 or vd.score < 0.34:
+                min_s = 0.28 if (vd.category == "PED" and vd.dist_m < 6.0) else 0.34
+                if vd.category not in ("PED", "BIKE", "VEH") or vd.dist_m > 14.0 or vd.score < min_s:
                     continue
                 best_tr: _KalmanTrack | None = None
-                best_d = 1.30
+                best_d = 1.25
                 for tr in self._tracks:
+                    # Never swallow a visually detected PED into a confirmed BIKE/VEH track!
+                    if tr.visual_ttl > 0 and tr.visual_type and tr.visual_type != vd.category:
+                        continue
                     d = math.hypot(tr.x - vd.wx, tr.z - vd.wz)
                     if d < best_d:
                         best_d = d
@@ -309,9 +316,6 @@ class DynamicTrackerSkill:
 
         agents: list[TrackedAgent] = []
         for tr in self._tracks:
-            # Anti-flicker: coast confirmed tracks smoothly for up to 3 missed frames (~0.3s)
-            if tr.missed > 3 or (tr.hits < 2 and tr.visual_ttl <= 0):
-                continue
             dx = tr.x - ego.x
             dz = tr.z - ego.z
             dist = math.hypot(dx, dz)
@@ -319,6 +323,12 @@ class DynamicTrackerSkill:
                 continue
             rel_fwd = dx * fx + dz * fz
             rel_left = dx * lnx + dz * lnz
+            # Immediate Frame-1 exposure for near-field front hazards (<3.4m) so occluded lunging
+            # pedestrians/cyclists enter TTC braking with ZERO 2-frame lag!
+            near_front_emerg = (dist < 3.4 and rel_fwd > -0.15 and abs(rel_left) < 2.2 and tr.missed == 0)
+            # Anti-flicker: coast confirmed tracks smoothly for up to 3 missed frames (~0.3s)
+            if tr.missed > 3 or (tr.hits < 2 and tr.visual_ttl <= 0 and not near_front_emerg):
+                continue
             # Full physical 240-deg LiDAR FOV (pure sensor-inferred, zero GT!)
             bearing = abs(math.atan2(rel_left, rel_fwd))
             if bearing > math.radians(125.0) and dist > 2.5:
@@ -326,7 +336,7 @@ class DynamicTrackerSkill:
             spd = math.hypot(tr.vx, tr.vz)
             agent_type = self._classify_track(tr)
             # Only expose genuinely moving or visually-confirmed humans/vehicles; static street props live in SDF
-            if agent_type == "STATIC_TEMP" and dist > 2.2:
+            if agent_type == "STATIC_TEMP" and dist > 2.5:
                 continue
             eff_r = 0.32 if agent_type == "PED" else tr.radius
             surf_dist = max(0.0, dist - ego.robot_radius - eff_r)

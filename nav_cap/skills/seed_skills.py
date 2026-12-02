@@ -20,12 +20,12 @@ def build_seed_skills() -> list[SkillRecord]:
     road = api.get_road_geometry()
     goal = api.get_nav_goal()
     # Stay centered on verified sidewalk route (0.0 bias prevents curb/roadway clipping)
-    v_max = 1.12
-    if goal.checkpoints_remaining == 0 and goal.dist_m < 3.0:
-        v_max = min(v_max, max(0.32, goal.dist_m * 0.42))
+    v_max = 1.36
+    if goal.checkpoints_remaining == 0 and goal.dist_m < 3.2:
+        v_max = min(v_max, max(0.35, goal.dist_m * 0.45))
     # Smoothly cap speed when front LiDAR corridor narrows
-    if road.front_clear_m < 3.5:
-        v_max = min(v_max, clip(0.38 + road.front_clear_m * 0.22, 0.38, 1.12))
+    if road.front_clear_m < 4.0:
+        v_max = min(v_max, clip(0.36 + road.front_clear_m * 0.24, 0.36, 1.36))
     api.set_field_params(
         v_max=v_max,
         k_tangent=1.40,
@@ -125,32 +125,32 @@ def build_seed_skills() -> list[SkillRecord]:
     v_soc = clip(0.28 + 0.13 * nearest.surface_dist_m, 0.24, 0.72)
     if nearest.ttc_s < 2.2:
         v_soc = min(v_soc, 0.36)
-    # Gentle sidewalk-safe lateral glide opposite the pedestrian (never into >5.5m open street!)
+    # Gentle sidewalk-safe lateral glide opposite the pedestrian (lattice corridor gate guards outer edges!)
     bias = 0.0
     if abs(nearest.rel_left) < 0.95 and nearest.dist_m < 4.2:
         want_left = nearest.rel_left <= 0.0
-        if want_left and 1.15 <= road.left_clear_m <= 5.2:
-            bias = 0.30
-        elif (not want_left) and 1.15 <= road.right_clear_m <= 5.2:
-            bias = -0.30
-        elif 1.15 <= road.left_clear_m <= 5.2:
+        if want_left and road.left_clear_m >= 1.15:
+            bias = 0.32
+        elif (not want_left) and road.right_clear_m >= 1.15:
+            bias = -0.32
+        elif road.left_clear_m >= 1.15:
             bias = 0.26
-        elif 1.15 <= road.right_clear_m <= 5.2:
+        elif road.right_clear_m >= 1.15:
             bias = -0.26
     ego = api.get_ego_state()
-    # Yield-wait ONLY for moving oncoming/crossing pedestrians when we haven't already stalled >2.2s;
-    # for stationary standing pedestrians, glide smoothly around them rather than deadlocking forever!
-    is_moving_ped = nearest.speed > 0.22 or nearest.ttc_s < 1.6
+    # Yield-wait ONLY for actively moving oncoming/crossing pedestrians when we haven't already waited >2.0s;
+    # if a pedestrian is standing still or we've waited >=2.0s, smoothly transition into a polite bypass crawl!
+    is_moving_ped = nearest.speed > 0.24 or nearest.ttc_s < 1.65
     must_wait = (
         is_moving_ped
-        and ego.stuck_duration_s < 2.2
+        and ego.stuck_duration_s < 2.0
         and (
-            (nearest.surface_dist_m < 1.05 and abs(nearest.rel_left) < 0.78 and nearest.rel_forward > 0.08)
-            or (nearest.ttc_s < 1.5 and nearest.surface_dist_m < 1.55 and abs(nearest.rel_left) < 0.85)
+            (nearest.surface_dist_m < 1.20 and abs(nearest.rel_left) < 0.85 and nearest.rel_forward > 0.05)
+            or (nearest.ttc_s < 1.75 and nearest.surface_dist_m < 1.80 and abs(nearest.rel_left) < 0.92)
         )
     )
-    if not is_moving_ped and nearest.surface_dist_m < 1.2:
-        v_soc = min(v_soc, 0.36)
+    if (not is_moving_ped or ego.stuck_duration_s >= 2.0) and nearest.surface_dist_m < 1.35:
+        v_soc = min(v_soc, 0.42)
     api.set_field_params(
         v_max=min(p.v_max, 0.0 if must_wait else v_soc),
         yield_wait=must_wait,
@@ -217,10 +217,10 @@ def build_seed_skills() -> list[SkillRecord]:
         )
         return True
 
-    if tl.state in ("RED", "YELLOW", "GUARD_CLOSED") and tl.confidence >= 0.48 and 0.0 <= tl.dist_to_stop_line_m < 9.5:
-        hold = tl.dist_to_stop_line_m < 2.2
+    if tl.state in ("RED", "YELLOW", "GUARD_CLOSED") and tl.confidence >= 0.48 and 0.0 <= tl.dist_to_stop_line_m < 10.5:
+        hold = (tl.dist_to_stop_line_m < 3.0) or (tl.crosswalk_detected and tl.dist_to_stop_line_m < 3.4)
         api.set_field_params(
-            v_max=min(p.v_max, 0.0 if hold else 0.58),
+            v_max=min(p.v_max, 0.0 if hold else 0.52),
             stop_line_active=True,
             stop_line_dist_m=tl.dist_to_stop_line_m,
             full_stop_hold=hold,
@@ -229,10 +229,12 @@ def build_seed_skills() -> list[SkillRecord]:
         )
         return True
 
-    if tl.state == "STOP_SIGN" and not tl.stop_sign_cleared and 0.0 <= tl.dist_to_stop_line_m < 5.5:
-        hold = tl.dist_to_stop_line_m < 1.75
+    if tl.state == "STOP_SIGN" and not tl.stop_sign_cleared and 0.0 <= tl.dist_to_stop_line_m < 8.5:
+        # Decelerate smoothly to a slow creep from 8.5m down to 1.28m, then execute mandatory full stop
+        # strictly inside the <1.8m curb stop box (prevents early-stop false clearing before reaching curb!)
+        hold = tl.dist_to_stop_line_m < 1.28
         api.set_field_params(
-            v_max=min(p.v_max, 0.0 if hold else 0.46),
+            v_max=min(p.v_max, 0.0 if hold else 0.42),
             stop_line_active=True,
             stop_line_dist_m=tl.dist_to_stop_line_m,
             full_stop_hold=hold,
@@ -278,7 +280,7 @@ def build_seed_skills() -> list[SkillRecord]:
             name="AntiFreezeRecoverySkill",
             priority=100,
             category="recovery",
-            description="Gentle recovery maneuver only when genuinely stuck (non-waiting) for > 2.8 seconds.",
+            description="Smart 2-phase unstuck & reverse-and-bypass recovery whenever stalled > 1.9s (excluding traffic-rule holds).",
             source_code='''def apply_skill(api):
     ego = api.get_ego_state()
     road = api.get_road_geometry()
@@ -286,29 +288,36 @@ def build_seed_skills() -> list[SkillRecord]:
     if p.full_stop_hold or p.stop_line_active or p.yield_wait:
         return False
     goal = api.get_nav_goal()
-    if goal.checkpoints_remaining == 0 and goal.dist_m < 2.2:
+    if goal.checkpoints_remaining == 0 and goal.dist_m < 2.0:
         return False
-    if ego.stuck_duration_s < 2.6:
+    if ego.stuck_duration_s < 1.9:
         return False
-    # Never trigger aggressive bypass into close front pedestrians; wait politely instead
+    # Wait politely up to 2.5s ONLY if a moving pedestrian is actively crossing our front path;
+    # for stationary blockers/pedestrians or any stall >= 2.5s, initiate clean backup-and-bypass!
+    moving_peds = [
+        a for a in api.get_dynamic_agents(radius_m=2.2)
+        if a.rel_forward > 0.0 and abs(a.rel_left) < 1.0 and a.speed > 0.25
+    ]
+    if moving_peds and ego.stuck_duration_s < 2.5:
+        return False
     near_peds = [a for a in api.get_dynamic_agents(radius_m=2.0) if a.rel_forward > 0.0 and abs(a.rel_left) < 1.0]
+    # Pick bias strictly AWAY from the nearest blocking agent if present, otherwise toward the wider flank
     if near_peds:
-        return False
-    # Prefer bounded sidewalk clearance (1.1..5.0m) over open roadway (>5.5m)
-    if 1.1 <= road.left_clear_m <= 5.0 and road.right_clear_m > 5.5:
-        bias = 0.38
-    elif 1.1 <= road.right_clear_m <= 5.0 and road.left_clear_m > 5.5:
-        bias = -0.38
+        blk = near_peds[0]
+        bias = 0.45 if blk.rel_left <= 0.0 else -0.45
     else:
-        bias = 0.38 if road.left_clear_m >= road.right_clear_m else -0.38
-    need_rev = ego.stuck_duration_s > 4.2 and road.front_clear_m < 0.95
+        bias = 0.45 if road.left_clear_m >= road.right_clear_m else -0.45
+    # Allow controlled rear-safe backup whenever stalled >= 2.1s (lattice checks rear clearance & obstacle geometry!)
+    need_rev = ego.stuck_duration_s >= 2.1
+    v_rec = 0.45 if near_peds else 0.65
     api.set_field_params(
-        v_max=max(p.v_max, 0.62),
+        v_max=min(max(p.v_max, v_rec), 0.68 if not near_peds else 0.48),
+        yield_wait=False,
         lateral_bias=bias,
-        k_lane=1.0,
+        k_lane=0.85,
         reverse_escape=need_rev,
         mode_tag="ANTI_FREEZE_RECOVERY",
-        reason="Stuck recovery maneuver",
+        reason="Smart backup-and-bypass recovery from stall or static/standing blocker",
     )
     return True
 ''',

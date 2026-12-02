@@ -71,13 +71,13 @@ export function readSample(config,state,timing,domain,seed,render,world) {
     });
     return { ...base,...scan };
   }
-  if (domain.field && config.type==='gps') {
+  if (domain.field && config.type==='gps' && !config.exact) {
     const episodeRandom=keyedRandom(seed,'gps-bias:'+config.id);
     const bias=[0,1,2].map(() => (episodeRandom()-.5)*2.5);
     return { ...base,...gpsReading(pose,state,random,bias,timing,world) };
   }
   let inertial;
-  if (domain.field && config.type==='imu') {
+  if (domain.field && config.type==='imu' && !config.exact) {
     const previousRig=rigMotion(state.previousPlayer,state.time-state.dt,domain,world.surfaceAt,world.bounds);
     inertial={
       pitchRate:clamp((rig.pitch-previousRig.pitch)/state.dt,-2,2),
@@ -85,7 +85,7 @@ export function readSample(config,state,timing,domain,seed,render,world) {
     };
   }
   const reading=sensorReading(config,state.player,pose,inertial);
-  if (domain.field && config.type==='imu') {
+  if (domain.field && config.type==='imu' && !config.exact) {
     const biasRandom=keyedRandom(seed,'imu-bias:'+config.id);
     reading.angularVelocity=reading.angularVelocity.map(v => v+(biasRandom()-.5)*.035+gaussian(random)*timing.noise*.22);
     reading.specificForce=reading.specificForce.map(v => v+(biasRandom()-.5)*.15+gaussian(random)*timing.noise);

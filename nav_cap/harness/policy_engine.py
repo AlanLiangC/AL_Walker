@@ -71,6 +71,7 @@ class CodeOnlyPolicyAgent:
     def reset(self) -> None:
         self.perception.reset()
         self.controller.reset()
+        self.shield.reset()
         self._last_action = None
         self._last_waiting = False
         self._fallback_count = 0
@@ -167,7 +168,11 @@ class CodeOnlyPolicyAgent:
         safe_action = self.shield.filter(raw_action, world)
 
         self._last_action = safe_action
-        self._last_waiting = bool(params.full_stop_hold or params.yield_wait or params.stop_line_active)
+        # ONLY pause stuck timer on active traffic-rule holds (RED/GUARD/STOP_SIGN);
+        # NEVER decay stuck_s during social yield_wait or obstacle braking (breaks school-08-s03 deadlocks!)
+        self._last_waiting = bool(
+            params.full_stop_hold and world.traffic.state in ("RED", "GUARD_CLOSED", "STOP_SIGN")
+        )
         self._last_world = world
         self._last_params = params
         self._last_streamline = streamline

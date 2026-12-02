@@ -256,6 +256,39 @@
     cursor: pointer; display: flex; justify-content: space-between; align-items: center; font-size: 11.5px;
   }
   .skill-row:hover, .skill-row.selected { border-color: var(--cyan); background: rgba(56,189,248,0.10); }
+  [hidden] { display: none !important; }
+  .method-help { display: grid; gap: 3px; font-size: 11px; color: var(--text-1); }
+  .method-help a, .evidence-links a { color: var(--cyan); text-underline-offset: 3px; }
+  .method-options { display: grid; gap: 8px; }
+  .method-options textarea { min-height: 62px; resize: vertical; width: 100%; padding: 8px; color: var(--text-0);
+    background: #040916; border: 1px solid var(--border); border-radius: 8px; font: inherit; }
+  .method-options input[type=file] { width: 100%; color: var(--text-1); font: inherit; }
+  .run-options { display: flex; gap: 8px 13px; flex-wrap: wrap; color: var(--text-1); font-size: 11px; }
+  .run-options label { display: inline-flex; align-items: center; gap: 5px; }
+  .run-message { font-size: 12px; min-height: 1em; color: var(--amber); overflow-wrap: anywhere; }
+  .decision-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 14px; }
+  .decision-main, .decision-side { min-width: 0; }
+  .decision-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 10px; }
+  .decision-header h3 { font-size: 14px; color: var(--text-0); }
+  .decision-header span, .decision-label { color: var(--text-1); font-size: 11px; }
+  .decision-value { margin: 4px 0 9px; line-height: 1.5; font-size: 13px; overflow-wrap: anywhere; }
+  .decision-facts, .evidence-links { display: flex; gap: 6px 12px; flex-wrap: wrap; margin: 7px 0; font-size: 11px; }
+  .decision-facts span { background: #101c31; border-radius: 5px; padding: 4px 6px; color: var(--text-0); }
+  .decision-flow { margin: 0; padding: 0; list-style: none; }
+  .decision-flow li { border-left: 2px solid var(--violet); padding: 4px 7px; margin-bottom: 5px;
+    font-size: 11px; color: var(--text-1); overflow-wrap: anywhere; }
+  .decision-raw { font-size: 11px; margin-top: 10px; color: var(--text-1); }
+  .decision-raw pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 190px; overflow: auto; padding: 8px;
+    background: #040916; margin-top: 6px; color: var(--text-0); border-radius: 6px; }
+  .view-track-legend { position: absolute; bottom: 34px; left: 10px; display: flex; gap: 8px; flex-wrap: wrap; z-index: 5;
+    background: rgba(4, 9, 20, .86); padding: 5px 7px; border-radius: 6px; color: #e2e8f0; font-size: 10px; pointer-events: none; }
+  .view-track-legend span::before { content: ''; display: inline-block; margin-right: 4px; width: 6px; height: 6px;
+    border-radius: 50%; background: var(--point-color); }
+  .semantic-overlay { position: absolute; width: 100%; height: 100%; object-fit: cover; opacity: .55; pointer-events: none; }
+  .frame-hold { left: 10px; bottom: 36px; position: absolute; z-index: 7; pointer-events: none; }
+  .sample-video { display: block; width: 100%; max-height: 320px; margin-top: 10px; background: #0b1324; }
+  .btn:disabled, select:disabled { opacity: .48; cursor: default; }
+  @media (max-width: 650px) { .decision-grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -288,7 +321,7 @@
       <!-- UE5 First-Person Camera -->
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="dot on"></span>UE5 机器人第一视角 RGB · Grounding-DINO 开放检测</div>
+          <div class="card-title"><span class="dot on"></span><span id="camera-title">第一视角 RGB</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <span class="pill cyan" id="hud-fps">-- FPS</span>
             <span class="pill emerald" id="hud-mode-pill">100% CODE-ONLY</span>
@@ -298,7 +331,13 @@
         </div>
         <div class="cam-stage">
           <img id="rgb-img" alt="UE5 Street View" decoding="async" style="display:none;" />
+          <img class="semantic-overlay" id="semantic-overlay" alt="" hidden />
           <canvas id="rgb-overlay"></canvas>
+          <div class="view-track-legend" id="view-track-legend" hidden>
+            <span style="--point-color:#fbbf24">路线目标</span><span style="--point-color:#38bdf8">策略轨迹</span>
+            <span style="--point-color:#34d399">跟踪航点</span>
+          </div>
+          <span id="frame-hold" class="pill amber frame-hold" hidden>快速评测 · 预览暂停</span>
           <div class="cam-placeholder" id="cam-placeholder">
             选择左侧/右侧场景并点击 <strong>「加载任务」</strong> 即可接入 UE5 实时写实渲染与纯传感器闭环
           </div>
@@ -331,7 +370,7 @@
       <!-- Live BEV Vector Field & Pure-Sensor Perception Canvas -->
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="dot on" style="background:var(--cyan);box-shadow:0 0 8px var(--cyan);"></span>实时 BEV 光滑轨迹簇 · LiDAR+Depth · 矢量场</div>
+          <div class="card-title"><span class="dot on" style="background:var(--cyan);box-shadow:0 0 8px var(--cyan);"></span><span id="bev-title">实时俯视 · LiDAR 与规划</span></div>
           <div style="display:flex;gap:5px;align-items:center;">
             <button class="btn sm" id="btn-bev-zoom-in">+</button>
             <button class="btn sm" id="btn-bev-zoom-out">-</button>
@@ -340,7 +379,7 @@
         </div>
         <div class="bev-stage">
           <canvas id="bev-canvas"></canvas>
-          <div class="bev-legend">
+          <div class="bev-legend" id="bev-coap-legend">
             <div><span class="swatch" style="background:#38bdf8;height:4px;"></span>最优光滑规划弧线</div>
             <div><span class="swatch" style="background:rgba(56,189,248,0.45);height:2px;"></span>候选可行轨迹簇 (Lattice)</div>
             <div><span class="swatch" style="background:#34d399;height:4px;"></span>机器人实际轨迹</div>
@@ -371,15 +410,40 @@
     <div class="card">
       <div class="card-hd">
         <div class="card-title">
-          <span class="pill violet">CaP HARNESS SUPERVISOR</span>
-          <span>实时执行纯代码技能与 AST 沙箱工作台</span>
+          <span id="workspace-title">策略工作台</span>
         </div>
-        <div class="tabs">
+        <div class="tabs" id="coap-tabs">
           <button class="tab-btn active" data-tab="live">实时激活技能源码</button>
           <button class="tab-btn" data-tab="editor">技能库浏览与 AST 热编辑</button>
         </div>
       </div>
       <div class="card-body">
+        <section id="strategy-diagnostics" class="decision-grid" hidden>
+          <div class="decision-main">
+            <div class="decision-header"><h3 id="decision-name"></h3><span id="decision-input"></span></div>
+            <div id="decision-message" class="decision-value"></div>
+            <div class="decision-facts" id="decision-facts"></div>
+            <div id="decision-instruction-row" hidden>
+              <div class="decision-label">路线指令</div>
+              <p class="decision-value" id="decision-instruction"></p>
+            </div>
+            <div id="decision-summary-row" hidden>
+              <div class="decision-label">决策摘要</div>
+              <p class="decision-value" id="decision-summary"></p>
+            </div>
+            <details id="decision-raw-row" class="decision-raw" hidden>
+              <summary>模型输出与工具参数</summary>
+              <pre id="decision-raw"></pre>
+            </details>
+          </div>
+          <div class="decision-side">
+            <div class="decision-label" id="decision-timing"></div>
+            <ol class="decision-flow" id="decision-flow"></ol>
+            <img class="sample-video" id="tool-map" alt="NavHarness 工具返回的 LiDAR 地图" hidden />
+            <div class="evidence-links" id="evidence-links"></div>
+            <video id="sample-video" class="sample-video" controls playsinline preload="none" hidden></video>
+          </div>
+        </section>
         <!-- Tab 1: Live Executing Skill -->
         <div id="tab-live" class="code-grid">
           <div>
@@ -389,6 +453,7 @@
               </div>
               <span class="pill emerald" id="active-mode-badge">CRUISE_ON_MANIFOLD</span>
             </div>
+            <p class="decision-value" id="live-plan-reason" hidden></p>
             <pre class="code-view" id="live-code-view"># 等待加载任务...</pre>
           </div>
           <div style="display:flex;flex-direction:column;gap:10px;">
@@ -444,7 +509,8 @@
         <div>
           <label class="fld">场景分组</label>
           <select id="sel-group">
-            <option value="native_social">UE5 原生写实 · 社交导航（推荐）</option>
+            <option value="native_standard">原生街区 · 标准任务</option>
+            <option value="native_social" selected>UE5 原生写实 · 社交导航（推荐）</option>
             <option value="native_extended">UE5 原生写实 · 长距离必经点</option>
             <option value="synthetic_social">合成街区 · 社交导航（Train/Val/Test）</option>
           </select>
@@ -481,11 +547,31 @@
         </div>
 
         <div>
-          <label class="fld">推理策略模式</label>
-          <div class="mode-switch">
-            <button class="mode-btn active-code" id="btn-mode-code">⚡ 100% CODE-ONLY</button>
-            <button class="mode-btn" id="btn-mode-vlm">👁 CODE + RARE-VLM</button>
+          <label class="fld" for="sel-method">导航方法</label>
+          <select id="sel-method"><option value="code-only">CoaP</option></select>
+          <div class="method-help" id="method-help"></div>
+        </div>
+        <div class="method-options">
+          <div id="instruction-control" hidden>
+            <label class="fld" for="method-instruction">英文路线指令（可选）</label>
+            <textarea id="method-instruction" maxlength="2000" placeholder="留空时根据任务路线生成"></textarea>
           </div>
+          <div id="image-goal-control" hidden>
+            <label class="fld" for="method-images">按导航顺序选择目标图</label>
+            <input id="method-images" type="file" accept="image/jpeg,image/png,image/webp" multiple />
+          </div>
+          <div id="semantic-control" hidden>
+            <label class="fld" for="semantic-layer">语义地图图层</label>
+            <select id="semantic-layer"><option value="risk">风险</option><option value="steppable">可踩踏</option>
+              <option value="preferred_area">优先通行</option><option value="">原始 RGB</option></select>
+            <button class="btn sm" id="btn-inspect">分析当前帧</button>
+          </div>
+          <div class="run-options" id="run-options">
+            <label><input id="chk-fast" type="checkbox" /> 快速评测</label>
+            <label id="shield-control" hidden><input id="chk-external-shield" type="checkbox" /> CoaP 护盾</label>
+            <label id="video-control" hidden><input id="chk-record-video" type="checkbox" /> 保存 MP4</label>
+          </div>
+          <div id="run-message" class="run-message" role="status" aria-live="polite"></div>
         </div>
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;">
@@ -517,7 +603,7 @@
     </div>
 
     <!-- Live Vector Field Modulation Sliders -->
-    <div class="card">
+    <div class="card" id="coap-tuning">
       <div class="card-hd">
         <div class="card-title">连续矢量场实时微调</div>
         <button class="btn sm" id="btn-reset-sliders">恢复默认</button>
@@ -548,6 +634,7 @@
   </aside>
 </main>
 
+<script src="/studio-assets/diagnostics.js"></script>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
@@ -573,6 +660,8 @@
       events: null,
     },
   };
+
+  const diagnostics = StudioDiagnostics($, sendCmd);
 
   // --- Syntax Highlighting (safe HTML escape) ---
   function highlightPython(code) {
@@ -600,6 +689,8 @@
       $('led-ws').className = 'pill emerald';
     };
     ws.onclose = () => {
+      state.running = false;
+      diagnostics.setBusy(false, '连接断开，正在重连。');
       $('led-ws').innerHTML = '<span class="dot err"></span>WS 断开';
       $('led-ws').className = 'pill rose';
       setTimeout(connectWS, 2000);
@@ -608,7 +699,8 @@
       const msg = JSON.parse(ev.data);
       if (msg.type === 'frame') {
         const now = performance.now();
-        const sameEp = state.lastFrame && state.lastFrame.episode_id === msg.episode_id && msg.step > state.lastFrame.step;
+        const sameEp = state.lastFrame && state.lastFrame.episode_id === msg.episode_id &&
+          state.lastFrame.mode === msg.mode && state.lastFrame.run_id === msg.run_id && msg.step > state.lastFrame.step;
         if (sameEp) {
           const dt = now - state.lastFrameAt;
           if (dt > 15 && dt < 600) {
@@ -627,9 +719,10 @@
         if (!state.running && state.lastFrame) drawBEV(state.lastFrame, 1.0);
         updateRunPill();
       } else if (msg.type === 'error') {
+        state.running = false;
         $('run-status-pill').textContent = 'ERR';
         $('run-status-pill').className = 'pill rose';
-        alert(msg.message);
+        diagnostics.setBusy(false, msg.message);
       }
     };
   }
@@ -640,15 +733,18 @@
   // --- Initial REST Fetches ---
   async function initData() {
     try {
-      const [epRes, stRes, skRes] = await Promise.all([
+      const [epRes, stRes, skRes, methods] = await Promise.all([
         fetch('/api/episodes').then(r => r.json()),
         fetch('/api/status').then(r => r.json()),
         fetch('/api/skills').then(r => r.json()),
+        fetch('/api/methods').then(r => r.json()),
       ]);
       state.episodes = epRes;
       populateEpisodes();
       applyStatus(stRes);
       applySkills(skRes);
+      diagnostics.catalog(methods);
+      diagnostics.status(stRes);
     } catch (e) { console.error(e); }
     setInterval(async () => {
       try { applyStatus(await fetch('/api/status').then(r => r.json())); } catch {}
@@ -656,6 +752,7 @@
   }
 
   function applyStatus(st) {
+    diagnostics.status(st);
     $('led-ue').innerHTML = `<span class="dot ${st.render_online ? 'on' : 'warn'}"></span>UE5 ${st.render_online ? '在线' : '离线'}`;
     $('led-ue').className = `pill ${st.render_online ? 'emerald' : 'amber'}`;
     $('led-vlm').innerHTML = `<span class="dot ${st.vlm_online ? 'on' : 'warn'}"></span>vLLM ${st.vlm_online ? '在线' : '待机'}`;
@@ -708,6 +805,7 @@
   }
 
   function updateRunPill() {
+    $('btn-pause').textContent = state.running ? '暂停' : '继续';
     const p = $('run-status-pill');
     const done = state.lastFrame?.done;
     const st = state.lastFrame?.eval?.status;
@@ -725,6 +823,7 @@
 
   // --- Frame Renderer ---
   function renderFrame(msg) {
+    diagnostics.render(msg);
     updateRunPill();
     const tele = msg.telemetry || {};
     const ego = tele.ego || {};
@@ -736,7 +835,9 @@
     const ev = msg.eval || {};
 
     // Camera RGB + Depth
-    if (msg.rgb_b64) {
+    if (msg.preview === false) {
+      // Progress frames retain the last rendered image.
+    } else if (msg.rgb_b64) {
       $('rgb-img').src = 'data:image/jpeg;base64,' + msg.rgb_b64;
       $('rgb-img').style.display = 'block';
       $('cam-placeholder').style.display = 'none';
@@ -745,7 +846,9 @@
       $('cam-placeholder').style.display = 'block';
       $('cam-placeholder').innerHTML = `无头纯 LiDAR/IMU/GPS 模式运行中（Step ${msg.step}）<br/>切换「UE5 实时渲染」可同步查看写实街景 RGB 与深度图`;
     }
-    if (msg.depth_b64 && state.showDepth) {
+    if (msg.preview === false) {
+      // Depth belongs to the last synchronized preview.
+    } else if (msg.depth_b64 && state.showDepth) {
       $('depth-img').src = 'data:image/jpeg;base64,' + msg.depth_b64;
       $('depth-pip').style.display = 'block';
     } else {
@@ -800,6 +903,8 @@
 
     // Live Code Supervisor (DOM-diffed to avoid layout thrash every frame)
     $('active-mode-badge').textContent = pol.mode_tag || 'CRUISE_ON_MANIFOLD';
+    $('live-plan-reason').hidden = !pol.reason;
+    $('live-plan-reason').textContent = pol.reason || '';
     const fired = pol.fired_skills || [];
     const firedKey = fired.join('|');
     if (state.domCache.fired !== firedKey) {
@@ -832,7 +937,7 @@
 
     $('vlm-stat-pill').textContent = `${vlm.vlm_calls ?? 0} 次 · ${(vlm.vlm_call_rate_pct ?? 0).toFixed(2)}%`;
     $('vlm-detail-text').textContent = vlm.enabled
-      ? `Rare-VLM 已启用 | 最近触发: ${vlm.last_trigger_reason || '无（纯代码流畅运行）'} | 延迟: ${vlm.last_latency_ms ?? 0} ms | 状态: ${vlm.inflight ? '异步推理中...' : '空闲'}`
+      ? `触发 ${vlm.last_trigger_reason || '—'} · 延迟 ${vlm.last_latency_ms ?? 0} ms · ${vlm.inflight ? '推理中' : '空闲'}${vlm.rationale ? '\n决策摘要 ' + vlm.rationale : ''}`
       : '当前处于 100% Code-Only 模式（0 VLM 调用，纯 Python 高频闭环）。';
 
     // Eval Scoreboard
@@ -862,8 +967,13 @@
       }
     }
 
-    drawRGBOverlay(msg);
-    if (!state.running) drawBEV(msg, 1.0);
+    if (msg.preview !== false) {
+      drawRGBOverlay(msg);
+      if (!state.running) drawBEV(msg, 1.0);
+    } else {
+      const overlay = $('rgb-overlay');
+      overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
+    }
   }
 
   // --- Live Grounding-DINO Open-Vocabulary 2D+3D Detection Overlay ---
@@ -879,8 +989,8 @@
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, rect.width, rect.height);
-    if (!state.showBoxes || !msg.rgb_b64) return;
-    const dets = msg.telemetry?.visual_detections || [];
+    if (!msg.rgb_b64) return;
+    const dets = state.showBoxes ? msg.telemetry?.visual_detections || [] : [];
     const W = rect.width, H = rect.height;
     const catColors = {
       PED: '#fbbf24',
@@ -926,6 +1036,7 @@
       ctx.fillStyle = col;
       ctx.fillText(tag, x + 4, ly + 11);
     }
+    diagnostics.drawCamera(ctx, W, H, msg);
   }
 
   // --- High-Craft Tactical BEV Vector Field Canvas (60 FPS Interpolated) ---
@@ -936,6 +1047,7 @@
   }
 
   function drawBEV(msg, alpha = 1.0) {
+    if (msg.preview === false) return;
     const canvas = $('bev-canvas');
     const rect = canvas.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
@@ -1159,6 +1271,7 @@
       ctx.beginPath(); ctx.moveTo(gx - 12, gy); ctx.lineTo(gx + 12, gy); ctx.moveTo(gx, gy - 12); ctx.lineTo(gx, gy + 12); ctx.stroke();
     }
 
+    diagnostics.drawDecision(ctx, point => toScreen(point[0], point[1]), msg.decision);
     // 9. Ego Robot Chassis
     ctx.save();
     ctx.translate(cx, cy);
@@ -1181,40 +1294,67 @@
 
   // --- 60 FPS Smooth BEV Animation Loop ---
   function bevAnimLoop(now) {
-    if (state.running && state.lastFrame) {
+    if (state.running && state.lastFrame && state.lastFrame.preview !== false && elapsedBEV(now)) {
       const elapsed = now - state.lastFrameAt;
       const alpha = Math.max(0.0, Math.min(1.08, elapsed / Math.max(25, state.emaFrameMs)));
       drawBEV(state.lastFrame, alpha);
     }
     requestAnimationFrame(bevAnimLoop);
   }
+  let lastBEV = 0;
+  function elapsedBEV(now) {
+    if (document.hidden || now - lastBEV < 1000 / 30) return false;
+    lastBEV = now;
+    return true;
+  }
   requestAnimationFrame(bevAnimLoop);
 
   // --- Wire UI Events ---
   $('sel-group').onchange = populateEpisodes;
-  function buildLoadCmd() {
+  async function buildLoadCmd(autoStart) {
+    const method = diagnostics.selected();
     return {
       cmd: 'load',
       episode_id: $('sel-episode').value || 'native-01-s01',
       robot_id: $('sel-robot').value,
-      mode: state.mode,
+      mode: method?.id || state.mode,
       ticks: parseInt($('sel-ticks').value, 10) || 2,
       use_render: $('sel-render').value === '1',
       show_depth: state.showDepth,
       show_arrows: $('chk-arrows').checked,
+      auto_start: autoStart,
+      instruction: $('method-instruction').value,
+      goal_images: method?.group === '图像目标' ? await diagnostics.images() : [],
+      fast: $('chk-fast').checked,
+      shield: $('chk-external-shield').checked,
+      video: $('chk-record-video').checked,
     };
   }
-  $('btn-load-run').onclick = () => {
-    state.prevFrame = null;
-    sendCmd(buildLoadCmd());
-    setTimeout(() => sendCmd({ cmd: 'start' }), 180);
+  async function load(autoStart) {
+    if (state.ws?.readyState !== 1) return diagnostics.setBusy(false, '等待与测试台建立连接。');
+    diagnostics.setBusy(true, '正在加载场景与策略…');
+    try {
+      state.prevFrame = null;
+      sendCmd(await buildLoadCmd(autoStart));
+    } catch (err) {
+      diagnostics.setBusy(false, err.message);
+    }
+  }
+  $('btn-load-run').onclick = () => load(true);
+  $('btn-reset').onclick = () => load(false);
+  $('btn-pause').onclick = () => {
+    if (state.lastFrame?.mode !== $('sel-method').value || state.lastFrame?.done) return load(true);
+    sendCmd({ cmd: state.running ? 'pause' : 'start' });
   };
-  $('btn-reset').onclick = () => {
-    state.prevFrame = null;
-    sendCmd(buildLoadCmd());
+  $('btn-step').onclick = () => {
+    if (state.lastFrame?.mode !== $('sel-method').value) return load(false);
+    sendCmd({cmd: 'step'});
   };
-  $('btn-pause').onclick = () => sendCmd({ cmd: state.running ? 'pause' : 'start' });
-  $('btn-step').onclick = () => sendCmd({ cmd: 'step' });
+  $('btn-inspect').onclick = () => {
+    if (state.lastFrame?.mode !== 'roam') return load(false);
+    diagnostics.setBusy(true, '正在分析当前画面…');
+    sendCmd({cmd: 'inspect'});
+  };
   $('sel-ticks').onchange = () => {
     sendCmd({ cmd: 'set_view_opts', ticks: parseInt($('sel-ticks').value, 10) || 2 });
   };
@@ -1240,16 +1380,11 @@
     if (state.lastFrame) drawBEV(state.lastFrame, 1.0);
   };
 
-  function setModeUI(mode) {
-    state.mode = mode;
-    $('btn-mode-code').className = 'mode-btn' + (mode === 'code-only' ? ' active-code' : '');
-    $('btn-mode-vlm').className = 'mode-btn' + (mode === 'code+rare-vlm' ? ' active-vlm' : '');
-    $('hud-mode-pill').textContent = mode === 'code-only' ? '100% CODE-ONLY' : 'CODE + RARE-VLM';
-    $('hud-mode-pill').className = `pill ${mode === 'code-only' ? 'emerald' : 'violet'}`;
-    sendCmd({ cmd: 'set_mode', mode });
-  }
-  $('btn-mode-code').onclick = () => setModeUI('code-only');
-  $('btn-mode-vlm').onclick = () => setModeUI('code+rare-vlm');
+  $('sel-method').onchange = () => {
+    state.mode = $('sel-method').value;
+    if (state.running) sendCmd({cmd: 'pause'});
+    diagnostics.selection();
+  };
 
   // Sliders
   const sliderSpec = [

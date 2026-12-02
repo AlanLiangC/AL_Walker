@@ -131,5 +131,6 @@ class PerceptionPipeline:
                 "perception_ms": round(perc_ms, 3),
                 "vision": self.vision_skill.stats(),
                 "vlm": self.vlm_oracle.stats(),
+                "water_hazard_ahead": bool(self.traffic_skill.last_water_hazard),
             },
         )

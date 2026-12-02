@@ -47,10 +47,13 @@ class RawSensorBundle:
     imu_ang_vel: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float32))
     imu_spec_force: np.ndarray = field(default_factory=lambda: np.array([0.0, 9.81, 0.0], dtype=np.float32))
     imu_sample_time: float = 0.0
-    # GPS
+    # GPS / RTK-GNSS localization
     gps_valid: bool = False
     gps_pos: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float32))
     gps_sample_time: float = 0.0
+    gps_exact: bool = False
+    gps_heading: float | None = None
+    gps_speed: float | None = None
     # Optional camera & depth (when running with rendered backend)
     rgb: np.ndarray | None = None         # (H, W, 3) uint8 RGB
     depth: np.ndarray | None = None       # (H_d, W_d) float32 metric depth

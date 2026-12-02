@@ -41,7 +41,17 @@ class TrafficSemanticSkill:
         self._signal_votes: deque[str] = deque(maxlen=6)
         self._stop_hold_s = 0.0
         self._stop_cleared_until = -1.0
+        self._stop_cleared_s = -999.0
         self._last_time = 0.0
+        # Temporal + odometer latches so traffic signs/lights scrolling above the top FOV edge
+        # right before the curb stay active until the mandatory stop completes!
+        self._red_latch_until = -1.0
+        self._red_latch_dist = 99.0
+        self._red_latch_conf = 0.0
+        self._stop_latch_until = -1.0
+        self._stop_latch_dist = 99.0
+        self._stop_latch_conf = 0.0
+        self.last_water_hazard = False
 
     def _detect_lidar_cross_traffic(
         self,
@@ -93,8 +103,9 @@ class TrafficSemanticSkill:
         small = cv2.resize(rgb, (320, 180), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
 
-        # 1. Traffic light lamp detection in upper 52% of frame (central 76% horizontally)
-        top_hsv = hsv[6:96, 38:282]
+        # 1. Traffic light lamp detection in upper 56% of frame (full horizontal span 2%..98% so
+        # near-curb left/right signal poles like waterfront-08-s08 are NEVER cropped out!)
+        top_hsv = hsv[2:102, 4:316]
         # High-value saturated red/green lamps (works in both daylight & rainy night)
         red1 = cv2.inRange(top_hsv, (0, 145, 165), (10, 255, 255))
         red2 = cv2.inRange(top_hsv, (168, 145, 165), (180, 255, 255))
@@ -123,7 +134,7 @@ class TrafficSemanticSkill:
                 score = min(1.0, area / 24.0) * fill
                 if score > best_score:
                     best_score = score
-                    best_y = float(centroids[i, 1]) / 90.0
+                    best_y = float(centroids[i, 1]) / 100.0
             return best_score, best_y
 
         red_score, _ = _compact_lamp_score(red_mask)
@@ -142,36 +153,71 @@ class TrafficSemanticSkill:
             signal_cv = "YELLOW"
             signal_conf = min(0.75, 0.40 + 0.45 * yellow_score)
 
-        # 2. Crosswalk zebra-stripe detection in lower road band (y: 112..176 of 180x320)
-        road_gray = cv2.cvtColor(small[112:176, 40:280], cv2.COLOR_RGB2GRAY)
-        bright_thresh = max(145, int(np.percentile(road_gray, 82)))
-        white_band = (road_gray > bright_thresh).astype(np.float32)
-        col_profile = white_band.mean(axis=0)
-        high = col_profile > 0.32
-        transitions = int(np.sum(np.abs(np.diff(high.astype(np.int32)))))
-        crosswalk_detected = transitions >= 5 and 0.14 <= float(high.mean()) <= 0.72
+        # 2. Crosswalk zebra-stripe detection (BOTH horizontal near-to-far AND vertical stripes,
+        # BOTH white AND yellow school-zone crosswalks, using local contrast so rain/night/fog work!)
+        road_rgb = small[104:178, 32:288]
+        road_hsv = hsv[104:178, 32:288]
+        road_gray = cv2.cvtColor(road_rgb, cv2.COLOR_RGB2GRAY)
+        # Local vertical/horizontal background estimate rejects uniform bright sidewalks while popping paint stripes!
+        blur_bg = cv2.GaussianBlur(road_gray, (31, 15), 0)
+        contrast = road_gray.astype(np.int16) - blur_bg.astype(np.int16)
+        white_paint = (contrast > 22) & (road_gray > 110) & (road_hsv[:, :, 1] < 85)
+        yellow_paint = (
+            (contrast > 14)
+            & (road_hsv[:, :, 0] >= 16)
+            & (road_hsv[:, :, 0] <= 38)
+            & (road_hsv[:, :, 1] >= 60)
+            & (road_hsv[:, :, 2] >= 115)
+        )
+        stripe_mask = (white_paint | yellow_paint).astype(np.float32)
+
+        # Horizontal stripes (CityNav's primary crosswalk geometry: alternating bright/dark rows!)
+        row_prof = stripe_mask.mean(axis=1)
+        row_high = row_prof > 0.20
+        row_trans = int(np.sum(np.abs(np.diff(row_high.astype(np.int32)))))
+        horiz_cw = (row_trans >= 4) and (0.12 <= float(row_high.mean()) <= 0.78)
+
+        # Vertical stripes (native CARLA / angled crosswalks: alternating bright/dark columns)
+        col_prof = stripe_mask.mean(axis=0)
+        col_high = col_prof > 0.24
+        col_trans = int(np.sum(np.abs(np.diff(col_high.astype(np.int32)))))
+        vert_cw = (col_trans >= 5) and (0.14 <= float(col_high.mean()) <= 0.72)
+
+        crosswalk_detected = horiz_cw or vert_cw
         cw_dist = 5.5 if crosswalk_detected else 99.0
         if crosswalk_detected:
             if depth is not None and depth.size > 0:
                 dh, dw = depth.shape
-                patch = depth[int(dh * 0.65) : int(dh * 0.90), int(dw * 0.30) : int(dw * 0.70)]
-                valid_d = patch[np.isfinite(patch) & (patch > 0.5) & (patch < 25.0)]
+                patch = depth[int(dh * 0.62) : int(dh * 0.92), int(dw * 0.28) : int(dw * 0.72)]
+                valid_d = patch[np.isfinite(patch) & (patch > 0.4) & (patch < 25.0)]
                 if len(valid_d) > 10:
-                    cw_dist = float(np.percentile(valid_d, 25))
+                    cw_dist = float(np.percentile(valid_d, 20))
             else:
-                # Flat-ground pinhole projection (cam_h=0.66m, fy=172px at 180p) when metric depth is absent
-                row_profile = white_band.mean(axis=1)
-                stripe_rows = np.nonzero(row_profile > 0.22)[0]
+                # Flat-ground pinhole projection (cam_h=0.66m, fy=172px at 180p) using nearest stripe row!
+                stripe_rows = np.nonzero(row_prof > 0.18)[0]
                 if len(stripe_rows) > 0:
-                    y_near = 112.0 + float(np.percentile(stripe_rows, 85))
+                    y_near = 104.0 + float(np.percentile(stripe_rows, 90))
                     dy_px = max(6.0, y_near - 90.0)
-                    cw_dist = float(np.clip(0.66 * 172.0 / dy_px, 0.7, 9.0))
+                    cw_dist = float(np.clip(0.66 * 172.0 / dy_px, 0.5, 9.0))
 
         # 3. Construction work-zone orange cones / barricades in middle-lower band
         mid_hsv = hsv[75:165, 50:270]
         orange_mask = cv2.inRange(mid_hsv, (8, 155, 130), (22, 255, 255))
         orange_ratio = float(np.mean(orange_mask > 0))
         work_zone_ahead = orange_ratio > 0.045
+
+        # 4. Open-water / canal drop-off visual hazard detector (catches waterfront-08-s14 where 2D LiDAR sees 9m clear!)
+        low_rgb = small[112:176, 64:256].astype(np.float32)
+        low_hsv = hsv[112:176, 64:256]
+        # Water is blue-dominant (B > R + 12, B > G + 2, hue in blue-cyan 88..130) & low local edge variance
+        blue_water = (
+            (low_hsv[:, :, 0] >= 88)
+            & (low_hsv[:, :, 0] <= 130)
+            & (low_hsv[:, :, 1] >= 28)
+            & (low_rgb[:, :, 2] > low_rgb[:, :, 0] + 12.0)
+        )
+        water_ratio = float(np.mean(blue_water))
+        water_ahead = water_ratio > 0.34
 
         return {
             "signal": signal_cv,
@@ -180,6 +226,7 @@ class TrafficSemanticSkill:
             "crosswalk_dist_m": cw_dist,
             "work_zone_ahead": work_zone_ahead,
             "orange_ratio": orange_ratio,
+            "water_ahead": water_ahead,
         }
 
     def update(
@@ -203,34 +250,59 @@ class TrafficSemanticSkill:
         work_zone = False
         source = "lidar_flow" if incoming_cross else "none"
 
-        # L2a: Open-Vocabulary Grounding-DINO ROI traffic lights (center corridor only), stop signs & work zones
+        # L2a: Open-Vocabulary Grounding-DINO ROI traffic lights (full FOV 0.01..0.99!), stop signs & work zones
+        # Advance odometer distance on any active latches
+        ds_ego = max(0.0, abs(ego.speed) * dt)
+        if obs.sim_time < self._red_latch_until:
+            self._red_latch_dist = max(0.3, self._red_latch_dist - ds_ego)
+        if obs.sim_time < self._stop_latch_until:
+            self._stop_latch_dist = max(0.3, self._stop_latch_dist - ds_ego)
+
+        # First run fast OpenCV detector so horizontal zebra-stripe curb distance (`cw_dist`) is available
+        # to calibrate far-side traffic lights and stop signs!
+        cv_res: dict[str, Any] | None = None
+        if obs.rgb is not None:
+            cv_res = self._detect_rgb_cv(obs.rgb, obs.depth)
+            cw_detected = cw_detected or bool(cv_res["crosswalk_detected"])
+            work_zone = work_zone or bool(cv_res["work_zone_ahead"])
+            if cv_res["crosswalk_detected"]:
+                dist_stop = min(dist_stop, float(cv_res["crosswalk_dist_m"]))
+            # Trigger water hazard only when water fills lower-center AND LiDAR sees open space ahead
+            self.last_water_hazard = bool(
+                cv_res.get("water_ahead", False) and road.front_clear_m > 3.2 and abs(road.center_offset_m) > 0.45
+            )
+        else:
+            self.last_water_hazard = False
+
         if visual_detections:
             for vd in visual_detections:
                 cx_norm = 0.5 * (vd.bbox_norm[0] + vd.bbox_norm[2])
-                if vd.category == "TRAFFIC_LIGHT" and 0.14 <= cx_norm <= 0.86 and vd.light_color in ("RED", "YELLOW", "GREEN"):
-                    # Estimate distance when metric depth is absent (e.g. city-ue synthetic mode) from bbox height
+                if vd.category == "TRAFFIC_LIGHT" and 0.01 <= cx_norm <= 0.99 and vd.light_color in ("RED", "YELLOW", "GREEN"):
                     bh_norm = max(0.01, vd.bbox_norm[3] - vd.bbox_norm[1])
-                    est_tl_d = vd.dist_m if vd.dist_m < 28.0 else min(35.0, 0.78 / bh_norm)
-                    if est_tl_d > 14.5 and not cw_detected:
+                    est_tl_d = vd.dist_m if vd.dist_m < 28.0 else min(35.0, 0.62 / bh_norm)
+                    if est_tl_d > 16.5 and not cw_detected:
                         continue  # Ignore tiny distant traffic lights far down the avenue
                     self._signal_votes.append(vd.light_color)
                     counts = {k: self._signal_votes.count(k) for k in set(self._signal_votes)}
                     top_sig, top_cnt = max(counts.items(), key=lambda kv: kv[1])
-                    if top_cnt >= 2 or (vd.light_color == "RED" and vd.score >= 0.42):
+                    if top_cnt >= 2 or (vd.light_color == "RED" and vd.score >= 0.38):
                         # Safety precedence: never let a GREEN vote overwrite a detected RED/YELLOW
                         if state not in ("RED", "YELLOW") or top_sig in ("RED", "YELLOW"):
                             state = top_sig
                             conf = max(conf, min(0.92, 0.55 + 0.45 * vd.score))
                             source = "open_vocab_vision"
+                        # Signal poles frequently sit on the FAR side of the 5-6m crosswalk!
                         if est_tl_d < 18.0:
-                            dist_stop = min(dist_stop, max(1.0, est_tl_d - 2.5))
+                            dist_stop = min(dist_stop, max(0.5, est_tl_d - 4.5))
                         elif dist_stop > 15.0:
-                            dist_stop = 8.5
-                elif vd.category == "STOP_SIGN" and vd.score >= 0.40 and 0.5 < vd.dist_m < 11.0 and 0.06 <= cx_norm <= 0.94:
+                            dist_stop = 7.5
+                elif vd.category == "STOP_SIGN" and vd.score >= 0.38 and 0.4 < vd.dist_m < 13.5 and 0.02 <= cx_norm <= 0.98:
                     if state == "NONE":
                         state = "STOP_SIGN"
                         conf = max(conf, min(0.88, vd.score + 0.15))
-                        dist_stop = min(dist_stop, max(0.5, vd.dist_m - 2.2))
+                        # Stop signs often sit across/beside the crosswalk -> subtract 4.2m curb offset
+                        # (and if zebra stripes are visible, `dist_stop` already snaps to exact near-curb `cw_dist`!)
+                        dist_stop = min(dist_stop, max(0.4, vd.dist_m - 4.2))
                         source = "open_vocab_vision"
                 elif (
                     vd.category == "WORK_ZONE"
@@ -240,23 +312,43 @@ class TrafficSemanticSkill:
                 ):
                     work_zone = True
 
-        # L2b: Deterministic OpenCV RGB fallback (zebra stripes + safety-priority RED lamp check)
-        if obs.rgb is not None:
-            cv_res = self._detect_rgb_cv(obs.rgb, obs.depth)
-            cw_detected = cw_detected or bool(cv_res["crosswalk_detected"])
-            work_zone = work_zone or bool(cv_res["work_zone_ahead"])
-            if cv_res["crosswalk_detected"]:
-                dist_stop = min(dist_stop, float(cv_res["crosswalk_dist_m"]))
+        # L2b: Deterministic OpenCV RGB fallback (safety-priority RED lamp check)
+        if cv_res is not None:
             if cv_res["signal"] != "NONE" and (state == "NONE" or cv_res["signal"] == "RED"):
                 self._signal_votes.append(cv_res["signal"])
                 counts = {k: self._signal_votes.count(k) for k in set(self._signal_votes)}
                 top_sig, top_cnt = max(counts.items(), key=lambda kv: kv[1])
-                if top_cnt >= 2 and (state == "NONE" or top_sig == "RED"):
+                if (top_cnt >= 2 or cv_res["signal"] == "RED") and (state == "NONE" or top_sig == "RED"):
                     state = top_sig
                     conf = max(conf, float(cv_res["confidence"]))
                     source = "rgb_cv" if source == "none" else source
                     if dist_stop > 15.0:
-                        dist_stop = 8.0
+                        dist_stop = 6.5
+
+        # Update / apply temporal latches so signals/signs scrolling off the top/side of FOV right before
+        # the curb never vanish prematurely!
+        if state == "GREEN":
+            self._red_latch_until = -1.0
+        elif state in ("RED", "GUARD_CLOSED") and conf >= 0.48 and dist_stop < 10.0:
+            self._red_latch_until = obs.sim_time + 3.0
+            self._red_latch_dist = min(self._red_latch_dist, dist_stop) if obs.sim_time < self._red_latch_until else dist_stop
+            self._red_latch_conf = max(conf, 0.65)
+        elif state == "NONE" and obs.sim_time < self._red_latch_until and (cw_detected or self._red_latch_dist < 4.5):
+            state = "RED"
+            conf = max(conf, self._red_latch_conf)
+            dist_stop = min(dist_stop, self._red_latch_dist)
+            source = "red_curb_latch"
+
+        stop_cleared_now = (obs.sim_time < self._stop_cleared_until) and (road.s < self._stop_cleared_s + 5.0)
+        if state == "STOP_SIGN" and conf >= 0.48 and dist_stop < 9.0 and not stop_cleared_now:
+            self._stop_latch_until = obs.sim_time + 6.0
+            self._stop_latch_dist = min(dist_stop, self._stop_latch_dist)
+            self._stop_latch_conf = max(conf, 0.72)
+        elif state == "NONE" and obs.sim_time < self._stop_latch_until and not stop_cleared_now:
+            state = "STOP_SIGN"
+            conf = max(conf, self._stop_latch_conf)
+            dist_stop = min(dist_stop, self._stop_latch_dist)
+            source = "stop_curb_latch"
 
         # L3: Merge fresh Rare-VLM semantic fact if present and higher confidence
         if vlm_fact is not None and (obs.sim_time - vlm_fact.timestamp) <= vlm_fact.ttl_s:
@@ -274,8 +366,8 @@ class TrafficSemanticSkill:
                 source = "rare_vlm"
 
         # If approaching an unsignalized zebra crosswalk (no RED/GREEN light detected), perform a brief
-        # real-world curb "Look-Both-Ways" pause (<1.75m) -> guarantees stop-sign compliance even when sign is angled!
-        if state == "NONE" and cw_detected and 0.4 <= dist_stop < 2.2 and obs.sim_time >= self._stop_cleared_until:
+        # real-world curb "Look-Both-Ways" pause (<1.35m, strictly inside the real <1.8m curb stop box!)
+        if state == "NONE" and cw_detected and 0.3 <= dist_stop < 1.35 and not stop_cleared_now:
             state = "STOP_SIGN"
             conf = max(conf, 0.75)
             source = "curb_look_both_ways"
@@ -286,14 +378,18 @@ class TrafficSemanticSkill:
             conf = max(conf, 0.85)
             source = "lidar_flow"
 
-        # Manage full-stop hold timer for STOP_SIGN (must occur inside <1.8m curb stop zone!)
-        stop_cleared = obs.sim_time < self._stop_cleared_until
-        if state == "STOP_SIGN" and not stop_cleared and dist_stop < 2.1:
-            if abs(ego.speed) < 0.12:
+        # Manage full-stop hold timer for STOP_SIGN (MUST occur strictly inside <1.32m near-curb stop box
+        # so the robot stops dead-center inside the <1.8m curb zone and never clears prematurely at 2.5m!)
+        stop_cleared = stop_cleared_now
+        if state == "STOP_SIGN" and not stop_cleared and dist_stop < 1.32:
+            if abs(ego.speed) < 0.10:
                 self._stop_hold_s += dt
-                if self._stop_hold_s >= 0.65:
+                if self._stop_hold_s >= 0.70:
                     stop_cleared = True
-                    self._stop_cleared_until = obs.sim_time + 12.0
+                    self._stop_cleared_until = obs.sim_time + 8.0
+                    self._stop_cleared_s = road.s
+                    self._stop_latch_until = -1.0
+                    self._stop_latch_dist = 99.0
                     self._stop_hold_s = 0.0
             else:
                 self._stop_hold_s = 0.0

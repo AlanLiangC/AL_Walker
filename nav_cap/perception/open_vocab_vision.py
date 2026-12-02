@@ -262,12 +262,12 @@ class OpenVocabVisionSkill:
             l_angles = obs.lidar_angle_min + np.arange(len(l_ranges), dtype=np.float32) * obs.lidar_angle_step
 
         _MONO_HEIGHT_M = {
-            "PED": 1.68,
-            "BIKE": 1.45,
+            "PED": 1.65,
+            "BIKE": 1.40,
             "VEH": 1.55,
-            "TRAFFIC_LIGHT": 0.85,
-            "STOP_SIGN": 0.72,
-            "WORK_ZONE": 0.78,
+            "TRAFFIC_LIGHT": 0.60,
+            "STOP_SIGN": 0.48,
+            "WORK_ZONE": 0.72,
         }
 
         candidates: list[VisualDetection] = []
@@ -275,11 +275,9 @@ class OpenVocabVisionSkill:
             score = float(score_t.item())
             lbl = str(raw_lbl).strip()
             cat, est_r = _map_label(lbl)
-            if cat in ("WORK_ZONE", "STOP_SIGN") and score < 0.42:
+            if cat in ("WORK_ZONE", "STOP_SIGN") and score < 0.40:
                 continue
-            if cat == "PED" and score < 0.36:
-                continue
-            if cat == "TRAFFIC_LIGHT" and score < 0.30:
+            if cat == "TRAFFIC_LIGHT" and score < 0.28:
                 continue
 
             x1, y1, x2, y2 = [float(v) for v in box_t.tolist()]
@@ -288,6 +286,11 @@ class OpenVocabVisionSkill:
             x2 = float(np.clip(x2, x1 + 1.0, w))
             y2 = float(np.clip(y2, y1 + 1.0, h))
             bw, bh = x2 - x1, y2 - y1
+            if cat == "PED":
+                # Keep close/partially-occluded pedestrians (large bbox) down to 0.28 confidence
+                min_ped_score = 0.28 if (bh / max(1.0, float(h))) >= 0.14 else 0.34
+                if score < min_ped_score:
+                    continue
             if bw > 0.75 * w and cat != "VEH":
                 continue
 

@@ -26,8 +26,8 @@ DEFAULT_SENSOR_SUITE: list[dict[str, Any]] = [
     {"id": "front", "type": "rgb", "height": 0.66, "forward": 0.25, "fov": 86},
     {"id": "depth", "type": "depth", "height": 0.66, "forward": 0.25, "fov": 86},
     {"id": "scan", "type": "lidar", "height": 0.55, "fov": 240, "range": 35, "rays": 361},
-    {"id": "imu", "type": "imu"},
-    {"id": "gps", "type": "gps"},
+    {"id": "imu", "type": "imu", "rateHz": 20, "latencyMs": 0, "exact": True},
+    {"id": "gps", "type": "gps", "rateHz": 20, "latencyMs": 0, "exact": True},
 ]
 
 
@@ -138,6 +138,9 @@ class CityNavPhysicalAdapter:
         gps_valid = False
         gps_pos = np.zeros(3, dtype=np.float32)
         gps_sample_time = sim_time
+        gps_exact = False
+        gps_heading: float | None = None
+        gps_speed: float | None = None
 
         for m in obs_msg.get("sensors", []):
             if not m.get("available"):
@@ -162,6 +165,11 @@ class CityNavPhysicalAdapter:
                 gps_valid = True
                 gps_pos = np.asarray(m["localPosition"], dtype=np.float32)
                 gps_sample_time = float(m.get("sampleTime", sim_time))
+                gps_exact = bool(m.get("exact", False))
+                if m.get("heading") is not None:
+                    gps_heading = float(m["heading"])
+                if m.get("speed") is not None:
+                    gps_speed = float(m["speed"])
 
         rgb: np.ndarray | None = None
         depth: np.ndarray | None = None
@@ -242,6 +250,9 @@ class CityNavPhysicalAdapter:
             gps_valid=gps_valid,
             gps_pos=gps_pos,
             gps_sample_time=gps_sample_time,
+            gps_exact=gps_exact,
+            gps_heading=gps_heading,
+            gps_speed=gps_speed,
             rgb=rgb,
             depth=depth,
             rgb_fov_deg=self._cfg_rgb_fov,

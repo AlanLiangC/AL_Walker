@@ -1,0 +1,274 @@
+"""Run external baselines through CityNav's synchronous physical-sensor adapter."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import ExitStack, contextmanager
+from dataclasses import asdict
+from fractions import Fraction
+import json
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+
+from nav_baselines.classic import ROOT, DynamicWindow, ModelPredictivePathIntegral, Orca, PurePursuit
+from nav_baselines.pointgoal import POINT_GOAL_MODELS, PointGoalNavigation, checkpoint_path
+from nav_baselines.xnavdp import EMBODIMENTS, NAVDP_CHECKPOINT, NAVDP_FPS, XNavDP
+from nav_cap.adapters.citynav_adapter import DEFAULT_SENSOR_SUITE, CityNavPhysicalAdapter
+from nav_cap.eval.metrics import EpisodeResult, aggregate_results
+from nav_cap.harness.policy_engine import load_config
+from nav_cap.harness.safety_shield import SafetyShield
+from nav_cap.perception.pipeline import PerceptionPipeline
+
+
+IMAGE_GOAL_METHODS = ("gnm", "vint", "nomad")
+POINT_GOAL_RATES = {
+    **{method: model.fps for method, model in POINT_GOAL_MODELS.items()},
+    "x-navdp": NAVDP_FPS,
+    "socialnav": 1,
+    "navgpt3-vla": 1,
+}
+METHODS = ("pure-pursuit", "dwa", "orca", "mppi", "vlm-waypoints", *IMAGE_GOAL_METHODS, *POINT_GOAL_RATES)
+
+
+def build_policy(args, sources, obs, seed):
+    if args.policy == "pure-pursuit":
+        return PurePursuit()
+    if args.policy == "dwa":
+        return DynamicWindow(sources, obs.step_dt)
+    if args.policy == "orca":
+        return Orca()
+    if args.policy == "mppi":
+        return ModelPredictivePathIntegral(sources, obs.step_dt, seed)
+    if args.policy == "vlm-waypoints":
+        from nav_baselines.vlm import VlmWaypoints
+
+        return VlmWaypoints(args.vlm_url, args.vlm_model)
+    if args.policy in POINT_GOAL_MODELS:
+        return PointGoalNavigation(args.policy, args.runtime, args.device, obs.step_dt)
+    if args.policy == "x-navdp":
+        return XNavDP(args.runtime, args.device, seed, args.robot, obs)
+    if args.policy == "socialnav":
+        from nav_baselines.socialnav import SocialNavigation
+
+        return SocialNavigation(args.runtime, args.device, seed)
+    if args.policy == "navgpt3-vla":
+        from nav_baselines.navgpt3 import NavGPTNavigation, route_instruction
+
+        return NavGPTNavigation(args.runtime, args.device, seed, args.instruction or route_instruction(obs.route))
+
+    from nav_baselines.visual import VisualNavigation
+
+    return VisualNavigation(args.policy, args.runtime, args.goal_image, args.device, seed)
+
+
+def write_json(path, data):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
+    temp.replace(path)
+
+
+@contextmanager
+def record_rgb(path, rgb, ticks):
+    import av
+
+    if rgb is None:
+        raise RuntimeError("RGB recording requires a rendered observation")
+    partial = path.with_suffix(".part.mp4")
+    with av.open(str(partial), "w", options={"movflags": "+faststart"}) as video:
+        stream = video.add_stream("libx264", rate=Fraction(20, ticks), options={"preset": "ultrafast", "crf": "22"})
+        stream.width, stream.height = rgb.shape[1], rgb.shape[0]
+        stream.pix_fmt = "yuv420p"
+        stream.codec_context.thread_count = 1
+
+        def append(frame):
+            for packet in stream.encode(av.VideoFrame.from_ndarray(frame, format="rgb24")):
+                video.mux(packet)
+
+        try:
+            yield append
+        finally:
+            for packet in stream.encode():
+                video.mux(packet)
+    partial.replace(path)
+
+
+def run_episode(args, episode, seed, directory):
+    directory.mkdir(parents=True, exist_ok=False)
+    params = load_config()
+    params["open_vocab_vision"] = {"enabled": False}
+    params["rare_vlm"] = {"enabled": False}
+    perception = PerceptionPipeline(params)
+    shield = SafetyShield(params["shield"]) if args.shield else None
+    # The working adapter can expose exact GPS. Use the delayed/noisy sensor profile for this suite.
+    sensors = [dict(s) if s["type"] not in {"imu", "gps"} else {"id": s["id"], "type": s["type"]}
+               for s in DEFAULT_SENSOR_SUITE]
+    times_ms = []
+    path_length = 0.0
+    prev_xy = None
+    last_action = None
+    start = time.perf_counter()
+    with ExitStack() as stack:
+        env = stack.enter_context(CityNavPhysicalAdapter(
+            episode=episode, robot=args.robot, endpoint=args.endpoint, ticks=args.ticks, sensors=sensors,
+        ))
+        obs, info = env.reset(seed=seed)
+        policy = build_policy(args, args.runtime / "src", obs, seed)
+        if hasattr(policy, "close"):
+            stack.callback(policy.close)
+        trace = stack.enter_context((directory / "trace.jsonl").open("w", encoding="utf-8"))
+        if env.last_rgb_jpeg:
+            (directory / "start.jpg").write_bytes(env.last_rgb_jpeg)
+        append_frame = None
+        if args.record_video:
+            append_frame = stack.enter_context(record_rgb(directory / "rgb.mp4", obs.rgb, args.ticks))
+            append_frame(obs.rgb)
+        length = float(np.linalg.norm(np.diff(obs.route, axis=0), axis=1).sum())
+        done = False
+        for step in range(args.max_steps):
+            if obs.gps_exact:
+                raise RuntimeError("Expected ordinary GPS profile")
+            t0 = time.perf_counter()
+            world = perception.process(obs, last_action=last_action)
+            action = policy.act(world, obs)
+            if shield is not None:
+                action = shield.filter(action, world)
+            times_ms.append((time.perf_counter() - t0) * 1000)
+            xy = (world.ego.x, world.ego.z)
+            if prev_xy is not None:
+                path_length += float(np.hypot(xy[0] - prev_xy[0], xy[1] - prev_xy[1]))
+            prev_xy = xy
+            row = {"step": step, "time_s": obs.sim_time, "position_est_xz": xy, "yaw": world.ego.yaw,
+                   "remaining_m": world.goal.remaining_route_m, "action": asdict(action)}
+            prediction = getattr(policy, "last_prediction", None)
+            if prediction is not None:
+                row["point_goal_prediction"] = prediction
+            trace.write(json.dumps(row, allow_nan=False) + "\n")
+            obs, _, term, trunc, info = env.step(action.throttle, action.turn, action.brake)
+            if append_frame is not None:
+                append_frame(obs.rgb)
+            last_action = action
+            done = term or trunc
+            if done:
+                break
+        if env.last_rgb_jpeg:
+            (directory / "end.jpg").write_bytes(env.last_rgb_jpeg)
+        decisions = getattr(policy, "decisions", [])
+        if decisions:
+            write_json(directory / "decisions.json", decisions)
+
+    events = info["events"]
+    social = info.get("social", {})
+    critical = sum(bool(event["critical"]) for event in events)
+    success = info["status"] == "success" and critical == 0
+    reason = info.get("reason") or info.get("trainingTermination") or "step-limit"
+    result = EpisodeResult(
+        episode_id=episode, robot_id=args.robot, mode=args.policy, status=info["status"], reason=reason,
+        success=success, score=float(info["score"]), sim_time_s=info["simTick"] * 0.05, steps=len(times_ms),
+        spl=round(length / max(length, path_length, 1e-6), 4) if success else 0.0,
+        critical_violations=critical, violation_counts=dict(Counter(event["code"] for event in events)),
+        personal_space_ps=social.get("personalSpacePersonSeconds", 0.0), group_intrusions=social.get("groupIntrusions", 0),
+        near_misses=social.get("nearMisses", 0), pedestrian_contacts=social.get("pedestrianContacts", 0),
+        min_clearance_m=social.get("minimumSurfaceClearance"), min_ttc_s=social.get("minimumTtc"),
+        mean_abs_accel=social.get("meanAbsoluteAcceleration", 0.0), mean_abs_jerk=social.get("meanAbsoluteJerk", 0.0),
+        mean_step_ms=round(float(np.mean(times_ms)), 2), p95_step_ms=round(float(np.percentile(times_ms, 95)), 2),
+        vlm_calls=len(decisions), vlm_call_rate_pct=100 * len(decisions) / len(times_ms),
+    )
+    payload = {
+        "result": result.to_dict(), "seed": seed, "shield": args.shield,
+        "sensor_profile": "ordinary GPS/IMU, simulator LiDAR or synchronous CARLA LiDAR",
+        "render_method": env.method if args.endpoint else None, "wall_s": round(time.perf_counter() - start, 2),
+        "completed": done, "events": events, "checkpoint_progress": info.get("checkpointProgress"),
+        "goal_images": [str(p) for p in args.goal_image],
+    }
+    if args.policy in POINT_GOAL_RATES:
+        payload["point_goal_model"] = policy.metadata
+    if args.record_video:
+        payload["rgb_video"] = "rgb.mp4"
+    write_json(directory / "result.json", payload)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--policy", choices=METHODS, required=True)
+    parser.add_argument("--episodes", default="native-02-e02", help="Comma-separated Episode IDs")
+    parser.add_argument("--robot", choices=("go2", "b2", "g1"), default="go2")
+    parser.add_argument("--endpoint", help="CityNav render service URL, omitted for simulated LiDAR only")
+    parser.add_argument("--ticks", type=int, default=2)
+    parser.add_argument("--seed", type=int, help="Override the manifest seed")
+    parser.add_argument("--max-steps", type=int, default=8000)
+    parser.add_argument("--shield", action="store_true", help="Apply the shared CoaP safety filter to all actions")
+    parser.add_argument("--record-video", action="store_true", help="Save synchronized RGB as an MP4 per episode")
+    eden_root = Path(os.environ.get("CITYNAV_EDEN_ROOT", ROOT / ".eden"))
+    parser.add_argument("--runtime", type=Path, default=eden_root / "baselines")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--vlm-url", default="http://127.0.0.1:8000/v1")
+    parser.add_argument("--vlm-model", default="citynav-qwen-vl")
+    parser.add_argument("--goal-image", type=Path, action="append", default=[], help="Ordered ImageGoal references")
+    parser.add_argument("--instruction", help="English route instruction for navgpt3-vla")
+    parser.add_argument("--device", default="cpu", help="Inference device for learned goal-conditioned policies")
+    args = parser.parse_args()
+    if args.max_steps < 1 or not 1 <= args.ticks <= 20:
+        parser.error("--max-steps must be positive and --ticks must be 1–20")
+    if args.record_video and not args.endpoint:
+        parser.error("--record-video requires a render --endpoint")
+    if args.policy in (*IMAGE_GOAL_METHODS, "vlm-waypoints", *POINT_GOAL_RATES) and not args.endpoint:
+        parser.error("This policy requires a render --endpoint")
+    if args.policy in IMAGE_GOAL_METHODS and not args.goal_image:
+        parser.error("An ImageGoal policy requires at least one --goal-image")
+    if args.policy in IMAGE_GOAL_METHODS:
+        checkpoint = args.runtime / "checkpoints" / f"{args.policy}.pth"
+        if not checkpoint.is_file():
+            parser.error(f"Missing ImageGoal checkpoint {checkpoint}")
+    if args.policy in POINT_GOAL_MODELS:
+        checkpoint = checkpoint_path(args.runtime, args.policy)
+        if not checkpoint.is_file():
+            parser.error(f"Missing PointGoal checkpoint {checkpoint}. Run scripts/install_recent_nav_baselines.sh.")
+    if args.policy == "x-navdp":
+        if args.robot not in EMBODIMENTS:
+            parser.error("X-NavDP provides Go2 and G1 embodiments for CityNav")
+        checkpoint = args.runtime / "checkpoints" / NAVDP_CHECKPOINT
+        source = args.runtime / "src/NavDP/baselines/x-navdp/eval/src/policy_agent.py"
+        if not checkpoint.is_file() or not source.is_file():
+            parser.error("Install X-NavDP with scripts/install_recent_nav_baselines.sh --x-navdp.")
+    if args.policy in {"socialnav", "navgpt3-vla"}:
+        folder = "socialnav" if args.policy == "socialnav" else "navgpt3"
+        checkpoint = args.runtime / "checkpoints" / folder
+        index = checkpoint / "model.safetensors.index.json"
+        shards = set(json.loads(index.read_text())["weight_map"].values()) if index.is_file() else set()
+        if not shards or any(not (checkpoint / shard).is_file() for shard in shards):
+            parser.error(f"Incomplete model bundle at {checkpoint}. Run scripts/install_recommended_nav_baselines.sh {folder}.")
+        if not args.device.startswith("cuda"):
+            parser.error(f"{args.policy} needs a CUDA --device")
+    if args.policy in POINT_GOAL_RATES:
+        rate = POINT_GOAL_RATES[args.policy]
+        if 20 % (args.ticks * rate):
+            parser.error(f"{args.policy} needs RGB at {rate} Hz. Use --ticks 1.")
+    for path in args.goal_image:
+        if not path.is_file():
+            parser.error(f"Missing goal image {path}")
+    names = [name.strip() for name in args.episodes.split(",")]
+    if len(set(names)) != len(names) or any(not name for name in names):
+        parser.error("Use distinct, nonempty episode IDs")
+    if args.goal_image and len(names) != 1:
+        parser.error("Use one episode per ImageGoal reference set")
+    manifest = json.loads((ROOT / "benchmark/episodes.json").read_text())
+    catalog = {e["id"]: e for key in ("episodes", "challenges", "socialEpisodes") for e in manifest[key]}
+    unknown = set(names) - catalog.keys()
+    if unknown:
+        parser.error(f"Unknown benchmark episodes {sorted(unknown)}")
+    args.output.mkdir(parents=True, exist_ok=False)
+    results = []
+    for name in names:
+        seed = args.seed if args.seed is not None else catalog[name]["seed"]
+        result = run_episode(args, name, seed, args.output / name)
+        results.append(result)
+        print(f"{name} {result.reason} score={result.score} steps={result.steps}", flush=True)
+    write_json(args.output / "results.json", {"summary": aggregate_results(results), "episodes": [r.to_dict() for r in results]})
+
+
+if __name__ == "__main__":
+    main()

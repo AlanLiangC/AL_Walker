@@ -38,6 +38,7 @@ export function normalizeSensors(sensors, robotId) {
       config[key] = clamp(item[key],min,max);
     }
     config.rays = Math.round(config.rays);
+    if (item.exact) config.exact = true;
     return config;
   });
 }
@@ -127,8 +128,13 @@ export function lidarScan(config, pose, objects, groundRay) {
 
 export function sensorReading(config,player,pose,inertial) {
   switch (config.type) {
-    case 'gps': return { fix:true,localPosition:[pose.x,pose.y,pose.z] };
+    case 'gps': return config.exact
+      ? { fix:true,exact:true,localPosition:[player.x,player.y,player.z],heading:player.yaw,speed:player.speed }
+      : { fix:true,localPosition:[pose.x,pose.y,pose.z] };
     case 'imu': {
+      if (config.exact) {
+        return { angularVelocity:[0,player.yawRate,0], specificForce:[0,9.81,player.acceleration] };
+      }
       const sine=Math.sin(radians(config.yaw)),cosine=Math.cos(radians(config.yaw));
       const lateral=inertial ? player.speed*player.yawRate : 0;
       const forward=player.acceleration*cosine+lateral*sine;

@@ -110,7 +110,7 @@ try {
 
 ### 1. 启动服务
 
-在项目根目录按需打开以下终端（其中 UE5 渲染与网页测试台为必选，本地 vLLM 仅在使用 `CODE + RARE-VLM` 兜底或离线技能库进化时必选）：
+在项目根目录启动 UE5 渲染和网页测试台。CoaP 的 `CODE + RARE-VLM` 和离线技能进化使用 CoaP 的 vLLM 服务。NavHarness、VLM 航点和 ROAM 使用共享权重启动的 [基线 VLM 服务](docs/citynav_navigation_baselines.md#coap-studio-交互测试)。
 
 ```bash
 # 终端 1：启动 UE5 写实街景渲染服务（默认端口 8771，指定 GPU 0）
@@ -138,7 +138,7 @@ bash scripts/run_web_studio.sh --port 8790
 
 1. 确认页面右上角状态灯：`UE5 在线`（端口 `8771`）、`WS 在线`，启用 `Rare-VLM` 时需同时看到 `vLLM 在线`（端口 `8000`）。
 2. 在右侧控制栏选择场景分组（推荐「UE5 原生写实 · 社交导航」，如 `native-01-s01` / `native-01-s07`）、机型（`go2` / `b2` / `g1`），保持渲染模式为「UE5 实时渲染」。
-3. 选择推理模式：
+3. 在「导航方法」按输入和控制方式选择策略。CoaP 提供两种模式：
    - **`100% CODE-ONLY`**：纯 Python 高频闭环（0 VLM 介入、单步约 8–10 ms）。
    - **`CODE + RARE-VLM`**：快回路保持纯代码，仅在路口歧义/未知围挡/长时间卡滞时低频异步调用本地 vLLM（< 2% 帧）。
 4. 点击 **「▶ 加载并运行」**（也可用「⏭ 单步推进」逐帧观察）：
@@ -146,6 +146,8 @@ bash scripts/run_web_studio.sh --port 8790
    - **右上视口**：实时查看 2D LiDAR 点云、导航骨干流形、**光滑候选轨迹簇（Smooth Trajectory Lattice）与最优高亮弧线**、240° 抗闪烁多模态动态跟踪（白圈标识视觉确认目标）与涌现社交群组凸包。
    - **底部工作台**：可实时查看当前激活的纯代码技能源码与下发参数；切到 **「技能库浏览与 AST 热编辑」** 可直接修改技能代码并经 AST 安全白名单校验后热加载生效。
    - **右侧滑块与看板**：可在线微调 `v_max_scale`、`k_tangent`、`k_boundary`、`w_vortex`、`social_radius`，实时观察安全得分、个人空间侵入、群组穿插与违规事件流。
+
+外部方法共用 RGB 与 LiDAR/BEV 视口。画面叠加局部点目标、候选轨迹、模型输出和执行航点，底部面板显示语言指令、模型返回的决策摘要、工具调用和各方法的原始输出。图像目标方法支持上传有序参考图。ROAM 可在当前画面生成三层语义热图。方法范围、快速评测与记录下载见 [CoaP Studio 交互测试](docs/citynav_navigation_baselines.md#coap-studio-交互测试)。
 
 ### 4. 命令行批量评测与离线技能库进化
 
@@ -166,5 +168,22 @@ export PYTHONPATH="$CITYNAV_EDEN_ROOT/social/python:$PYTHONPATH:."
 # 运行框架核心与网页端自动化测试
 "$EDEN_PY" -m unittest tests/test_nav_cap_core.py tests/test_web_studio.py -v
 ```
+
+### 5. 运行外部导航基线
+
+使用上面的原生渲染服务批量运行点目标模型，每个 Episode 保存结果、轨迹和第一视角 MP4。完整推荐清单及各方法的实际部署状态见 [2026 年推荐方法](docs/citynav_navigation_baselines.md#2026-年推荐的七种方法)。
+
+```bash
+bash scripts/install_recent_nav_baselines.sh --cuda --x-navdp
+bash scripts/run_recent_nav_baselines.sh --x-navdp --episodes native-02-e02 \
+  --worker http://127.0.0.1:8771,cuda:0 --output .eden/baselines/runs/commute
+
+bash scripts/install_recommended_nav_baselines.sh socialnav
+bash scripts/run_nav_baselines.sh --policy socialnav --episodes native-02-e02 \
+  --endpoint http://127.0.0.1:8771 --device cuda:0 --ticks 1 --record-video \
+  --output .eden/baselines/runs/socialnav
+```
+
+部署参数、多 GPU 并行方式、ROAM 语义组件和完整 Episode 验收见 [CityNav 导航基线](docs/citynav_navigation_baselines.md)。
 
 更多技术资料见 [历史渲染与闭环测试](task/02-rendered-loop.md)、[合成布局 UE5 实现](task/03-urban-rebuild.md)、[框架设计思想](task/07-coap.md) 和 [素材来源及许可](assets/visual/NOTICE.md)。
