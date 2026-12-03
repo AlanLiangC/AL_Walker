@@ -219,6 +219,7 @@ class LiveNavSession:
         self.clock_mode = "step-locked"
         self.exact_pose = True
         self.terminate_on_critical = False
+        self.eval_track = "auto"
         self.options: dict[str, Any] = {}
         self.baseline: BaselineProcess | None = None
         self.last_frame: dict[str, Any] | None = None
@@ -301,6 +302,7 @@ class LiveNavSession:
             ticks=self.ticks,
             sensors=sensors,
             terminate_on_critical=self.terminate_on_critical,
+            eval_track=None if self.eval_track == "auto" else self.eval_track,
         )
         self.agent.reset()
         self.agent.set_mode(self.mode)
@@ -434,9 +436,12 @@ class LiveNavSession:
         sim_t = float(tele.get("sim_time", 0.0))
         steps_n = max(1, self.step_idx)
         ep_meta = self._ep_meta.get(self.episode_id, {}) if hasattr(self, "_ep_meta") else {}
-        g_level = self.info.get("guidanceLevel") or ep_meta.get("guidanceLevel", "precise")
-        c_width = float(self.info.get("corridorWidthM") or ep_meta.get("corridorWidthM") or (9.5 if g_level == "waypoint-only" else 6.5 if g_level == "coarse" else 1.8))
-        g_hint = self.info.get("guidanceHint") or ep_meta.get("guidanceHint")
+        g_level = getattr(self.obs, "guidance_level", None) or self.info.get("guidanceLevel") or ep_meta.get("guidanceLevel", "precise")
+        e_track = getattr(self.obs, "eval_track", None) or ("track-a" if g_level == "waypoint-only" else "track-b" if g_level == "coarse" else "track-c")
+        c_width = float(getattr(self.obs, "corridor_width_m", 0.0) or self.info.get("corridorWidthM") or ep_meta.get("corridorWidthM") or (9.0 if e_track == "track-a" else 6.5 if e_track == "track-b" else 1.8))
+        g_hint = getattr(self.env, "guidance_hint", None) or self.info.get("guidanceHint") or ep_meta.get("guidanceHint")
+        raw_macro = getattr(self.obs, "macro_waypoints", None)
+        macro_wps = raw_macro.round(2).tolist() if raw_macro is not None and len(raw_macro) else []
         return {
             "type": "frame",
             "episode_id": self.episode_id,
@@ -446,9 +451,12 @@ class LiveNavSession:
             "clock_mode": self.clock_mode,
             "exact_pose": self.exact_pose,
             "terminate_on_critical": self.terminate_on_critical,
+            "eval_track_req": self.eval_track,
+            "eval_track": e_track,
             "guidance_level": g_level,
             "corridor_width_m": c_width,
             "guidance_hint": g_hint,
+            "macro_waypoints": macro_wps,
             **({"district_map": self.env.district_map} if (self.step_idx == 0 and self.env is not None and self.env.district_map) else {}),
             "rendered": self.last_rgb_b64 is not None,
             "running": self.running,
@@ -531,6 +539,7 @@ class CoaPWebServer:
                 "familyName": e.get("familyName", ""),
                 "difficulty": e.get("difficulty", "medium"),
                 "guidanceLevel": e.get("guidanceLevel", "precise"),
+                "evalTrack": e.get("evalTrack") or ("track-a" if e.get("guidanceLevel") == "waypoint-only" else "track-b" if e.get("guidanceLevel") == "coarse" else "track-c"),
                 "clutterLevel": e.get("clutterLevel", "moderate"),
                 "category": e.get("category", "standard"),
                 "domain": e.get("domain", "outdoor"),
@@ -765,13 +774,16 @@ class CoaPWebServer:
                             session.clock_mode = "realtime" if cmd.get("clock_mode") == "realtime" else "step-locked"
                             session.exact_pose = bool(cmd.get("exact_pose", True))
                             session.terminate_on_critical = bool(cmd.get("terminate_on_critical", False))
+                            req_track = str(cmd.get("eval_track", "auto"))
+                            session.eval_track = req_track if req_track in {"auto", "track-a", "track-b", "track-c"} else "auto"
                             session.options = {"instruction": str(cmd.get("instruction", ""))[:2000],
                                                "goal_images": cmd.get("goal_images", []),
                                                "shield": bool(cmd.get("shield", False)),
                                                "video": bool(cmd.get("video", False)) and session.use_render,
                                                "clock_mode": session.clock_mode,
                                                "exact_pose": session.exact_pose,
-                                               "terminate_on_critical": session.terminate_on_critical}
+                                               "terminate_on_critical": session.terminate_on_critical,
+                                               "eval_track": session.eval_track}
                             frame = await asyncio.to_thread(session._open_env_sync, _thread_progress)
                             session.running = bool(cmd.get("auto_start")) and METHODS[mode].kind == "drive"
                             frame["running"] = session.running

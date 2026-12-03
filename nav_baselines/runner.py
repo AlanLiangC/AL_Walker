@@ -57,7 +57,10 @@ def build_policy(args, sources, obs, seed):
     if args.policy == "navgpt3-vla":
         from nav_baselines.navgpt3 import NavGPTNavigation, route_instruction
 
-        return NavGPTNavigation(args.runtime, args.device, seed, args.instruction or route_instruction(obs.route))
+        return NavGPTNavigation(
+            args.runtime, args.device, seed,
+            args.instruction or route_instruction(obs.route, macro_waypoints=obs.macro_waypoints, eval_track=obs.eval_track),
+        )
 
     from nav_baselines.visual import VisualNavigation
 
@@ -131,10 +134,13 @@ def run_episode(args, episode, seed, directory):
     prev_xy = None
     last_action = None
     start = time.perf_counter()
+    track_override = getattr(args, "track", "auto")
+    if track_override == "auto":
+        track_override = None
     with ExitStack() as stack:
         env = stack.enter_context(CityNavPhysicalAdapter(
             episode=episode, robot=args.robot, endpoint=args.endpoint, ticks=args.ticks,
-            sensors=sensors, native_sensors=need_native_sensors,
+            sensors=sensors, native_sensors=need_native_sensors, eval_track=track_override,
         ))
         obs, info = env.reset(seed=seed)
         policy = build_policy(args, args.runtime / "src", obs, seed)
@@ -223,6 +229,8 @@ def run_episode(args, episode, seed, directory):
     )
     payload = {
         "result": result.to_dict(), "seed": seed, "shield": args.shield,
+        "eval_track": obs.eval_track, "guidance_level": obs.guidance_level,
+        "corridor_width_m": obs.corridor_width_m,
         "clock_mode": clock_mode, "delay_ticks_total": delay_ticks_total,
         "sensor_profile": (
             "exact RTK GPS/IMU, simulator LiDAR or synchronous CARLA sensors"
@@ -251,6 +259,8 @@ def main():
     parser.add_argument("--seed", type=int, help="Override the manifest seed")
     parser.add_argument("--max-steps", type=int, default=8000)
     parser.add_argument("--shield", action="store_true", help="Apply the shared CoaP safety filter to all actions")
+    parser.add_argument("--track", choices=("auto", "track-a", "track-b", "track-c"), default="auto",
+                        help="Fair Evaluation Protocol track override (auto=episode default, track-a=Macro Point-Goal, track-b=BEV Map+Inst, track-c=Precise Social)")
     parser.add_argument("--clock-mode", choices=("step-locked", "realtime"), default="step-locked",
                         help="step-locked waits for policy inference; realtime advances world during inference latency")
     parser.add_argument("--exact-pose", action="store_true", help="Use exact RTK GPS/IMU parity with CoaP")

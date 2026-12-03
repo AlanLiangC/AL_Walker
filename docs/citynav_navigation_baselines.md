@@ -8,6 +8,16 @@
 
 所有闭环基线均通过 `CityNavPhysicalAdapter` 读取纯物理传感器观测，并输出仿真器标准控制指令 `(throttle ∈ [-1, 1], turn ∈ [-1, 1], brake ∈ {True, False})`。内部违规事件与安全分只进入评测记录，绝不泄露给任何策略。
 
+### 0. Track A / B / C 公平评测协议（`--track auto|track-a|track-b|track-c`）
+
+全部 20 项导航方法（经典控制、点目标神经网络、图像目标、VLM/VLA/工具智能体与 CoaP）均已统一接入 **Track A / B / C 三轨公平评测协议**（Web Studio `#sel-track` 下拉框及 CLI 参数 `--track`）：
+
+| 赛道 (`--track`) | 引导类型 | 策略可见导航输入 | 公平性与适用对象 |
+| --- | :---: | --- | --- |
+| **Track A (`track-a`)** | `waypoint-only` (`9.0 m`) | 稀疏**合法街角** `macro_waypoints`（22–45 m 间隔，严格位于机动车道矩形之外） | **点目标 & 真机部署主赛道**：`route_target(..., max_macro_horizon)` 直接指向合法街角方向，彻底消除旧版车行道中轴点对 `FlowPilot`/`X-NavDP`/`CityWalker`/`MBRA`/`S2E-BC`/`DWA`/`ORCA` 的无辜 `jaywalk` 惩罚 |
+| **Track B (`track-b`)** | `coarse` (`6.5 m`) | 街区宽走廊 + 零真值 `256×256` 静态公开 OSM 风格 BEV 瓦片 `obs.public_map_rgb` + 自然街区指令 `guidance_hint` + 合法街角点 | **地图条件理解赛道**：`vlm-waypoints` 自动附加 `public_map_rgb` 作为多模态第二输入图，`navharness` 通过 `get_map` 返回 `public_bev_map`，`navgpt3-vla` 基于 `macro_waypoints` 生成街区级指令，`CoaP` 启用 U 型平底走廊自主选道 |
+| **Track C (`track-c`)** | `precise` (`1.8 m`) | 精准人行道与斑马线参考折线 | **纯社交与交规控车对照组**：剥离寻路歧义，隔离比较人群避让、交规合规与运动平滑度 |
+
 ### 1. 仿真时钟模式（`step-locked` vs `realtime`）
 
 测评平台提供两种严格区分的仿真时钟模式（Web Studio 下拉框「仿真时钟模式」及 CLI 参数 `--clock-mode`）：
@@ -149,14 +159,14 @@ bash scripts/install_recent_nav_baselines.sh --cuda --x-navdp --roam
 bash scripts/install_recommended_nav_baselines.sh socialnav navharness navgpt3 roam-san
 ```
 
-### 2. 单策略与批量运行（支持 `--clock-mode` 与 `--exact-pose`）
+### 2. 单策略与批量运行（支持 `--track`、`--clock-mode` 与 `--exact-pose`）
 
 ```bash
-# 示例 1：等待决策时钟 + RTK 精确位姿评测 FlowPilot（RGB-only 34 Hz 加速）
-bash scripts/run_nav_baselines.sh --policy flowpilot --episodes native-02-e02 \
-  --endpoint http://127.0.0.1:8771 --device cuda:2 --ticks 1 \
+# 示例 1：Track A（合法宏观航点）+ 等待决策时钟 + RTK 精确位姿评测 FlowPilot（RGB-only 34 Hz 加速）
+bash scripts/run_nav_baselines.sh --policy flowpilot --episodes native-04-s01 \
+  --endpoint http://127.0.0.1:8771 --device cuda:2 --ticks 1 --track track-a \
   --clock-mode step-locked --exact-pose --record-video \
-  --output .eden/baselines/runs/flowpilot-rtk
+  --output .eden/baselines/runs/flowpilot-track-a
 
 # 示例 2：真实同步时钟评测 NavGPT-3 VLA（将 4B VLA 推理耗时计入仿真推进）
 bash scripts/run_nav_baselines.sh --policy navgpt3-vla --episodes native-01-s10 \
@@ -226,7 +236,27 @@ bash scripts/run_roam_semantics.sh \
 | `navharness` | PASS | `instruction`、`goal_xz`、`request` 工具流与局部 LiDAR 地图 |
 | `roam` | PASS | `risk`、`steppable`、`preferred_area` 三层稠密热图 + 语义标签 |
 
-### 3. 历史整集基线验收存档
+### 3. 2026-12-03 Track A / B / C 公平评测协议同场景配对实测
+
+1. **全 15 类城市布局 30 验证集 × 3 赛道 × 4 策略（360 次无渲染配对，数据见 [paired_30val_4policies.json](../.eden/results/nav_cap/track_protocol/paired_30val_4policies.json)）**：
+
+| 策略 | Track A（合法街角点目标）Safe / 分 / Jaywalk | Track B（BEV走廊+静态图）Safe / 分 / Jaywalk / PubMap | Track C（精准社交控制）Safe / 分 / Jaywalk |
+| --- | :---: | :---: | :---: |
+| `pure-pursuit` | `2/30` · `76.67` · **`1`** | `2/30` · `77.13` · `0` · `30/30` | `4/30` · `75.53` · `0` |
+| `dwa` | **`5/30`** · `87.40` · **`1`** | `3/30` · `87.53` · `2` · `30/30` | `2/30` · `90.40` · `2` |
+| `orca` | `4/30` · `85.33` · `6` | `2/30` · `82.67` · `10` · `30/30` | `4/30` · `87.80` · `0` |
+| **`coap` (`code-only`)** | **`5/30`** · `84.40` · **`2`** | **`3/30`** · `85.07` · `7` · `30/30` | **`6/30`** · `85.07` · **`0`** |
+
+2. **Live Rendered RGB-D 实景 Track A vs Track C 配对实测（`http://127.0.0.1:8771` · GPU 2 外置基线 / GPU 3 CoaP GDINO · RTK 位姿 · `native-04-s01` + `boulevard-07-e03`）**：
+
+| 策略 | `native-04-s01` (CARLA) Track A vs Track C | `boulevard-07-e03` (UE5) Track A vs Track C | 协议公平性结论 |
+| --- | --- | --- | --- |
+| `flowpilot` (20 Hz RGB) | `A: 82.0 (526步, 边界)` vs `C: 82.0 (527步, 边界)` | `A: 78.0 (1314步, 红灯)` vs `C: 78.0 (1325步, 红灯)` | **0 次乱穿**，Track A 与 Track C 步数与表现几乎完全对齐 |
+| `citywalker` (5 Hz RGB) | `A: 76.0 (293步, 乱穿)` vs `C: 82.0 (346步, 边界)` | **`A: 100.0 (600步, 0违规)` vs `C: 100.0 (600步, 0违规)`** | 大道场景 Track A/C 均零违规 |
+| `x-navdp` (5 Hz RGB-D) | `A: 82.0 (150步, 边界)` vs `C: 82.0 (508步, 边界)` | `A: 82.0 (155步, 路灯)` vs `C: 82.0 (155步, 路灯)` | **0 次乱穿**，UE5 街区深度推理与 Track A 兼容一致 |
+| **`coap` (10 Hz RGB-D+LiDAR)** | **`A: ✅ 到达 (88.0, 796步, 0严重违规)`** vs **`C: ✅ 到达 (88.0, 886步, 0严重违规)`** | **`A: 100.0 (0严重违规)`** vs **`C: 90.0 (0严重违规)`** | **唯一在实景 Track A/C 均达成零严重违规安全到达的策略**，且 Track A U 型走廊更快 |
+
+### 4. 历史整集基线验收存档
 
 - 原生渲染 `native-02-e02`（普通 GPS/IMU、严规即停、护盾关闭）五项点目标基线整集记录见 [deploy-20261202/results.json](../.eden/baselines/deploy-20261202/results.json)（MBRA 34.55 s 到达、安全分 100、SPL 0.9538；其余 4 项分别在 7.2–20.3 s 触碰场景边界或行人）。
 - 2026 推荐七项方法接入范围、轨迹与视频索引见 [rollout-20261202/results.json](../.eden/baselines/rollout-20261202/results.json)。

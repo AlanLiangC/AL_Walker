@@ -18,8 +18,36 @@ def relative(ego, dx, dz):
     return sine * dx - cosine * dz, -cosine * dx - sine * dz
 
 
-def route_target(world: WorldState, lookahead: float = 1.8, *, clamp_corner: bool = True) -> tuple[float, float]:
+def route_target(
+    world: WorldState,
+    lookahead: float = 1.8,
+    *,
+    clamp_corner: bool = True,
+    max_macro_horizon: float | None = None,
+) -> tuple[float, float]:
+    """Fair Track-aware local target extraction for ALL navigation baselines.
+
+    - Track C (`precise`): exact corner-clamped point along the reference sidewalk polyline.
+    - Track A (`track-a`, Macro Point-Goal) & Track B (`track-b`, Map-Conditioned):
+      NEVER feeds an illegal road-centerline anchor! Instead aims cleanly toward the active
+      LEGAL sidewalk corner waypoint (`road.macro_goal_x/z`), projected to the policy's
+      native horizon `max_macro_horizon` while preserving exact bearing to the legal corner.
+    """
     ego = world.ego
+    eval_track = getattr(world.road, "eval_track", "track-c")
+    if eval_track in ("track-a", "track-b") and getattr(world.road, "macro_wp_count", 0) >= 2:
+        if world.goal.checkpoints_remaining == 0 and world.goal.dist_m < max(lookahead, 3.0):
+            return relative(ego, world.goal.goal_x - ego.x, world.goal.goal_z - ego.z)
+        dx = float(world.road.macro_goal_x) - ego.x
+        dz = float(world.road.macro_goal_z) - ego.z
+        dist = math.hypot(dx, dz)
+        horizon = float(max_macro_horizon) if max_macro_horizon is not None else max(float(lookahead), 6.0)
+        if dist > horizon > 0.1:
+            scale = horizon / dist
+            dx *= scale
+            dz *= scale
+        return relative(ego, dx, dz)
+
     if world.goal.checkpoints_remaining == 0 and world.goal.dist_m < lookahead:
         return relative(ego, world.goal.goal_x - ego.x, world.goal.goal_z - ego.z)
     route = world.manifold_samples

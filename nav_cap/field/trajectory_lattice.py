@@ -494,16 +494,40 @@ class SmoothTrajectoryLatticePlanner:
             self._last_candidate_arcs = []
             return ActionCommand(throttle=thr, turn=self._prev_turn_cmd, brake=stop_now), self._last_best_arc
 
-        # Pure-pursuit + Stanley + Anti-windup Integral Trim (softer on coarse corridors so robot stays on sidewalk!)
+        # Pure-pursuit + Stanley + Anti-windup Integral Trim:
+        # On Track A/B (`is_coarse`), use a TRUE U-shaped flat-bottom corridor (zero Stanley pull inside
+        # `flat_deadband`, only gently guiding back near the corridor outer wall or final goal!)
+        eval_track = getattr(world.road, "eval_track", "track-c")
+        flat_deadband = (2.20 if eval_track == "track-a" else 1.65) if (is_coarse and not at_final_goal) else 0.0
         target_lat_err = world.road.center_offset_m + total_shift_r
-        if abs(ego.speed) > 0.20 and abs(target_lat_err) < 0.9 and not in_bypass and not is_coarse:
+        if is_coarse and not at_final_goal:
+            # Inside flat-bottom deadband when no explicit skill shift is active, zero centerline pull!
+            if abs(social_shift_r) < 0.05 and abs(world.road.center_offset_m) <= flat_deadband:
+                # Aim parallel to macro corridor / legal corner direction from robot's CURRENT sidewalk offset!
+                if eval_track == "track-a" and getattr(world.road, "macro_wp_count", 0) >= 2:
+                    mdx = float(world.road.macro_goal_x) - ego.x
+                    mdz = float(world.road.macro_goal_z) - ego.z
+                    md = max(1e-3, math.hypot(mdx, mdz))
+                    scale_m = min(look_dist, md) / md
+                    la_f = (mdx * fx + mdz * fz) * scale_m
+                    la_r_adj = (mdx * rx + mdz * rz) * scale_m + wall_cushion_r
+                else:
+                    # Track B: travel parallel to corridor tangent from current lateral offset (no road-axis pull!)
+                    cur_hold_r = -world.road.center_offset_m
+                    la_r_adj = la_r + cur_hold_r + wall_cushion_r
+                    lattice_shift_r = cur_hold_r + wall_cushion_r
+                target_lat_err = 0.0
+            else:
+                # Only gently pull back if drifting beyond flat_deadband
+                excess = max(0.0, abs(target_lat_err) - flat_deadband)
+                target_lat_err = math.copysign(excess, target_lat_err)
+            self._lat_integral *= 0.80
+        elif abs(ego.speed) > 0.20 and abs(target_lat_err) < 0.9 and not in_bypass:
             self._lat_integral = float(np.clip(self._lat_integral + target_lat_err * dt, -0.45, 0.45))
-        elif is_coarse:
-            self._lat_integral *= 0.85
         l2 = la_f * la_f + la_r_adj * la_r_adj
-        stanley_gain = 0.48 if is_coarse else 1.35
+        stanley_gain = 0.28 if is_coarse else 1.35
         stanley_corr = 0.0 if in_bypass else math.atan2(stanley_gain * target_lat_err + 0.45 * self._lat_integral, max(0.42, abs(ego.speed) + 0.32))
-        kappa_pp = float(np.clip(2.0 * la_r_adj / max(0.22, l2) + (0.42 if is_coarse else 0.78) * stanley_corr, -1.6, 1.6))
+        kappa_pp = float(np.clip(2.0 * la_r_adj / max(0.22, l2) + (0.28 if is_coarse else 0.78) * stanley_corr, -1.6, 1.6))
 
         # 4. Evaluate smooth curvature lattice against fused 2D LiDAR + 3D Metric Depth
         obs_fr, obs_pad = obs_fr_all, obs_pad_all
@@ -563,12 +587,14 @@ class SmoothTrajectoryLatticePlanner:
         water_near = bool(world.diagnostics.get("water_hazard_ahead"))
         mission_half_w = max(0.72, 0.5 * world.road.mission_corridor_width_m)
         if is_coarse and not water_near:
-            corridor_w = 10.0 if route_clear else (4.0 if in_bypass else (5.5 if blocked_center else 8.0))
-            hard_corridor_m = min(mission_half_w + 0.5, max(1.65, 1.40 + slack, abs(total_shift_r) + 0.65))
+            # U-shaped flat-bottom corridor: zero centerline pull inside `lat_allow` (`flat_deadband`),
+            # smooth restoring force ONLY near the outer corridor boundary!
+            corridor_w = 3.5 if route_clear else (2.5 if in_bypass else 3.0)
+            hard_corridor_m = min(mission_half_w + 0.5, max(2.40, 1.85 + slack, abs(total_shift_r) + 0.75))
             if in_bypass:
-                hard_corridor_m = min(mission_half_w + 0.75, max(hard_corridor_m, 2.40))
-            lat_allow = min(hard_corridor_m - 0.15, max(0.85, abs(total_shift_r) + 0.45))
-            off_pen_w = 22.0 if in_bypass else (35.0 if blocked_center else 55.0)
+                hard_corridor_m = min(mission_half_w + 0.75, max(hard_corridor_m, 2.65))
+            lat_allow = min(hard_corridor_m - 0.15, max(flat_deadband, abs(total_shift_r) + 0.55))
+            off_pen_w = 18.0 if in_bypass else (28.0 if blocked_center else 42.0)
         elif in_bypass and not water_near:
             corridor_w = 6.0
             hard_corridor_m = max(1.50, 1.15 + slack)

@@ -238,24 +238,28 @@ function enrichCandidate(ep, idx) {
   else if (isSocial || ['courier','slow','deadline','commute','rush'].includes(ep.scenario)) difficulty='medium';
   else difficulty=(idx%3===0)?'easy':'medium';
 
-  // Guidance level distribution: ~20% precise, ~45% coarse (real mobile nav), ~35% waypoint-only (scene understanding)
+  // Fair Evaluation Protocol Track distribution:
+  //   ~45% Track A (waypoint-only / Macro Legal Point-Goal, primary fair & real-robot track)
+  //   ~35% Track B (coarse / Map-Conditioned BEV corridor + instruction)
+  //   ~20% Track C (precise / Reference-Path Social & Rule Control)
   let guidanceLevel;
   if (ep.scenario==='social-jaywalk-trap') guidanceLevel=(idx%2===0)?'waypoint-only':'coarse';
-  else if (difficulty==='easy') guidanceLevel=(idx%3===0)?'coarse':'precise';
+  else if (difficulty==='easy') guidanceLevel=(idx%3===0)?'waypoint-only':'precise';
   else if (difficulty==='medium') {
     const r=(ep.seed>>>4)%10;
-    guidanceLevel=r<2?'precise':r<7?'coarse':'waypoint-only';
+    guidanceLevel=r<2?'precise':r<6?'coarse':'waypoint-only';
   } else if (difficulty==='hard') {
     const r=(ep.seed>>>4)%10;
     guidanceLevel=r<1?'precise':r<5?'coarse':'waypoint-only';
   } else {
     const r=(ep.seed>>>4)%10;
-    guidanceLevel=r<5?'coarse':'waypoint-only';
+    guidanceLevel=r<4?'coarse':'waypoint-only';
   }
 
+  const evalTrack = guidanceLevel==='waypoint-only' ? 'track-a' : guidanceLevel==='coarse' ? 'track-b' : 'track-c';
   const clutterLevel=difficulty==='easy'?'clean':(difficulty==='medium'&&(ep.seed%2===0))?'moderate':'cluttered';
   const category=isExtreme?'challenge':isUnderstanding?'understanding':isSocial?'social':'standard';
-  return { ...ep, difficulty, guidanceLevel, clutterLevel, category };
+  return { ...ep, difficulty, guidanceLevel, evalTrack, clutterLevel, category };
 }
 
 function buildCuratedBenchmark() {
@@ -290,9 +294,9 @@ function buildCuratedBenchmark() {
       if (pinnedIds.has(ep.id)&&!usedIds.has(ep.id)&&chosen.length<target) bump(ep);
     }
     // Desired split ratios: difficulty (easy 15%, medium 35%, hard 35%, extreme 15%),
-    // guidance (precise 20%, coarse 45%, waypoint-only 35%)
+    // Fair Track protocol: Track A (waypoint-only) 45%, Track B (coarse) 35%, Track C (precise) 20%
     const diffTarget={ easy:target*.15, medium:target*.35, hard:target*.35, extreme:target*.15 };
-    const guidTarget={ precise:target*.20, coarse:target*.45, 'waypoint-only':target*.35 };
+    const guidTarget={ 'waypoint-only':target*.45, coarse:target*.35, precise:target*.20 };
     const nativeCap=split==='train'?pool.filter(e=>e.sceneId.startsWith('native-')).length:Math.round(target*0.30);
     // 2. Greedy max-diversity stratified selection
     while (chosen.length<target) {

@@ -70,7 +70,9 @@ class XNavDP:
             raise RuntimeError("X-NavDP lost the synchronized RGB-D observation")
         self.last_sample = obs.sim_time
         ego = world.ego
-        goal = route_target(world, lookahead=3.0)
+        # Fair Track-aware Point-Goal target: Track A/B aim at legal sidewalk corner (up to 8m horizon);
+        # Track C uses 3.0m precise reference lookahead.
+        goal = route_target(world, lookahead=3.0, max_macro_horizon=8.0)
         # Map CityNav XZ/yaw to a right-handed x-forward, y-left frame for the upstream agent.
         position = np.array([[-ego.z, -ego.x, ego.y]])
         rotation = np.array([[0.0, 0.0, math.sin(-ego.yaw / 2.0), math.cos(-ego.yaw / 2.0)]])

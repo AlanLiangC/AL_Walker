@@ -144,6 +144,45 @@ class TestNavCapCore(unittest.TestCase):
             self.assertEqual(tele["vlm"]["vlm_calls"], 0)
             self.assertLess(tele["step_ms"], 35.0)
 
+    def test_track_abc_fair_evaluation_protocol(self):
+        from nav_baselines.classic import route_target
+        from nav_cap.adapters.citynav_adapter import CityNavPhysicalAdapter
+        from nav_cap.harness.policy_engine import load_config
+        from nav_cap.perception.pipeline import PerceptionPipeline
+
+        for trk, exp_gl, expect_pub_map in (
+            ("track-a", "waypoint-only", False),
+            ("track-b", "coarse", True),
+            ("track-c", "precise", False),
+        ):
+            with CityNavPhysicalAdapter(
+                episode="boulevard-07-e03",
+                robot="go2",
+                endpoint=None,
+                ticks=2,
+                eval_track=trk,
+            ) as env:
+                obs, _ = env.reset(seed=0)
+                self.assertEqual(obs.eval_track, trk)
+                self.assertEqual(obs.guidance_level, exp_gl)
+                self.assertGreaterEqual(len(obs.macro_waypoints), 2)
+                if expect_pub_map:
+                    self.assertIsNotNone(obs.public_map_rgb)
+                    self.assertEqual(obs.public_map_rgb.shape, (256, 256, 3))
+                else:
+                    self.assertIsNone(obs.public_map_rgb)
+
+                params = load_config()
+                params["open_vocab_vision"] = {"enabled": False}
+                params["rare_vlm"] = {"enabled": False}
+                pipe = PerceptionPipeline(params)
+                pipe.reset()
+                world = pipe.process(obs)
+                self.assertEqual(world.road.eval_track, trk)
+                tgt = route_target(world, lookahead=3.0, max_macro_horizon=8.0)
+                self.assertEqual(len(tgt), 2)
+                self.assertGreater(math.hypot(tgt[0], tgt[1]), 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

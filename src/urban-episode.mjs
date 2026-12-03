@@ -1,6 +1,6 @@
 import { OPEN_SPEED } from './rules.mjs';
 import { areaDistance, contains } from './math.mjs';
-import { buildNaturalGuidance, degradeRoute } from './navigation.mjs';
+import { buildNaturalGuidance, degradeRoute, evalTrackFromGuidance, extractLegalMacroWaypoints, guidanceFromEvalTrack } from './navigation.mjs';
 import { benchmarkVersion, challengeVersion, findEpisode, nativeExtendedRoutes, scenarios } from './scene-families.mjs';
 import { getUrbanScene } from './urban-scene.mjs';
 import { trafficThreat, urbanSignal, urbanTraffic } from './urban-traffic.mjs';
@@ -83,7 +83,7 @@ function chooseChallengeRoute(layout,episode,scenario) {
   return ranked[episode.seed%Math.min(3,ranked.length)];
 }
 
-export function urbanEpisode(episodeId,seedOverride) {
+export function urbanEpisode(episodeId,seedOverride,evalTrackOverride=null) {
   const episode=findEpisode(episodeId);
   if (!episode) throw new RangeError('未知 Episode '+episodeId);
   const layout=getUrbanScene(episode.sceneId);
@@ -105,22 +105,29 @@ export function urbanEpisode(episodeId,seedOverride) {
   }
   const seed=seedOverride??episode.seed;
   const phase=(seed%97)/5+(episode.scenario==='staggered'?9:0);
-  const guidanceLevel=episode.guidanceLevel??'precise';
-  const corridorWidthM=guidanceLevel==='waypoint-only'?9.5:guidanceLevel==='coarse'?6.5:1.8;
+  const validTracks=new Set(['track-a','track-b','track-c']);
+  const guidanceLevel=(evalTrackOverride&&validTracks.has(evalTrackOverride))
+    ? guidanceFromEvalTrack(evalTrackOverride)
+    : (episode.guidanceLevel??'precise');
+  const evalTrack=evalTrackFromGuidance(guidanceLevel);
+  const corridorWidthM=evalTrack==='track-a'?9.0:evalTrack==='track-b'?6.5:1.8;
   const routeCrossings=route.crossings.map(id=>layout.crossings.find(c=>c.id===id)).filter(Boolean);
   const policyPoints=degradeRoute(route.points,guidanceLevel,seed,routeCrossings,layout.roads??[]);
+  const macroWaypoints=evalTrack==='track-c'
+    ? route.points.map(p=>p.slice())
+    : extractLegalMacroWaypoints(route.points,layout.roads??[],{ minSpacingM:22.0, cornerMinSpacingM:14.0, seed, jitterM:evalTrack==='track-a'?0.30:0.0 });
   const guidanceHint=buildNaturalGuidance(policyPoints,guidanceLevel,routeCrossings);
   const task={
     id:episodeId,name:scenario.name,from:'路点 '+String(route.start+1).padStart(2,'0'),to:'路点 '+String(route.goal+1).padStart(2,'0'),
     description:layout.name+'中的 '+Math.round(route.length)+' 米通行任务。',
     conditions:[...new Set(routeCrossings.map(c=>c.name))].join(' · ')||'无机动车道穿越',
     limit:Math.ceil(((layout.native?route.length/.8+Math.max(0,route.points.length-2)*1.5:route.length/1.04)
-      +route.crossings.length*26+11)*scenario.slack+(scenario.streams??0)*13+(guidanceLevel==='waypoint-only'?24:guidanceLevel==='coarse'?14:0)),
-    seed:episode.seed,points:route.points,policyPoints,guidanceLevel,corridorWidthM,guidanceHint,
+      +route.crossings.length*26+11)*scenario.slack+(scenario.streams??0)*13+(evalTrack==='track-a'?24:evalTrack==='track-b'?14:0)),
+    seed:episode.seed,points:route.points,policyPoints,macroWaypoints,evalTrack,guidanceLevel,corridorWidthM,guidanceHint,
     ...(route.checkpoints?{checkpoints:route.checkpoints,checkpointRadius:1.6}:{}),
   };
   return {
-    id:'urban',episode:{ ...episode,routeIndex },scenario,layout,route,tasks:[task],bounds:layout.bounds,colliders:layout.colliders,
+    id:'urban',episode:{ ...episode,routeIndex,evalTrack,guidanceLevel },scenario,layout,route,tasks:[task],bounds:layout.bounds,colliders:layout.colliders,
     ...(layout.profiles?{profiles:layout.profiles}:{}),
     crossings:layout.crossings,surfaceAt:layout.surfaceAt,traversable:layout.traversable,paved:()=>true,goalRadius:1.18,
     crossingSignal:(time,crossing)=>urbanSignal(time,crossing,phase),
@@ -141,6 +148,7 @@ export function describeUrbanEpisode(id) {
       ...(world.layout.zones?.length?['speed-zone']:[]),
       ...(world.scenario.social?['social']:[]),
       ...(task.guidanceLevel&&task.guidanceLevel!=='precise'?[task.guidanceLevel]:[]),
+      ...(task.evalTrack?[task.evalTrack]:[]),
     ]),
   ];
   const extension={
@@ -152,6 +160,7 @@ export function describeUrbanEpisode(id) {
     backend:world.layout.native?'native':'synthetic',
     family:world.layout.family.id,
     familyName:world.layout.family.name,
+    evalTrack:task.evalTrack??'track-c',
     guidanceLevel:task.guidanceLevel??'precise',
     corridorWidthM:task.corridorWidthM??1.8,
     guidanceHint:task.guidanceHint??null,
@@ -159,7 +168,7 @@ export function describeUrbanEpisode(id) {
     difficulty:world.episode.difficulty??'medium',
     ruleTags,
     sceneDesignVersion:world.layout.designVersion??(world.layout.authored?'authored-street-v1':'citynav-scatter-v1'),
-    ...extension,points:task.points,policyPoints:task.policyPoints,length:route.length,
+    ...extension,points:task.points,policyPoints:task.policyPoints,macroWaypoints:task.macroWaypoints,length:route.length,
     ...(task.checkpoints?{turns:route.turns,checkpoints:task.checkpoints.map(c=>c.point),checkpointRadius:task.checkpointRadius}:{}),
     maxSeconds:task.limit,crossings:crossingObjs,speedZones:world.layout.zones,restricted:world.layout.restricted });
 }

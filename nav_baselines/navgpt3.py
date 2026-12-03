@@ -10,8 +10,9 @@ from nav_baselines.classic import track_waypoint
 from nav_baselines.pointgoal import control_waypoint
 
 
-def route_instruction(route):
-    raw = np.diff(route, axis=0)
+def route_instruction(route, *, macro_waypoints=None, eval_track: str = "track-c"):
+    src = macro_waypoints if (eval_track in ("track-a", "track-b") and macro_waypoints is not None and len(macro_waypoints) >= 2) else route
+    raw = np.diff(src, axis=0)
     raw = raw[np.linalg.norm(raw, axis=1) > 0.5]
     if not len(raw):
         return "Proceed along the sidewalk to the destination and stop."

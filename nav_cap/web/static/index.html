@@ -635,9 +635,9 @@
               <option value="diff:medium">中等 (Medium)</option>
               <option value="diff:hard">困难 (Hard)</option>
               <option value="diff:extreme">极限 (Extreme)</option>
-              <option value="guid:precise">精准路线 (Precise)</option>
-              <option value="guid:coarse">BEV 粗略走廊 (6.5m)</option>
-              <option value="guid:waypoint-only">BEV 宽走廊意图 (9.5m)</option>
+              <option value="guid:waypoint-only">Track A · 路口合法航点 (Macro)</option>
+              <option value="guid:coarse">Track B · BEV走廊+地图 (6.5m)</option>
+              <option value="guid:precise">Track C · 精确参考路线 (1.8m)</option>
             </select>
           </div>
           <div>
@@ -656,8 +656,9 @@
               <option value="loading-zone">装卸禁区 (Loading)</option>
               <option value="cycle-lane">非机动车道 (Cycle Lane)</option>
               <option value="social">社交交互 (Social)</option>
-              <option value="coarse">粗略寻斑马线 (Coarse)</option>
-              <option value="waypoint-only">稀疏终点理解 (Waypoint)</option>
+              <option value="track-a">Track A · 路口航点 (Macro)</option>
+              <option value="track-b">Track B · BEV走廊图 (Map)</option>
+              <option value="track-c">Track C · 社交精确路线</option>
             </select>
           </div>
         </div>
@@ -692,12 +693,23 @@
           </select>
         </div>
 
-        <div>
-          <label class="fld" for="sel-clock">仿真时钟模式</label>
-          <select id="sel-clock">
-            <option value="step-locked" selected>等待决策时钟 (Step-Locked · 算法公平对比)</option>
-            <option value="realtime">真实同步时钟 (Realtime · 计入推理延迟)</option>
-          </select>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label class="fld" for="sel-clock">仿真时钟模式</label>
+            <select id="sel-clock">
+              <option value="step-locked" selected>等待决策 (Step-Locked)</option>
+              <option value="realtime">真实同步 (Realtime)</option>
+            </select>
+          </div>
+          <div>
+            <label class="fld" for="sel-track">公平评测协议 (Track)</label>
+            <select id="sel-track">
+              <option value="auto" selected>按任务默认 (Auto)</option>
+              <option value="track-a">Track A · 路口合法航点</option>
+              <option value="track-b">Track B · BEV走廊+地图</option>
+              <option value="track-c">Track C · 精确参考路线</option>
+            </select>
+          </div>
         </div>
 
         <div>
@@ -979,7 +991,7 @@
     'dry-night': '干夜', 'rainy-night': '雨夜', 'light-snow': '轻雪',
   };
   const DIFF_CN = { easy: '简单', medium: '中等', hard: '困难', extreme: '极限' };
-  const GUID_CN = { precise: '精准路线', coarse: 'BEV粗走廊', 'waypoint-only': 'BEV宽走廊' };
+  const GUID_CN = { precise: 'Track C·精确', coarse: 'Track B·BEV图', 'waypoint-only': 'Track A·航点' };
 
   function syncSplitSubfilters() {
     const grp = $('sel-group').value;
@@ -1120,10 +1132,15 @@
     }
     $('hud-ep').textContent = `${msg.episode_id} · ${msg.robot_id}`;
     const gl = msg.guidance_level || 'precise';
-    const cwM = msg.corridor_width_m || (gl === 'waypoint-only' ? 9.5 : gl === 'coarse' ? 6.5 : 1.8);
-    $('hud-guidance').textContent = gl === 'precise' ? '精准路线' : `BEV走廊 ${cwM.toFixed(1)}m`;
-    $('hud-guidance').title = msg.guidance_hint || '粗略街区 BEV 走廊引导，局部走哪条道/找斑马线由策略自主决策';
-    $('hud-guidance').className = `pill ${gl === 'waypoint-only' ? 'violet' : gl === 'coarse' ? 'amber' : ''}`;
+    const eTrack = msg.eval_track || (gl === 'waypoint-only' ? 'track-a' : gl === 'coarse' ? 'track-b' : 'track-c');
+    const cwM = msg.corridor_width_m || (eTrack === 'track-a' ? 9.0 : eTrack === 'track-b' ? 6.5 : 1.8);
+    $('hud-guidance').textContent = eTrack === 'track-c'
+      ? 'Track C · 精确路线'
+      : eTrack === 'track-a'
+        ? `Track A · 路口航点 (${(msg.macro_waypoints || []).length || 2}点)`
+        : `Track B · BEV走廊 ${cwM.toFixed(1)}m`;
+    $('hud-guidance').title = msg.guidance_hint || '公平评测协议：Track A 仅给路口合法航点，Track B 给公开街区走廊图+指令，Track C 给精确路线';
+    $('hud-guidance').className = `pill ${eTrack === 'track-a' ? 'violet' : eTrack === 'track-b' ? 'amber' : ''}`;
     const td = road.next_turn_dist_m ?? 99;
     const ta = road.next_turn_angle_deg ?? 0;
     const segRem = road.active_seg_rem_m ?? 0;
@@ -1398,42 +1415,72 @@
       }
     }
 
-    // 2. BEV Street-Level Navigation Corridor (wide translucent map band when coarse/waypoint-only!)
+    // 2. Fair Track A / Track B / Track C Navigation Guidance Overlay on Main BEV
     const mpts = tele.manifold_pts || [];
     const glBEV = msg.guidance_level || 'precise';
-    const corrW = msg.corridor_width_m || (glBEV === 'waypoint-only' ? 9.5 : glBEV === 'coarse' ? 6.5 : 1.8);
-    if (mpts.length >= 2) {
-      if (glBEV !== 'precise') {
-        ctx.save();
+    const trackBEV = msg.eval_track || (glBEV === 'waypoint-only' ? 'track-a' : glBEV === 'coarse' ? 'track-b' : 'track-c');
+    const corrW = msg.corridor_width_m || (trackBEV === 'track-a' ? 9.0 : trackBEV === 'track-b' ? 6.5 : 1.8);
+    const macroWps = msg.macro_waypoints || (state.districtMap && state.districtMap.macroWaypoints) || [];
+    if (trackBEV === 'track-a' && macroWps.length >= 2) {
+      // Track A (Macro Point-Goal): NO misleading road rail — show faint directional chords + glowing legal corner pins!
+      ctx.save();
+      ctx.beginPath();
+      macroWps.forEach(([wx, wz], idx) => {
+        const [sx, sy] = toScreen(wx, wz);
+        if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      });
+      ctx.strokeStyle = 'rgba(167, 139, 250, 0.24)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 8]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      macroWps.forEach(([wx, wz], idx) => {
+        if (idx === 0) return;
+        const [sx, sy] = toScreen(wx, wz);
+        const isLast = idx === macroWps.length - 1;
         ctx.beginPath();
-        const [sx0, sy0] = toScreen(mpts[0][0], mpts[0][1]);
-        ctx.moveTo(sx0, sy0);
-        for (let i = 1; i < mpts.length; i++) {
-          const [sx, sy] = toScreen(mpts[i][0], mpts[i][1]);
-          ctx.lineTo(sx, sy);
-        }
-        // Broad translucent map-blue BEV corridor ribbon (like Amap / Google Maps walking corridor)
-        ctx.strokeStyle = glBEV === 'waypoint-only' ? 'rgba(167, 139, 250, 0.13)' : 'rgba(56, 189, 248, 0.14)';
-        ctx.lineWidth = Math.max(12, corrW * scale);
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.stroke();
-        // Soft macro corridor centerline (dashed, clearly non-rigid)
-        ctx.strokeStyle = glBEV === 'waypoint-only' ? 'rgba(196, 181, 253, 0.48)' : 'rgba(125, 211, 252, 0.48)';
+        ctx.arc(sx, sy, isLast ? 9 : 7, 0, Math.PI * 2);
+        ctx.fillStyle = isLast ? 'rgba(244, 63, 94, 0.25)' : 'rgba(167, 139, 250, 0.26)';
+        ctx.fill();
+        ctx.strokeStyle = isLast ? '#fb7185' : '#c084fc';
         ctx.lineWidth = 2;
-        ctx.setLineDash([7, 6]);
         ctx.stroke();
-        ctx.restore();
-      } else {
-        for (let i = 1; i < mpts.length; i++) {
-          const [x0, y0] = toScreen(mpts[i - 1][0], mpts[i - 1][1]);
-          const [x1, y1] = toScreen(mpts[i][0], mpts[i][1]);
-          const k = mpts[i][2] || 0;
-          ctx.strokeStyle = k > 0.30 ? 'rgba(251,113,133,0.75)' : k > 0.14 ? 'rgba(251,191,36,0.65)' : 'rgba(148,163,184,0.35)';
-          ctx.lineWidth = 4;
-          ctx.lineCap = 'round';
-          ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-        }
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 10px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(isLast ? 'G' : `W${idx}`, sx, sy + 3.5);
+      });
+      ctx.restore();
+    } else if (trackBEV === 'track-b' && mpts.length >= 2) {
+      // Track B (Map-Conditioned BEV Corridor): pure wide translucent corridor ribbon (NO sharp rail!)
+      ctx.save();
+      ctx.beginPath();
+      const [sx0, sy0] = toScreen(mpts[0][0], mpts[0][1]);
+      ctx.moveTo(sx0, sy0);
+      for (let i = 1; i < mpts.length; i++) {
+        const [sx, sy] = toScreen(mpts[i][0], mpts[i][1]);
+        ctx.lineTo(sx, sy);
+      }
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.lineWidth = Math.max(16, corrW * scale);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      // Subtle outer corridor edge halo
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.18)';
+      ctx.lineWidth = Math.max(18, (corrW + 0.5) * scale);
+      ctx.stroke();
+      ctx.restore();
+    } else if (mpts.length >= 2) {
+      // Track C (Precise Social Control): crisp curvature-colored sidewalk reference line
+      for (let i = 1; i < mpts.length; i++) {
+        const [x0, y0] = toScreen(mpts[i - 1][0], mpts[i - 1][1]);
+        const [x1, y1] = toScreen(mpts[i][0], mpts[i][1]);
+        const k = mpts[i][2] || 0;
+        ctx.strokeStyle = k > 0.30 ? 'rgba(251,113,133,0.75)' : k > 0.14 ? 'rgba(251,191,36,0.65)' : 'rgba(148,163,184,0.40)';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
       }
     }
 
@@ -1685,25 +1732,43 @@
       }
     }
 
-    // Navigation corridor route (broad Amap / Google Maps style blue/violet corridor!)
+    // Track-aware navigation overlay on bottom-right District BEV Mini-Map
     const route = dm.policyRoute || [];
-    if (route.length >= 2) {
-      const gl = dm.guidanceLevel || 'precise';
+    const gl = dm.guidanceLevel || 'precise';
+    const eTrackMM = dm.evalTrack || (gl === 'waypoint-only' ? 'track-a' : gl === 'coarse' ? 'track-b' : 'track-c');
+    const mwpsMM = dm.macroWaypoints || route;
+    if (eTrackMM === 'track-a' && mwpsMM.length >= 2) {
+      ctx.save();
+      ctx.beginPath();
+      mwpsMM.forEach(([x, z], i) => ctx[i ? 'lineTo' : 'moveTo'](toX(x), toY(z)));
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.55)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      mwpsMM.forEach(([x, z], i) => {
+        if (i === 0 || i === mwpsMM.length - 1) return;
+        ctx.fillStyle = '#c084fc';
+        ctx.beginPath(); ctx.arc(toX(x), toY(z), 3.0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1; ctx.stroke();
+      });
+      ctx.restore();
+    } else if (route.length >= 2) {
       const cwM = dm.corridorWidthM || 1.8;
       ctx.save();
       ctx.beginPath();
       route.forEach(([x, z], i) => ctx[i ? 'lineTo' : 'moveTo'](toX(x), toY(z)));
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      // Wide soft corridor halo
-      ctx.strokeStyle = gl === 'waypoint-only' ? 'rgba(167, 139, 250, 0.30)' : 'rgba(56, 189, 248, 0.30)';
-      ctx.lineWidth = Math.max(5, cwM * s);
+      // Wide soft corridor halo (Track B pure corridor ribbon; Track C crisp line)
+      ctx.strokeStyle = eTrackMM === 'track-b' ? 'rgba(56, 189, 248, 0.36)' : 'rgba(56, 189, 248, 0.25)';
+      ctx.lineWidth = Math.max(eTrackMM === 'track-b' ? 7 : 4, cwM * s);
       ctx.stroke();
-      // Bright navigation route core line
-      ctx.strokeStyle = gl === 'waypoint-only' ? '#c084fc' : '#38bdf8';
-      ctx.lineWidth = 2.4;
-      if (gl !== 'precise') ctx.setLineDash([4, 3]);
-      ctx.stroke();
+      if (eTrackMM === 'track-c') {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -1866,6 +1931,7 @@
       || state.lastFrame.episode_id !== ($('sel-episode').value || 'native-01-s01')
       || state.lastFrame.robot_id !== $('sel-robot').value
       || (state.lastFrame.clock_mode && state.lastFrame.clock_mode !== $('sel-clock').value)
+      || (state.lastFrame.eval_track_req && state.lastFrame.eval_track_req !== $('sel-track').value)
       || (state.lastFrame.exact_pose != null && state.lastFrame.exact_pose !== $('chk-exact-pose').checked)
       || (state.lastFrame.terminate_on_critical != null && state.lastFrame.terminate_on_critical !== $('chk-term-crit').checked);
   }
@@ -1882,6 +1948,7 @@
   $('sel-episode').onchange = notePendingConfig;
   $('sel-robot').onchange = notePendingConfig;
   $('sel-clock').onchange = notePendingConfig;
+  $('sel-track').onchange = notePendingConfig;
   $('chk-exact-pose').onchange = notePendingConfig;
   $('chk-term-crit').onchange = notePendingConfig;
   async function buildLoadCmd(autoStart) {
@@ -1902,6 +1969,7 @@
       goal_images: method?.group === '图像目标' ? await diagnostics.images() : [],
       fast: $('chk-fast').checked,
       clock_mode: $('sel-clock').value,
+      eval_track: $('sel-track').value,
       exact_pose: $('chk-exact-pose').checked,
       terminate_on_critical: $('chk-term-crit').checked,
       shield: $('chk-external-shield').checked,

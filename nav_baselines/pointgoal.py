@@ -171,9 +171,14 @@ class PointGoalNavigation:
         if len(self.frames) < self.model.frames:
             self.last_action = command(world, 0.0, 0.0)
             return self.last_action
-        # Clamp lookahead to active route corner so FlowPilot still receives up to 20 m straight-avenue
-        # goals while aiming cleanly at 90-deg city sidewalk corners instead of through solid buildings!
-        goal = route_target(world, lookahead=self.lookahead, clamp_corner=True)
+        # Fair Track-aware Point-Goal target: Track A/B receive exact legal sidewalk corner bearing
+        # within the policy's native horizon (20m FlowPilot / 8m CityWalker-MBRA-S2E); Track C uses precise corner clamp!
+        goal = route_target(
+            world,
+            lookahead=self.lookahead,
+            clamp_corner=True,
+            max_macro_horizon=max(self.lookahead, 8.0),
+        )
         path = self._predict(world, goal)
         waypoint = control_waypoint(path)
         self.last_prediction = {"goal_m": goal, "waypoint_m": waypoint,

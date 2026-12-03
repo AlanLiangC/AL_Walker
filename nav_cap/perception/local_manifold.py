@@ -129,6 +129,8 @@ class LocalManifoldSkill:
         self._manifold: np.ndarray | None = None
         self._raw_route: np.ndarray = np.zeros((0, 2), dtype=np.float32)
         self._active_wp_idx: int = 1
+        self._macro_wps: np.ndarray = np.zeros((0, 2), dtype=np.float32)
+        self._macro_wp_idx: int = 1
         self._cp_s: list[float] = []
         self._last_s_idx: int = 0
         # World-aligned rolling occupancy log-odds / persistence grid
@@ -429,12 +431,12 @@ class LocalManifoldSkill:
 
         occ_edge, occ_dist = self._detect_occlusion_edge(ego, obs)
 
-        # Track active raw route segment vertex (advance radius scales with mission corridor width so
-        # coarse/waypoint-only sidewalk detours never get dragged back to road-centerline anchors!)
+        # Track active raw route segment vertex AND legal macro corner waypoints (Track A / B)
+        eval_track = str(getattr(obs, "eval_track", "track-c") or "track-c")
         mission_cw = max(1.8, float(getattr(obs, "corridor_width_m", 1.8) or 1.8))
         guidance_lvl = str(getattr(obs, "guidance_level", "precise") or "precise")
-        reach_r = 0.32 if mission_cw <= 2.2 else min(2.4, mission_cw * 0.32)
-        pass_r = 1.80 if mission_cw <= 2.2 else min(7.5, mission_cw * 0.85)
+        reach_r = 0.32 if eval_track == "track-c" else min(2.6, mission_cw * 0.34)
+        pass_r = 1.80 if eval_track == "track-c" else min(7.5, mission_cw * 0.85)
         seg_end_x = float(obs.route[-1, 0])
         seg_end_z = float(obs.route[-1, 1])
         seg_rem = 99.0
@@ -448,7 +450,6 @@ class LocalManifoldSkill:
                 seg_dx = wx_t - wx_p
                 seg_dz = wz_t - wz_p
                 seg_l = math.hypot(seg_dx, seg_dz) + 1e-6
-                # Check if robot already passed the waypoint plane while staying on sidewalk / detouring
                 past_along = ((ego.x - wx_t) * seg_dx + (ego.z - wz_t) * seg_dz) / seg_l
                 if dist_wp < reach_r or (past_along > 0.12 and dist_wp < pass_r):
                     self._active_wp_idx += 1
@@ -457,6 +458,38 @@ class LocalManifoldSkill:
             seg_end_x = float(self._raw_route[self._active_wp_idx, 0])
             seg_end_z = float(self._raw_route[self._active_wp_idx, 1])
             seg_rem = math.hypot(seg_end_x - ego.x, seg_end_z - ego.z)
+
+        # Track legal macro corner waypoints (used by Track A/B fair Point-Goal & CoaP U-corridor!)
+        obs_macro = getattr(obs, "macro_waypoints", None)
+        if obs_macro is None or len(obs_macro) < 2:
+            obs_macro = obs.route
+        obs_macro = np.asarray(obs_macro, dtype=np.float32).reshape(-1, 2)
+        if len(self._macro_wps) != len(obs_macro) or (
+            len(obs_macro) > 0 and float(np.max(np.abs(self._macro_wps - obs_macro))) > 0.05
+        ):
+            self._macro_wps = obs_macro.copy()
+            self._macro_wp_idx = min(1, max(0, len(self._macro_wps) - 1))
+        macro_x, macro_z = float(self._macro_wps[-1, 0]), float(self._macro_wps[-1, 1])
+        macro_dist = math.hypot(macro_x - ego.x, macro_z - ego.z)
+        if len(self._macro_wps) >= 2:
+            m_reach = 0.35 if eval_track == "track-c" else 2.8
+            m_pass = 1.80 if eval_track == "track-c" else 5.5
+            while self._macro_wp_idx < len(self._macro_wps) - 1:
+                mp_x = float(self._macro_wps[self._macro_wp_idx - 1, 0])
+                mp_z = float(self._macro_wps[self._macro_wp_idx - 1, 1])
+                mt_x = float(self._macro_wps[self._macro_wp_idx, 0])
+                mt_z = float(self._macro_wps[self._macro_wp_idx, 1])
+                md = math.hypot(mt_x - ego.x, mt_z - ego.z)
+                mdx, mdz = mt_x - mp_x, mt_z - mp_z
+                ml = math.hypot(mdx, mdz) + 1e-6
+                mpast = ((ego.x - mt_x) * mdx + (ego.z - mt_z) * mdz) / ml
+                if md < m_reach or (mpast > 0.20 and md < m_pass):
+                    self._macro_wp_idx += 1
+                else:
+                    break
+            macro_x = float(self._macro_wps[self._macro_wp_idx, 0])
+            macro_z = float(self._macro_wps[self._macro_wp_idx, 1])
+            macro_dist = math.hypot(macro_x - ego.x, macro_z - ego.z)
 
         road = RoadGeometry(
             s=s_now,
@@ -480,8 +513,14 @@ class LocalManifoldSkill:
             active_seg_end_x=seg_end_x,
             active_seg_end_z=seg_end_z,
             active_seg_rem_m=seg_rem,
+            eval_track=eval_track,
             guidance_level=guidance_lvl,
             mission_corridor_width_m=mission_cw,
+            macro_goal_x=macro_x,
+            macro_goal_z=macro_z,
+            macro_goal_dist_m=macro_dist,
+            macro_wp_index=self._macro_wp_idx,
+            macro_wp_count=len(self._macro_wps),
             left_wall_dist_m=left_wall_dist,
             right_wall_dist_m=right_wall_dist,
             front_left_clear_m=fl_clear,

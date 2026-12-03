@@ -147,6 +147,8 @@ class Episode:
         self.clock_mode = str(request.get("clock_mode", "step-locked"))
         self.exact_pose = bool(request.get("exact_pose", True))
         self.terminate_on_critical = bool(request.get("terminate_on_critical", False))
+        req_track = str(request.get("eval_track", "auto"))
+        self.eval_track_req = req_track if req_track in {"auto", "track-a", "track-b", "track-c"} else "auto"
         self.sample_period = _policy_sample_period(self.mode)
         self.trail, self.recent = deque(maxlen=360), deque(maxlen=8)
         self.decision = {}
@@ -174,7 +176,8 @@ class Episode:
         self._emit_progress("env", f"正在连接仿真器并加载场景 {self.episode_id} ({self.robot_id})…")
         self.env = self.resources.enter_context(CameraAdapter(
             self.episode_id, self.robot_id, endpoint=request["endpoint"], ticks=self.ticks, sensors=sensors,
-            terminate_on_critical=self.terminate_on_critical, native_sensors=self.need_native_sensors))
+            terminate_on_critical=self.terminate_on_critical, native_sensors=self.need_native_sensors,
+            eval_track=None if self.eval_track_req == "auto" else self.eval_track_req))
         self.obs, self.info = self.env.reset(seed=self.seed)
         if method.rgb and self.obs.rgb is None:
             raise RuntimeError("此策略需要渲染 RGB")
@@ -190,7 +193,8 @@ class Episode:
         self.directory = directory
         args = SimpleNamespace(policy=self.mode, runtime=RUNTIME, device=request["device"], robot=self.robot_id,
                                vlm_url=request["vlm_url"], vlm_model=request["vlm_model"], goal_image=[],
-                               instruction=request["instruction"] or route_instruction(self.obs.route))
+                               instruction=request["instruction"] or route_instruction(
+                                   self.obs.route, macro_waypoints=self.obs.macro_waypoints, eval_track=self.obs.eval_track))
         if method.group == "图像目标":
             args.goal_image = self._goal_paths(request["goal_images"], directory)
         self.instruction = args.instruction if self.mode in {"navgpt3-vla", "navharness"} else ""
@@ -445,13 +449,23 @@ class Episode:
             lbl = crit_ev.get("label") or crit_ev.get("code") or "严重违规"
             det = crit_ev.get("detail")
             crit_detail = f"{lbl}（{det}）" if det else lbl
+        dm = getattr(self.env, "district_map", None) or {}
+        g_level = getattr(obs, "guidance_level", None) or dm.get("guidanceLevel", "precise")
+        e_track = getattr(obs, "eval_track", None) or dm.get("evalTrack") or ("track-a" if g_level == "waypoint-only" else "track-b" if g_level == "coarse" else "track-c")
+        c_width = float(getattr(obs, "corridor_width_m", 0.0) or dm.get("corridorWidthM") or (9.0 if e_track == "track-a" else 6.5 if e_track == "track-b" else 1.8))
+        g_hint = getattr(self.env, "guidance_hint", None)
+        raw_macro = getattr(obs, "macro_waypoints", None)
+        macro_wps = raw_macro.round(2).tolist() if raw_macro is not None and len(raw_macro) else []
         return {"type": "frame", "episode_id": self.episode_id, "robot_id": self.robot_id, "mode": self.mode,
                 "ticks": self.ticks, "done": self.done, "step": self.steps, "preview": preview,
                 "clock_mode": self.clock_mode, "exact_pose": self.exact_pose,
                 "terminate_on_critical": self.terminate_on_critical,
-                "guidance_level": self.env.snapshot.get("guidanceLevel", "precise"),
-                "corridor_width_m": self.env.snapshot.get("corridorWidthM", 1.8),
-                "guidance_hint": self.env.snapshot.get("guidanceHint"),
+                "eval_track_req": self.eval_track_req,
+                "eval_track": e_track,
+                "guidance_level": g_level,
+                "corridor_width_m": c_width,
+                "guidance_hint": g_hint,
+                "macro_waypoints": macro_wps,
                 **({"district_map": self.env.district_map} if (self.steps == 0 and getattr(self.env, "district_map", None)) else {}),
                 "fps": 1000 / max(1.0, frame_ms) if self.steps else 0.0, "frame_ms": frame_ms,
                 "rendered": obs.rgb is not None, "rgb_b64": _encode_rgb_b64(obs.rgb, max_w=640) if preview else None,

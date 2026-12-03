@@ -58,9 +58,13 @@ class RawSensorBundle:
     rgb: np.ndarray | None = None         # (H, W, 3) uint8 RGB
     depth: np.ndarray | None = None       # (H_d, W_d) float32 metric depth
     rgb_fov_deg: float = 86.0
-    # Navigation route guidance precision metadata (public mission map property)
-    guidance_level: str = "precise"       # "precise" | "coarse" | "waypoint-only"
+    # Navigation route guidance precision & Fair Evaluation Track metadata (public mission map properties)
+    eval_track: str = "track-c"           # "track-a" (Macro Point-Goal) | "track-b" (BEV Map+Inst) | "track-c" (Precise Social)
+    guidance_level: str = "precise"       # "waypoint-only" | "coarse" | "precise"
     corridor_width_m: float = 1.8
+    macro_waypoints: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), dtype=np.float32))
+    guidance_hint: str = ""
+    public_map_rgb: np.ndarray | None = None  # (256, 256, 3) uint8 zero-GT static OSM-style BEV map tile (Track B only)
 
 
 @dataclass(slots=True)
@@ -104,8 +108,14 @@ class RoadGeometry:
     active_seg_end_x: float = 0.0         # current route segment vertex (prevents corner-cutting!)
     active_seg_end_z: float = 0.0
     active_seg_rem_m: float = 99.0
+    eval_track: str = "track-c"           # "track-a" | "track-b" | "track-c"
     guidance_level: str = "precise"       # "precise" | "coarse" | "waypoint-only"
-    mission_corridor_width_m: float = 1.8 # coarse BEV corridor width from mission (1.8 / 6.5 / 9.5 m)
+    mission_corridor_width_m: float = 1.8 # coarse BEV corridor width from mission (1.8 / 6.5 / 9.0 m)
+    macro_goal_x: float = 0.0             # active legal macro corner waypoint X (Track A / B)
+    macro_goal_z: float = 0.0             # active legal macro corner waypoint Z (Track A / B)
+    macro_goal_dist_m: float = 99.0       # distance to active legal macro corner waypoint
+    macro_wp_index: int = 1
+    macro_wp_count: int = 0
     left_wall_dist_m: float = 9.0         # flank LiDAR median distance to left static facade
     right_wall_dist_m: float = 9.0        # flank LiDAR median distance to right static facade
     front_left_clear_m: float = 9.0       # near front-left cone clearance (+6..+44 deg)

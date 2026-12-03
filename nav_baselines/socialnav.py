@@ -60,7 +60,7 @@ class SocialNavigation:
             self.action = command(world, 0.0, 0.0)
             return self.action
 
-        goal = route_target(world, lookahead=3.0)
+        goal = route_target(world, lookahead=3.0, max_macro_horizon=8.0)
         positions = [relative(ego, x - ego.x, z - ego.z) for x, z, _ in self.history]
         # The released CityWalker evaluation uses [right, forward] and step-length units.
         points = [[-left / self.step_scale, ahead / self.step_scale] for ahead, left in (*positions, goal)]

@@ -24,8 +24,8 @@ from nav_cap.adapters.citynav_adapter import CityNavPhysicalAdapter
 from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
 
 
-def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str]) -> dict[str, Any]:
-    ep, endpoint, ticks, term_crit, robot = args_tuple
+def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str | None]) -> dict[str, Any]:
+    ep, endpoint, ticks, term_crit, robot, track_override = args_tuple
     eid = ep["id"]
     seed = ep["seed"]
     t0 = time.perf_counter()
@@ -47,6 +47,7 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str]) -> 
         ticks=ticks,
         terminate_on_critical=term_crit,
         native_sensors=True if endpoint else False,
+        eval_track=track_override,
     ) as env:
         obs, info = env.reset(seed=seed)
         while True:
@@ -83,7 +84,8 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str]) -> 
         "backend": ep.get("backend", ""),
         "family": ep.get("family", ""),
         "difficulty": ep.get("difficulty", ""),
-        "guidanceLevel": ep.get("guidanceLevel", "precise"),
+        "evalTrack": obs.eval_track,
+        "guidanceLevel": obs.guidance_level,
         "clutterLevel": ep.get("clutterLevel", "moderate"),
         "scenario": ep.get("scenario", ""),
         "look": ep.get("look", ""),
@@ -219,6 +221,7 @@ def main():
     ap.add_argument("--endpoint", default=None)
     ap.add_argument("--ticks", type=int, default=2)
     ap.add_argument("--robot", default="go2")
+    ap.add_argument("--track", choices=("auto", "track-a", "track-b", "track-c"), default="auto")
     ap.add_argument("--no-term-crit", action="store_true")
     ap.add_argument("--label", default="round")
     ap.add_argument("--out", required=True)
@@ -239,7 +242,8 @@ def main():
             eps = eps[::step][:args.limit]
 
     t0 = time.perf_counter()
-    jobs = [(ep, args.endpoint, args.ticks, not args.no_term_crit, args.robot) for ep in eps]
+    track_override = None if args.track == "auto" else args.track
+    jobs = [(ep, args.endpoint, args.ticks, not args.no_term_crit, args.robot, track_override) for ep in eps]
     rows: list[dict[str, Any]] = []
     if args.endpoint or args.workers <= 1:
         for i, job in enumerate(jobs, 1):

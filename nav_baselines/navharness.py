@@ -102,14 +102,18 @@ class CityNavTools:
         scale = 21
         for ahead, left in obstacle_points(self.world, self.obs, depth=False):
             draw.point((center - scale * left, center - scale * ahead), fill="#555555")
-        ahead, left = route_target(self.world, lookahead=3.0)
+        ahead, left = route_target(self.world, lookahead=3.0, max_macro_horizon=10.0)
         x = np.clip(center - scale * left, 4, 315)
         y = np.clip(center - scale * ahead, 4, 315)
         draw.line((center, center, x, y), fill="#2765a7", width=3)
         draw.ellipse((155, 155, 165, 165), fill="#a62d2d")
-        draw.text((10, 10), "Ahead is up. Blue = local goal.", fill="#333333")
-        return {"map": encoded_png(canvas), "orientation": "robot heading up", "map_window_m": 320 / scale,
-                "markers": list(self.markers)}
+        track_tag = getattr(self.obs, "eval_track", "track-c")
+        draw.text((10, 10), f"Ahead is up ({track_tag}). Blue = macro goal.", fill="#333333")
+        out = {"map": encoded_png(canvas), "orientation": "robot heading up", "map_window_m": 320 / scale,
+               "eval_track": track_tag, "markers": list(self.markers)}
+        if track_tag == "track-b" and getattr(self.obs, "public_map_rgb", None) is not None:
+            out["public_bev_map"] = encoded_png(self.obs.public_map_rgb)
+        return out
 
     def call(self, name, inputs=None):
         inputs = inputs or {}

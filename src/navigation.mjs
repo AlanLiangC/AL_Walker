@@ -40,29 +40,108 @@ function douglasPeucker(points, epsilon) {
   return [points[0].slice(), points.at(-1).slice()];
 }
 
+export function evalTrackFromGuidance(guidanceLevel = 'precise') {
+  if (guidanceLevel === 'waypoint-only' || guidanceLevel === 'track-a') return 'track-a';
+  if (guidanceLevel === 'coarse' || guidanceLevel === 'track-b') return 'track-b';
+  return 'track-c';
+}
+
+export function guidanceFromEvalTrack(evalTrack = 'track-c') {
+  if (evalTrack === 'track-a' || evalTrack === 'waypoint-only') return 'waypoint-only';
+  if (evalTrack === 'track-b' || evalTrack === 'coarse') return 'coarse';
+  return 'precise';
+}
+
+function insideAnyRoad(x, z, layoutRoads = [], pad = 0.55) {
+  for (const r of layoutRoads) {
+    if (r.x1 != null && r.x2 != null && r.z1 != null && r.z2 != null) {
+      if (x >= r.x1 - pad && x <= r.x2 + pad && z >= r.z1 - pad && z <= r.z2 + pad) return true;
+    } else if (r.axis === 'h' && r.center != null) {
+      const half = (r.width ?? 6.4) * 0.5 + pad;
+      if (Math.abs(z - r.center) <= half) return true;
+    } else if (r.axis === 'v' && r.center != null) {
+      const half = (r.width ?? 6.4) * 0.5 + pad;
+      if (Math.abs(x - r.center) <= half) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Convert a ground-truth sidewalk/crosswalk route into a realistic mobile-map
- * BEV street corridor (`coarse` / `waypoint-only`):
- * - Preserves macro street topology and block-level turns (never cuts randomly through buildings).
- * - Strips fine sidewalk/crosswalk micro-vertices via Douglas-Peucker simplification.
- * - Pulls corridor anchors toward the street/road centerline and away from exact painted
- *   crosswalk rectangles so local lane choice, sidewalk selection, crosswalk finding, and
- *   obstacle/crowd avoidance must come from local visual + geometric understanding.
+ * Extract sparse LEGAL sidewalk corner / landmark waypoints spaced ~22-45m apart
+ * for Track A (Macro Point-Goal) and real-robot deployment (OSM / Amap corner nodes).
+ * Strictly NEVER places waypoints inside motor-vehicle roadways!
+ */
+export function extractLegalMacroWaypoints(
+  points,
+  layoutRoads = [],
+  { minSpacingM = 22.0, cornerMinSpacingM = 14.0, seed = 1, jitterM = 0.30 } = {},
+) {
+  if (!points || points.length < 2) return (points ?? []).map(p => p.slice());
+  const rand = randomSource((seed ^ 0x2c9e57) >>> 0);
+  const start = points[0].slice();
+  const goal = points.at(-1).slice();
+  const simplified = douglasPeucker(points, 3.2);
+  const kept = [start];
+
+  for (let i = 1; i < simplified.length - 1; i++) {
+    const prev = kept.at(-1);
+    const cur = simplified[i];
+    const next = simplified[i + 1];
+    const dPrev = distance(prev, cur);
+    const dGoal = distance(cur, goal);
+    if (dGoal < cornerMinSpacingM) continue;
+    const turn = Math.abs(wrap(heading(cur, next) - heading(prev, cur)));
+    const isSharpCorner = turn > 0.62;
+    const reqDist = isSharpCorner ? cornerMinSpacingM : minSpacingM;
+    if (dPrev < reqDist) continue;
+
+    // Optional tiny real-world consumer GPS/OSM jitter strictly verified OUTSIDE every road box
+    let [x, z] = cur;
+    if (jitterM > 0 && !insideAnyRoad(x, z, layoutRoads, 0.3)) {
+      const ang = rand() * Math.PI * 2;
+      const rad = rand() * jitterM;
+      const cx = x + Math.cos(ang) * rad;
+      const cz = z + Math.sin(ang) * rad;
+      if (!insideAnyRoad(cx, cz, layoutRoads, 0.55)) {
+        x = cx;
+        z = cz;
+      }
+    }
+    kept.push([Number(x.toFixed(2)), Number(z.toFixed(2))]);
+  }
+  kept.push([Number(goal[0].toFixed(2)), Number(goal[1].toFixed(2))]);
+  return kept;
+}
+
+/**
+ * Convert a ground-truth sidewalk/crosswalk route into the protocol-specific policy route:
+ * - Track C (`precise`): exact sidewalk & crosswalk reference polyline (1.8 m).
+ * - Track A (`waypoint-only` / Macro Point-Goal): sparse LEGAL sidewalk corner waypoints
+ *   (22-45 m apart), NEVER placing illegal anchors inside vehicle lanes!
+ * - Track B (`coarse` / Map-Conditioned BEV Corridor): realistic mobile-map street-level
+ *   corridor (6.5 m) pulled toward street centerlines & desnapped from zebra paint, paired
+ *   with a public static BEV map and natural turn-by-turn guidance.
  */
 export function degradeRoute(points, guidanceLevel = 'precise', seed = 1, routeCrossings = [], layoutRoads = []) {
   if (!points || points.length < 2 || guidanceLevel === 'precise') {
     return points.map(p => p.slice());
   }
+  if (guidanceLevel === 'waypoint-only') {
+    return extractLegalMacroWaypoints(points, layoutRoads, {
+      minSpacingM: 22.0,
+      cornerMinSpacingM: 14.0,
+      seed,
+      jitterM: 0.30,
+    });
+  }
   const rand = randomSource((seed ^ 0x51a7c3) >>> 0);
   const start = points[0].slice();
   const goal = points.at(-1).slice();
 
-  // 1. Simplify to macro street topology (preserves real block turns, removes fine curb/crosswalk jogs)
-  const eps = guidanceLevel === 'waypoint-only' ? 6.5 : 2.6;
-  const simplified = douglasPeucker(points, eps);
-
-  // Merge very short interior hops (< 12m for coarse, < 22m for waypoint-only)
-  const minHop = guidanceLevel === 'waypoint-only' ? 22.0 : 12.0;
+  // Track B (`coarse`): macro street topology corridor (Amap / Google Maps blue walking ribbon)
+  const simplified = douglasPeucker(points, 2.6);
+  const minHop = 12.0;
   const macro = [simplified[0]];
   for (let i = 1; i < simplified.length - 1; i++) {
     if (distance(macro.at(-1), simplified[i]) >= minHop && distance(simplified[i], goal) >= minHop * 0.7) {
@@ -71,20 +150,15 @@ export function degradeRoute(points, guidanceLevel = 'precise', seed = 1, routeC
   }
   macro.push(goal);
 
-  // 2. Shift interior corridor anchors smoothly to the street/road center (like Amap / Google Maps BEV blue line)
-  // rather than snapping onto the exact sidewalk or painted zebra stripes.
   const globalSign = rand() < 0.5 ? -1 : 1;
   const result = [start];
   for (let i = 1; i < macro.length - 1; i++) {
     let [x, z] = macro[i];
     let shifted = false;
 
-    // If near a road (synthetic street grid), pull toward the road axis (map-level street centerline!)
-    // and offset along the road away from exact zebra crossing paint.
     for (const r of layoutRoads) {
       if (r.axis === 'h' && Math.abs(z - r.center) < (r.width ?? 6.4) * 0.5 + 4.5) {
-        const pull = guidanceLevel === 'waypoint-only' ? 0.85 : 0.65;
-        z = z + (r.center - z) * pull;
+        z = z + (r.center - z) * 0.65;
         if (routeCrossings.some(c => c.road === r.id && Math.abs(x - (c.x1 + c.x2) * 0.5) < 4.5)) {
           x += globalSign * (2.6 + rand() * 1.8);
         }
@@ -92,8 +166,7 @@ export function degradeRoute(points, guidanceLevel = 'precise', seed = 1, routeC
         break;
       }
       if (r.axis === 'v' && Math.abs(x - r.center) < (r.width ?? 6.4) * 0.5 + 4.5) {
-        const pull = guidanceLevel === 'waypoint-only' ? 0.85 : 0.65;
-        x = x + (r.center - x) * pull;
+        x = x + (r.center - x) * 0.65;
         if (routeCrossings.some(c => c.road === r.id && Math.abs(z - (c.z1 + c.z2) * 0.5) < 4.5)) {
           z += globalSign * (2.6 + rand() * 1.8);
         }
@@ -102,13 +175,12 @@ export function degradeRoute(points, guidanceLevel = 'precise', seed = 1, routeC
       }
     }
 
-    // For native maps / open plazas without axis-aligned roads, apply a smooth consistent corridor offset
     if (!shifted) {
       const prev = macro[i - 1], next = macro[i + 1];
       const dx = next[0] - prev[0], dz = next[1] - prev[1];
       const len = Math.hypot(dx, dz) || 1;
       const nx = -dz / len, nz = dx / len;
-      const mag = guidanceLevel === 'waypoint-only' ? (2.6 + rand() * 1.4) : (1.6 + rand() * 1.1);
+      const mag = 1.6 + rand() * 1.1;
       x += nx * globalSign * mag;
       z += nz * globalSign * mag;
     }
@@ -119,8 +191,7 @@ export function degradeRoute(points, guidanceLevel = 'precise', seed = 1, routeC
 }
 
 /**
- * Produce concise, human-like BEV street-level navigation guidance (like phone map voice prompts)
- * by merging collinear segments into macro straight stretches and block turns.
+ * Produce concise, human-like street-level navigation guidance for Track A / B / C.
  */
 export function buildNaturalGuidance(policyPoints, guidanceLevel = 'precise', routeCrossings = []) {
   if (!policyPoints || policyPoints.length < 2) return null;
@@ -147,9 +218,12 @@ export function buildNaturalGuidance(policyPoints, guidanceLevel = 'precise', ro
     }
     parts.push(`继续沿街前行约 ${round5(segs[i].len)} 米`);
   }
-  const suffix = guidanceLevel === 'precise'
-    ? '到达目的地'
-    : `到达目的地（${routeCrossings.length ? '过街请自主寻找斑马线并遵守信号，' : ''}具体人行道与避障路径请结合局部视野选择）`;
+  const track = evalTrackFromGuidance(guidanceLevel);
+  const suffix = track === 'track-c'
+    ? '到达目的地（Track C · 精确参考路线社交合规评测）'
+    : track === 'track-a'
+      ? `到达目的地（Track A · 仅给路口级合法稀疏航点，${routeCrossings.length ? '请自主在人行道与斑马线通行并遵守信号，' : ''}局部选道与避障完全自主决策）`
+      : `到达目的地（Track B · 公开街区 BEV 走廊图引导，${routeCrossings.length ? '请结合地图与局部视野寻找斑马线并遵守信号，' : ''}自主选择安全人行道通行）`;
   return parts.join('，') + '，' + suffix;
 }
 

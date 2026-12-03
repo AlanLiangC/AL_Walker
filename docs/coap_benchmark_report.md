@@ -81,7 +81,7 @@
 
 | 测试套件 | 测试项 | 结果 |
 | :--- | :--- | :---: |
-| `tests/test_nav_cap_core.py` | 零真值适配、AST 安全沙箱（含完整 `_SAFE_MATH`）、防切角流形、RGB 红灯识别、安全护盾硬刹、全部 20 项 v11 技能编译执行、轨迹簇防死锁 | **7/7 PASS** |
+| `tests/test_nav_cap_core.py` | 零真值适配、AST 安全沙箱（含完整 `_SAFE_MATH`）、防切角流形、RGB 红灯识别、安全护盾硬刹、全部 20 项 v11 技能编译执行、轨迹簇防死锁、**Track A/B/C 零泄漏协议与 `public_map_rgb` 契约** | **8/8 PASS** |
 | `tests/test_web_studio.py` | CoaP 网页测试台 REST API（`/api/status`, `/api/episodes`, `/api/methods`, `/api/skills`）+ WebSocket 街区 BEV 小地图与控制闭环 | **1/1 PASS** |
 | CoaP Studio 全量基线 WebSocket 验收 | `code-only` 至 `roam` 共 19 项可运行基线实景加载/推进/语义热图 + 17 项 `/api/evidence/...` 链接（详见 [`citynav_navigation_baselines.md`](./citynav_navigation_baselines.md)） | **19/19 PASS** |
 | `tests/*.test.mjs` | AL_Walker 仿真器路由、交互人群、信号灯、实时控制与观测零泄露隔离校验 | **18/18 PASS** |
@@ -122,3 +122,31 @@
 | **Live RGB-D `v11`（速度校准复测）** | 3 (`UE5 + CARLA`) | **100.0% (3/3)** | 1/3 (33.3%) | **90.7** | **95.4%** | **0 / 0 / 0 / 0** | `native-04-s01` (`97.9%, 94分` ✅)、`boulevard-07-e07` (`94.9%, 90分 0严重违规`)、`native-04-e14` (`93.4%, 88分 0严重违规`) |
 
 原始评测数据归档于 [`.eden/results/nav_cap/val_evolution/`](../.eden/results/nav_cap/val_evolution/)（`round_0_baseline.json` 至 `round_5_v11.json`、`rendered_8_v10.json`、`rendered_3_v11.json`）。
+
+---
+
+## 7. Track A / B / C 公平评测协议 + CoaP U 型平底走廊升级验证（2026-12-03）
+
+完成仿真器、2,800-Episode 清单、物理传感器适配层（Track B 零真值 `256×256` 公开静态 BEV 瓦片）、全部外部基线与 CoaP **U 型平底走廊（死区半宽 Track A `2.20 m` / Track B `1.65 m`，消除中轴引力）** 统一升级后，在 `validation` 分集开展了三项端到端验证：
+
+### 7.1 全量 300-Episode `validation` 对比（升级前 vs 升级后，无渲染纯 LiDAR）
+
+| 版本 | Safe Success | Track A (`waypoint-only`) | Track B (`coarse`) | Track C (`precise`) | 平均分 | 平均进度 | `jaywalk` 失败数 | 安全抵达视觉信号路口数 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **升级前 (`Round-5 v11`)** | 30/300 (10.0%) | 3/106 (2.8%) | 13/137 (9.5%) | 14/57 (24.6%) | 80.4 | 37.0% | 84 | 108 (36.0%) |
+| **升级后 (`v11 Track-ABC + U-Corridor`)** | **46/300 (15.3%, +53.3%)** | **22/137 (16.1%)** | 10/106 (9.4%) | **14/57 (24.6%)** | **81.7** | **42.2% (+5.2pp)** | **32 (-61.9%)** | **145 (48.3%)** |
+
+> 数据来源：[`.eden/results/nav_cap/track_protocol/coap_v11_300val_abc.json`](../.eden/results/nav_cap/track_protocol/coap_v11_300val_abc.json)。在完全无 RGB 的盲跑条件下，近一半（`145/300`）任务已安全通过人行道占道与人群交互，顺利推进至需要视觉识别的红绿灯/停牌/护导路口。
+
+### 7.2 30 场景（全 15 类城市家族）× 3 赛道 × 4 策略配对对比（360 次运行）
+
+- 完整结果归档于 [`.eden/results/nav_cap/track_protocol/paired_30val_4policies.json`](../.eden/results/nav_cap/track_protocol/paired_30val_4policies.json)，明细表见 [`citynav_navigation_baselines.md`](./citynav_navigation_baselines.md#3-2026-12-03-track-a--b--c-公平评测协议同场景配对实测)：
+  - **Track A** 下 `pure-pursuit` / `dwa` / `coap` 的 `jaywalk` 分别仅为 `1/30`、`1/30`、`2/30`，验证合法街角点目标彻底消除车行道中轴陷阱；
+  - **Track B** 100%（`30/30`）下发零真值静态 `public_map_rgb`，Track A/C 严格为 `0/30`；
+  - **CoaP** 在 Track A（`5/30` 并列第一）、Track B（`3/30` 并列第一）与 Track C（`6/30` 单独第一，`0` 次 `jaywalk`）均保持领先。
+
+### 7.3 Live Rendered RGB-D 实景 Track A vs Track C 配对对比（4 策略 × 2 赛道 × 2 场景 = 16 次实景闭环）
+
+- 在 `native-04-s01`（CARLA 原生）与 `boulevard-07-e03`（UE5 合成）上对比 `flowpilot`、`citywalker`、`x-navdp` 与 `coap`（归档于 [`.eden/results/nav_cap/track_protocol/live_rgbd_20261203_042124/`](../.eden/results/nav_cap/track_protocol/live_rgbd_20261203_042124/)）：
+  - **点目标基线公平性验证**：`flowpilot` 与 `x-navdp` 在 Track A 与 Track C 均实现 **0 次 `jaywalk`**，`flowpilot` 在两个场景的步数与安全分几乎完全一致（`526 vs 527` 步、`1314 vs 1325` 步）；`citywalker` 在 `boulevard-07-e03` 两个赛道均跑满 600 步 `100.0` 分零违规。
+  - **CoaP 实景优势**：**唯一**在 `native-04-s01` 上同时于 Track A（`796` 步、`88.0` 分、0 严重违规）与 Track C（`886` 步、`88.0` 分、0 严重违规）达成安全到达的策略，且在 `boulevard-07-e03` 上两条赛道均保持 **0 严重违规**。

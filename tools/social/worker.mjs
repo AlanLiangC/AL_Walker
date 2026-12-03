@@ -26,9 +26,11 @@ function buildDistrictMap(engine) {
   const out = {
     name: layout.name ?? engine.world.episode?.sceneId ?? '',
     bounds: boxArr(bounds),
+    evalTrack: engine.evalTrack ?? 'track-c',
     guidanceLevel: engine.guidanceLevel ?? 'precise',
     corridorWidthM: engine.corridorWidthM ?? 1.8,
     policyRoute: rpts.map(([x, z]) => [round1(x), round1(z)]),
+    macroWaypoints: (engine.macroWaypoints ?? rpts).map(([x, z]) => [round1(x), round1(z)]),
     start: engine.task.points[0].map(round1),
     goal: engine.task.points.at(-1).map(round1),
     checkpoints: (engine.checkpoints ?? []).map(c => [round1(c.point[0]), round1(c.point[1])]),

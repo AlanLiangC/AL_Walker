@@ -24,11 +24,11 @@ export class CityEngine {
     this.reset(config);
   }
 
-  reset({ taskId, episodeId, sceneId, robotId = 'go2', sensors, seed, domain, recordTrajectory = false } = {}) {
+  reset({ taskId, episodeId, sceneId, robotId = 'go2', sensors, seed, domain, evalTrack = null, recordTrajectory = false } = {}) {
     if (seed!=null&&(!Number.isInteger(seed)||seed<0||seed>0xffffffff)) {
       throw new RangeError('随机种子必须为 0 到 4294967295 的整数');
     }
-    const world=urbanEpisode(episodeId??taskId??DEFAULT_EPISODE_ID,seed);
+    const world=urbanEpisode(episodeId??taskId??DEFAULT_EPISODE_ID,seed,evalTrack);
     if (sceneId!=null&&sceneId!==world.episode.sceneId) throw new RangeError('场景与 Episode 不匹配');
     const task=world.tasks[0];
     if (taskId!=null&&taskId!==task.id) throw new RangeError('未知任务 '+taskId);
@@ -44,9 +44,11 @@ export class CityEngine {
     this.robot = robots[robotId];
     this.robotId = robotId;
     this.route = makeRoute(task.points);
-    this.guidanceLevel = world.episode?.guidanceLevel ?? 'precise';
+    this.evalTrack = task.evalTrack ?? world.episode?.evalTrack ?? 'track-c';
+    this.guidanceLevel = task.guidanceLevel ?? world.episode?.guidanceLevel ?? 'precise';
     this.corridorWidthM = task.corridorWidthM ?? 1.8;
     this.policyRoute = task.policyPoints ?? task.points;
+    this.macroWaypoints = task.macroWaypoints ?? this.policyRoute;
     this.guidanceHint = task.guidanceHint ?? null;
     this.checkpoints = (task.checkpoints??[]).map(checkpoint=>({...checkpoint,y:world.surfaceAt(...checkpoint.point)}));
     this.checkpointsPassed = 0;
@@ -189,7 +191,7 @@ export class CityEngine {
     return {
       taskId:this.task.id, robotId:this.robotId, seed:this.seed, domain:this.domain.id,
       ...(this.world.episode ? {episodeId:this.world.episode.id,sceneId:this.world.episode.sceneId,split:this.world.episode.split,
-        guidanceLevel:this.guidanceLevel,corridorWidthM:this.corridorWidthM,guidanceHint:this.guidanceHint,
+        evalTrack:this.evalTrack,guidanceLevel:this.guidanceLevel,corridorWidthM:this.corridorWidthM,guidanceHint:this.guidanceHint,
         difficulty:this.world.episode.difficulty??'medium',
         clutterLevel:this.world.episode.clutterLevel??'moderate',
         sceneDesignVersion:this.world.layout.designVersion??(this.world.layout.authored?'authored-street-v1':'citynav-scatter-v1')}:{}),
@@ -216,7 +218,8 @@ export class CityEngine {
     const routePoints = this.policyRoute ?? this.task.points;
     return {
       time:this.time,status:this.status,mission:{ taskId:id,route:structuredClone(routePoints),
-        guidanceLevel:this.guidanceLevel,corridorWidthM:this.corridorWidthM,
+        macroWaypoints:structuredClone(this.macroWaypoints ?? routePoints),
+        evalTrack:this.evalTrack,guidanceLevel:this.guidanceLevel,corridorWidthM:this.corridorWidthM,
         ...(this.guidanceHint?{guidanceHint:this.guidanceHint}:{}),
         ...(this.checkpoints.length?{checkpoints:this.checkpoints.map(c=>c.point.slice()),nextCheckpoint:this.checkpointsPassed}:{}),
         ...(this.world.episode?{episodeId:this.world.episode.id,sceneId:this.world.episode.sceneId}:{}) },

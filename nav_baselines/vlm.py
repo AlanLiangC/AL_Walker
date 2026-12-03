@@ -67,23 +67,38 @@ class VlmWaypoints:
         ok, jpg = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
         if not ok:
             raise RuntimeError("Could not encode VLM annotation")
-        fwd, left = route_target(world, lookahead=3.0)
+        fwd, left = route_target(world, lookahead=3.0, max_macro_horizon=10.0)
         bearing = math.degrees(math.atan2(left, fwd))
+        track_tag = getattr(obs, "eval_track", "track-c")
+        hint_line = f" Macro navigation guidance: {obs.guidance_hint}" if getattr(obs, "guidance_hint", "") else ""
+        has_pub_map = (track_tag == "track-b" and getattr(obs, "public_map_rgb", None) is not None)
+        map_note = (
+            " The second image is a public top-down street map showing the broad blue navigation corridor, "
+            "destination pin (red), and your current GPS arrow (blue)."
+            if has_pub_map
+            else ""
+        )
         prompt = (
-            "Choose the next action for a sidewalk delivery robot. Follow the route, stay on the "
+            f"Choose the next action for a sidewalk delivery robot ({track_tag}). Follow the route, stay on the "
             "sidewalk, cross only at legal open crosswalks, stop for red lights and stop signs, "
             "and yield to people and bicycles. Negative angles point right; positive angles point left. "
-            f"The next route point lies {bearing:+.0f} degrees left relative to the robot. "
+            f"The next legal waypoint lies {math.hypot(fwd, left):.1f} m away at {bearing:+.0f} degrees left relative to the robot."
+            f"{hint_line}{map_note} "
             f"These are the available action IDs: {json.dumps(labels)}. "
             'Output only a JSON object of the form {"action": 0}, replacing 0 with your choice.'
         )
+        content_items: list[dict] = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()}},
+        ]
+        if has_pub_map:
+            ok_m, map_jpg = cv2.imencode(".jpg", cv2.cvtColor(obs.public_map_rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 82])
+            if ok_m:
+                content_items.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(map_jpg).decode()}})
         payload = {
             "model": self.model, "temperature": 0, "max_tokens": 32,
             "response_format": {"type": "json_object"},
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()}},
-            ]}],
+            "messages": [{"role": "user", "content": content_items}],
         }
         if self.explain:
             payload["max_tokens"] = 96
