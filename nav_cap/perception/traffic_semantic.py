@@ -75,7 +75,10 @@ class TrafficSemanticSkill:
             dz = ag.z - ego.z
             along = dx * road.tangent_x + dz * road.tangent_z
             lat = dx * road.left_nx + dz * road.left_nz
-            if along < 0.5 or along > 14.0:
+            max_along = 14.0 if ag.agent_type == "VEH" else 7.5
+            if along < 0.5 or along > max_along:
+                continue
+            if ag.agent_type == "BIKE" and abs(lat) > 4.2:
                 continue
             v_lat = ag.vx * road.left_nx + ag.vz * road.left_nz
             # Moving perpendicular across the robot's path ahead

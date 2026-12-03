@@ -217,8 +217,15 @@ class StateEstimatorSkill:
         self._ref_cloud: np.ndarray | None = None
         self._pose_history: deque[tuple[float, float, float, float]] = deque(maxlen=40)
         self._gps_track: deque[tuple[float, float, float, float, float]] = deque(maxlen=40)
-        self._pos_window: deque[tuple[float, float, float]] = deque(maxlen=64)
+        self._pos_window: deque[tuple[float, float, float]] = deque(maxlen=180)
         self._cmd_queue: deque[tuple[float, float, bool]] = deque([(0.0, 0.0, False)] * 2, maxlen=6)
+        self._flip_times: deque[float] = deque(maxlen=40)
+        self._last_thr_sign = 0
+        self._last_trn_sign = 0
+        self._oscillation_score = 0.0
+        self._reversal_count_recent = 0
+        self._net_progress_4s = 4.0
+        self._revisit_heat = 0.0
         self._last_sim_time = 0.0
 
     def _lidar_to_local_fr(self, obs: RawSensorBundle) -> np.ndarray:
@@ -312,17 +319,7 @@ class StateEstimatorSkill:
             self._last_sim_time = obs.sim_time
             self._pose_history.append((obs.sim_time, self._x, self._z, self._yaw))
             self._pos_window.append((obs.sim_time, self._x, self._z))
-            moved_1s = 0.0
-            for t_old, ox, oz in self._pos_window:
-                if obs.sim_time - t_old <= 1.2:
-                    moved_1s = math.hypot(self._x - ox, self._z - oz)
-                    break
-            if intentionally_waiting:
-                self._stuck_s = max(0.0, self._stuck_s - 2.0 * dt)
-            elif moved_1s < 0.15 and abs(self._speed) < 0.16:
-                self._stuck_s += dt
-            else:
-                self._stuck_s = max(0.0, self._stuck_s - 1.5 * dt)
+            self._update_motion_diagnostics(obs.sim_time, dt, last_action, intentionally_waiting)
             return self._pack(obs, spec)
 
         # 1. Cold-start initialization from route departure anchor (known start waypoint & initial heading)
@@ -530,31 +527,91 @@ class StateEstimatorSkill:
         else:
             self._gps_dropout_s += dt
 
-        # 5. History & stuck detection
+        # 5. History, oscillation & stuck detection (unified for RTK & ICP paths)
         self._last_sim_time = obs.sim_time
         self._pose_history.append((obs.sim_time, self._x, self._z, self._yaw))
         self._pos_window.append((obs.sim_time, self._x, self._z))
+        self._update_motion_diagnostics(obs.sim_time, dt, last_action, intentionally_waiting)
+        return self._pack(obs, spec)
 
+    def _update_motion_diagnostics(
+        self,
+        sim_time: float,
+        dt: float,
+        last_action: ActionCommand | None,
+        intentionally_waiting: bool,
+    ) -> None:
+        # 1. Track throttle forward<->backward & sharp turn left<->right reversals over rolling 5s window
+        if last_action is not None and not intentionally_waiting:
+            thr_s = 1 if last_action.throttle > 0.05 else (-1 if last_action.throttle < -0.05 else 0)
+            if thr_s != 0 and self._last_thr_sign != 0 and thr_s != self._last_thr_sign:
+                self._flip_times.append(sim_time)
+                self._flip_times.append(sim_time)  # forward-back reversal counts double
+            if thr_s != 0:
+                self._last_thr_sign = thr_s
+            trn_s = 1 if last_action.turn > 0.24 else (-1 if last_action.turn < -0.24 else 0)
+            if trn_s != 0 and self._last_trn_sign != 0 and trn_s != self._last_trn_sign:
+                self._flip_times.append(sim_time)
+            if trn_s != 0:
+                self._last_trn_sign = trn_s
+        while self._flip_times and (sim_time - self._flip_times[0]) > 5.0:
+            self._flip_times.popleft()
+        self._reversal_count_recent = len(self._flip_times)
+
+        # 2. Multi-window displacement, path-efficiency ratio & local revisit density
         moved_1s = 9.0
         moved_3s = 9.0
+        moved_4s = 9.0
         has_3s = False
+        has_4s = False
+        path_4s = 0.0
+        prev_pt = None
+        near_cnt = 0
+        tot_16s = 0
         for t_old, ox, oz in self._pos_window:
-            age = obs.sim_time - t_old
+            age = sim_time - t_old
+            if age <= 16.0:
+                tot_16s += 1
+                if math.hypot(self._x - ox, self._z - oz) <= 0.85:
+                    near_cnt += 1
+            if age <= 4.2:
+                if prev_pt is not None:
+                    path_4s += math.hypot(ox - prev_pt[0], oz - prev_pt[1])
+                prev_pt = (ox, oz)
             if age <= 1.2 and moved_1s == 9.0:
                 moved_1s = math.hypot(self._x - ox, self._z - oz)
             if 2.8 <= age <= 3.8 and not has_3s:
                 moved_3s = math.hypot(self._x - ox, self._z - oz)
                 has_3s = True
+            if 3.6 <= age <= 4.6 and not has_4s:
+                moved_4s = math.hypot(self._x - ox, self._z - oz)
+                has_4s = True
         if moved_1s == 9.0:
             moved_1s = 0.0
-        if intentionally_waiting:
-            self._stuck_s = max(0.0, self._stuck_s - 2.0 * dt)
-        elif (moved_1s < 0.14 and abs(self._speed) < 0.14) or (has_3s and moved_3s < 0.22 and abs(self._speed) < 0.28):
-            self._stuck_s += dt
-        else:
-            self._stuck_s = max(0.0, self._stuck_s - 1.5 * dt)
+        self._net_progress_4s = moved_4s if has_4s else (moved_3s if has_3s else max(moved_1s, 2.0))
+        revisit_frac = (near_cnt / max(1, tot_16s)) if tot_16s >= 12 else 0.0
+        self._revisit_heat = 0.0 if intentionally_waiting else float(np.clip((revisit_frac - 0.25) / 0.65, 0.0, 1.0))
 
-        return self._pack(obs, spec)
+        # 3. Oscillation score combines flips, pacing with low net progress, and revisit density
+        if intentionally_waiting:
+            self._oscillation_score = max(0.0, self._oscillation_score - 0.45 * dt)
+            self._stuck_s = max(0.0, self._stuck_s - 2.0 * dt)
+        else:
+            flip_term = min(1.0, self._reversal_count_recent / 5.0)
+            pace_term = 0.0
+            if has_4s and self._net_progress_4s < 0.65 and path_4s > 0.55:
+                pace_term = float(np.clip((path_4s - self._net_progress_4s) / 1.5, 0.0, 1.0))
+            raw_osc = float(np.clip(0.50 * flip_term + 0.35 * self._revisit_heat + 0.45 * pace_term, 0.0, 1.0))
+            self._oscillation_score = 0.72 * self._oscillation_score + 0.28 * raw_osc
+            stalled_now = (
+                (moved_1s < 0.14 and abs(self._speed) < 0.16)
+                or (has_3s and moved_3s < 0.26 and abs(self._speed) < 0.35)
+                or (has_4s and self._net_progress_4s < 0.42 and self._oscillation_score >= 0.32)
+            )
+            if stalled_now:
+                self._stuck_s += dt
+            else:
+                self._stuck_s = max(0.0, self._stuck_s - 1.5 * dt)
 
     def _pack(self, obs: RawSensorBundle, spec: dict[str, float]) -> EgoState:
         raw_dropout = 0.0
@@ -576,4 +633,8 @@ class StateEstimatorSkill:
             robot_radius=spec["radius"],
             robot_max_speed=spec["speed"],
             robot_max_turn=spec["turn"],
+            oscillation_score=float(self._oscillation_score),
+            reversal_count_recent=int(self._reversal_count_recent),
+            net_progress_4s_m=float(self._net_progress_4s),
+            revisit_heat=float(self._revisit_heat),
         )

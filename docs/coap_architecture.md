@@ -1,6 +1,6 @@
 # AL_Walker Code-Only-as-Policy (CoaP) 城市社交导航详细架构设计
 
-本文档位于项目工作空间内（`docs/coap_architecture.md`），完整阐述当前 **CoaP `v11`（20 项纯代码技能库）** 城市社交导航框架的**物理观测边界、完整输入/中间状态/输出数据契约、四层端到端决策逻辑、20 项技能优先级叠加机制、光滑轨迹簇规划数学细节、独立安全护盾与离线进化闭环**。
+本文档位于项目工作空间内（`docs/coap_architecture.md`），完整阐述当前 **CoaP `v16`（24 项纯代码技能库 · 长视野远视 + 抗振荡记忆 + 严格合法集随机探索）** 城市社交导航框架的**物理观测边界、完整输入/中间状态/输出数据契约、四层端到端决策逻辑、24 项技能优先级叠加机制、多时域合法集随机轨迹簇规划数学细节、独立安全护盾与离线进化闭环**。
 
 ---
 
@@ -45,15 +45,15 @@ CoaP 将城市社交导航拆解为**离线代码进化**与**在线纯代码闭
 
 ### 2.2 感知重建中间态：`WorldState`
 Layer 1 感知流水线将 `RawSensorBundle` 重建为结构化的 [`WorldState`](../nav_cap/types.py)，供后续三层消费：
-- **`EgoState`**：自车位姿 `(x, z, y, yaw)`、线/角速度 `(speed, yaw_rate)`、防震荡卡滞时长 `stuck_duration_s`、GPS 丢星时长 `gps_dropout_s`、雷达最大量程占比 `lidar_dropout_ratio`、在线抓地力估计 `traction_est`、位姿置信度与机型几何参数。
-- **`RoadGeometry`**：沿路线弧长 `s / total_length`、**三轨标识 `eval_track` 与当前激活合法街角目标 `macro_goal_x/z / macro_goal_dist_m / macro_wp_index / macro_wp_count`**、跨轨偏置 `center_offset_m`、航向误差 `heading_err_rad`、切法向 `(tangent_x/z, left_nx/z)`、曲率 `curvature_ego / max_curvature`、下个弯道 `next_turn_dist_m / next_turn_angle_rad`、活跃路段终点 `active_seg_end_x/z`、三向净空 `left/right/front_clear_m`、盲区遮挡边 `occlusion_edge_ahead / occlusion_dist_m`、引导宽度 `mission_corridor_width_m`、**3 点建筑立面距 `left/right_wall_dist_m`**、**前左右 `±28°` 占道净空 `front_left/right_clear_m`**、**平行机动车道观测 `veh_lane_ahead_m / veh_lane_side`**。
+- **`EgoState`**：自车位姿 `(x, z, y, yaw)`、线/角速度 `(speed, yaw_rate)`、防震荡卡滞时长 `stuck_duration_s`、**抗振荡遥测（`oscillation_score ∈ [0,1]`、`reversal_count_recent`、`net_progress_4s_m`、`revisit_heat`）**、GPS 丢星时长 `gps_dropout_s`、雷达最大量程占比 `lidar_dropout_ratio`、在线抓地力估计 `traction_est`、位姿置信度与机型几何参数。
+- **`RoadGeometry`**：沿路线弧长 `s / total_length`、**三轨标识 `eval_track` 与当前激活合法街角目标 `macro_goal_x/z / macro_goal_dist_m / macro_wp_index / macro_wp_count`**、跨轨偏置 `center_offset_m`、航向误差 `heading_err_rad`、切法向 `(tangent_x/z, left_nx/z)`、曲率 `curvature_ego / max_curvature`、下个弯道 `next_turn_dist_m / next_turn_angle_rad`、活跃路段终点 `active_seg_end_x/z`、三向净空 `left/right/front_clear_m`、盲区遮挡边 `occlusion_edge_ahead / occlusion_dist_m`、引导宽度 `mission_corridor_width_m`、**3 点建筑立面距 `left/right_wall_dist_m`**、**前左右 `±28°` 占道净空 `front_left/right_clear_m`**、**平行机动车道观测 `veh_lane_ahead_m / veh_lane_side`**、**6–14 m 长视野 LiDAR 可通行通道与缺口漏斗（`long_clear_left/center/right_m`、`best_gap_left_rad`、`best_gap_width_m`、`best_gap_depth_m`、`ahead_deadend_risk`）**。
 - **`TrafficLightState`**：信号状态 `state ∈ {RED, YELLOW, GREEN, STOP_SIGN, GUARD_CLOSED, YIELD_TRAFFIC, NONE}`、停止线距离 `dist_to_stop_line_m`、置信度 `confidence`、斑马线检出 `crosswalk_detected`、**斑马线水平质心 `crosswalk_center_u ∈ [-1, +1]`**、**过街持续时长 `in_crosswalk_s`**、**下视野沥青路缘侧向 `road_asphalt_side ∈ {-1, 0, +1}`**、施工区 `work_zone_ahead`、横向车流间隙 `cross_traffic_gap_s`、停牌停稳计时 `stop_sign_hold_elapsed_s / stop_sign_cleared` 及数据来源 `source`。
 - **`NavGoal`**：当前激活目标（下一 `checkpoint` 或最终终点）的世界坐标、距离 `dist_m`、相对方位 `bearing_rad`、剩余路线弧长 `remaining_route_m` 及模式 `POINT / CHECKPOINT / APPROACH`。
 - **`agents: list[TrackedAgent]`** 与 **`groups: list[SocialGroupHull]`**：多模态跟踪的动态/驻足目标（位置、速度、半径、自车系 `rel_forward / rel_left`、表面净距 `surface_dist_m`、解析 `ttc_s`、类别 `PED / BIKE / VEH / STATIC_TEMP`、迎面/横穿标记、`visual_confirmed`）以及涌现社交群组胶囊凸包。
-- **底层几何场与传感器缓存**：密集路由流形 `manifold_samples (S, 8)`、滚动静态 `sdf_grid / sdf_grad_x / sdf_grad_z`、原始 LiDAR 数组、3D Depth 中段投影点云 `depth_pts_fr (M, 2)`、开放视觉检出 `visual_detections`、可选 `vlm_fact` 与诊断字典（含 `water_hazard_ahead`）。
+- **底层几何场与传感器缓存**：密集路由流形 `manifold_samples (S, 8)`、滚动静态 `sdf_grid / sdf_grad_x / sdf_grad_z`、**衰减空间禁忌记忆 `taboo_points [(wx, wz, strength), ...]`（28s 衰减、最多 24 个死角/振荡锚点）**、原始 LiDAR 数组、3D Depth 中段投影点云 `depth_pts_fr (M, 2)`、开放视觉检出 `visual_detections`、可选 `vlm_fact` 与诊断字典（含 `water_hazard_ahead`）。
 
 ### 2.3 技能→规划参数总线：`FieldParams`
-Layer 2 纯代码技能**禁止直接输出底层油门/转向**，只能通过 `api.set_field_params(**kwargs)` 调制 18 个有界高层控制参数（每次写入均执行 `clamp_safe` 边界保护）：
+Layer 2 纯代码技能**禁止直接输出底层油门/转向**，只能通过 `api.set_field_params(**kwargs)` 调制 22 个有界高层控制参数（每次写入均执行 `clamp_safe` 边界保护）：
 
 | 参数字段 | 合法范围 | 决策语义 |
 | :--- | :---: | :--- |
@@ -62,7 +62,11 @@ Layer 2 纯代码技能**禁止直接输出底层油门/转向**，只能通过 
 | `corridor_slack_m` | `[0.0, 4.8]` | 额外走廊横向自由度（供粗略走廊寻路、占道蛇形与群组绕行放宽硬走廊门控） |
 | `social_radius` | `[0.55, 2.8]` | 轨迹簇舒适避让缓冲半径（m） |
 | `k_tangent`, `k_lane`, `k_boundary`, `k_repulse`, `w_vortex` | `[0.0–0.3, 3.0–4.0]` | 路线/边界/排斥/旋涡权重（`k_repulse` 直接调制轨迹簇障碍代价，其余兼供 BEV 势场可视化） |
-| `lookahead_scale` | `[0.4, 1.6]` | 前瞻距离缩放因子（弯道/占道时收紧至 `0.72–0.82`） |
+| `lookahead_scale` | `[0.4, 1.6]` | 前瞻距离缩放因子（弯道/占道时收紧至 `0.72–0.86`） |
+| `exploration_temp` | `[0.0, 1.0]` | **严格合法集 Boltzmann 随机采样温度**（`0.0` 近人零抖动；`0.06–0.14` 日常自然步行变化；`0.42–0.78` 破振探索） |
+| `horizon_scale` | `[0.8, 2.2]` | **多时域远视倍率**（将轨迹簇视野从 `2.4 m` 延展至 `4.3 m` + 滚动 SDF 两段延续 `~7.5 m`） |
+| `commit_s` | `[0.4, 4.0]` | **时间承诺窗口（秒）**：保持已采样合法分支/缺口方向，防止逐帧随机抖动与左右翻摆 |
+| `taboo_weight` | `[0.0, 4.0]` | 空间禁忌/重访死角排斥权重（阻止重复踩入同一死角） |
 | `stop_line_active`, `stop_line_dist_m` | `bool`, `[-2.0, 99.0]` | 激活路口平滑制动速度斜坡 |
 | `full_stop_hold`, `yield_wait` | `bool` | 显式交规红灯/停牌驻停 vs 动态礼让暂停 |
 | `reverse_escape` | `bool` | 允许规划器在安全条件下触发后退绕障脱困 |
@@ -181,7 +185,7 @@ flowchart TB
 
 ---
 
-## 5. Layer 2：AST 安全沙箱与 CoaP `v11` 20 技能决策逻辑
+## 5. Layer 2：AST 安全沙箱与 CoaP `v16` 24 技能决策逻辑
 
 ### 5.1 零信任 AST 沙箱（[`sandbox.py`](../nav_cap/harness/sandbox.py)）
 每段技能代码在注册/热加载时均须通过 `AstSandbox.validate_source` 静态审查与受限命名空间编译：
@@ -197,30 +201,34 @@ flowchart TB
   - **缓冲与走廊取宽**：`social_radius = max(p.social_radius, ...)`、`corridor_slack_m = max(p.corridor_slack_m, ...)`、`k_repulse = max(p.k_repulse, ...)`；
   - **横向偏置与停车标记由高优先级覆盖**：保证“交规 > 施工/危险 > 骑行者/群组/贴肩/近距礼让 > 占道/弯道/天气 > 粗略走廊与视觉路缘 > 基础巡航限速”的严格决策层级。
 
-### 5.3 CoaP `v11` 全部 20 项技能完整规格（[`seed_skills.py`](../nav_cap/skills/seed_skills.py) / [`skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)）
+### 5.3 CoaP `v16` 全部 24 项技能完整规格（[`seed_skills.py`](../nav_cap/skills/seed_skills.py) / [`skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)）
 
 | 优先级 | 技能名 | 领域 | 触发条件（纯传感器） | 核心决策与参数调制逻辑 |
 | :---: | :--- | :---: | :--- | :--- |
-| **10** | `RouteGuidedCruiseSkill` | 巡航 | 始终激活（底座） | 基础巡航 `v_max=1.22`，终点 `<3.4m` 线性减速，前向净空 `<4.2m` 平滑限速，`lateral_bias=0`、`corridor_slack_m=0` |
-| **15** | `UrbanSpeedComplianceSkill` | 巡航 | 9.5m 内行人密度或窄道需要限速 | 0 人开阔 `1.12`；1 人 `0.98`；`≥2` 人或窄道（宽 `<4.2m` 或单侧 `<1.5m`）`0.94`；`≥4` 人密集慢行区 `0.88 m/s` |
-| **20** | `CoarseCorridorSidewalkSkill` | 走廊 | 粗略/稀疏引导（`mission_corridor_width_m > 2.4m`） | 终点 `<4.5m`/斑马线/急弯前放宽 `corridor_slack_m=1.30`；一侧连续立面 `2.65–5.2m` 且对侧开阔车道 `>6.8m` 时温和拉回人行道中心（距立面 `~2.35m`，偏置有界 `±1.35m`），否则放宽走廊 `1.15m` |
-| **22** | `VisualRoadEdgeSidewalkSkill` | 视觉 | 粗略引导且 RGB 识别 `road_asphalt_side != 0`（非斑马线） | 背离暗色沥青机动车道一侧，向浅色铺装人行道侧平滑偏移 `0.72m`（侧向净空 `>=1.15m` 保护） |
-| **24** | `RoadwayVehicleBarrierSkill` | 走廊 | 观测到前方平行/靠近机动车流 `veh_lane_ahead_m <= 5.2m` | 仅平滑限速至 `0.38–0.68 m/s` 并扩大 `social_radius=1.55`，不盲目侧推防偏离人行道 |
-| **28** | `VisualCrosswalkSeekSkill` | 走廊 | 粗略引导且 RGB 检出斑马线（`<8.5m`）且偏心 `|u| >= 0.12` | 按斑马线水平质心 `-crosswalk_center_u × 1.40` 横向对齐涂画斑马线，放宽走廊容差防止偏出横道导致乱穿 |
-| **32** | `AdverseWeatherSkill` | 天气 | `traction_est < 0.80` 或 `lidar_dropout_ratio > 0.68` 或 `gps_dropout_s > 1.8s` | 低附着限速 `0.80`、重度雨雪浓雾限速 `0.90`，扩大 `social_radius=1.45`、收紧 `lookahead_scale=0.85` |
-| **36** | `TurnAnticipationSkill` | 几何 | 4.2m 内转角 `>0.42 rad` 或 `max_curvature > 0.28` | 弯前预减速至 `0.46–0.82 m/s`，`lookahead_scale=0.72`；精确路线归中，粗略走廊弯前 `>2.6m` 保留人行道偏置 |
-| **40** | `SidewalkClutterSlalomSkill` | 几何 | `front_clear_m < 2.65m` 且 2.55m 前无动态体（静态占道） | 综合 `front_left/right_clear_m` 与 `left/right_clear_m`（避开平行机动车道）择优侧，主动蛇形偏移 `±0.64m`（粗略 `±0.95m`）并放宽 `corridor_slack_m >= 0.78` |
-| **44** | `BlindOcclusionCreepSkill` | 几何 | `occlusion_edge_ahead` 且 `occlusion_dist_m <= 3.4m` | 盲区转角/停靠货车前降速至 `0.74 m/s`、`social_radius=1.40`，不覆写上游占道绕行偏置 |
-| **56** | `CrossingFlowYieldSkill` | 社交 | 前方 `0.15–4.8m` 存在横向朝向路径穿行的行人/骑行者 | `ttc < 2.1s`（`dist < 3.4m`）或净距 `<1.35m` 且 `stuck < 2.2s` 时暂停礼让 `yield_wait=True`，否则低速 `0.24–0.58 m/s` 缓冲 |
-| **60** | `OncomingKeepRightSkill` | 社交 | 前方 `1.1–6.2m` 存在迎面步行行人（`v_fwd < -0.30`） | 提前靠右通行（右侧受阻或靠机动车道则转左），偏移 `±0.44m`（粗略 `±0.72m`）、限速 `0.70` |
-| **64** | `OvertakeSlowWalkerSkill` | 社交 | 前方 `0.65–4.0m` 同向慢行行人（`-0.10 <= v_fwd <= 0.78`） | 避免尾随侵入个人空间，向开阔侧偏移 `±0.54m`（粗略 `±0.85m`）以 `0.74 m/s` 宽侧礼貌超越 |
-| **68** | `FrontObstacleCourtesySkill` | 社交 | 前方 `0.05–4.6m` 近距行人（排除 `BIKE` 交由优先级 76 处理） | 严格压低车速至 `0.24–0.70 m/s`（低于无礼让惩罚阈值），迎面/移动近距（`<1.32m` 或 `ttc<1.85s` 且 `stuck<3.0s`）暂停礼让，对站立行人向对侧温和滑移 |
-| **70** | `FlankShoulderGuardSkill` | 社交 | 侧肩区 `-0.25 <= rel_fwd <= 0.95`、`surface_dist < 0.92m` 行人/骑行者 | 对侧开阔时向开阔侧避让 `±0.52m` 并降至 `0.34–0.48 m/s`；双侧夹逼且净距 `<0.58m` 时暂停防贴肩擦碰 |
-| **72** | `StationaryCrowdGroupDetourSkill` | 社交 | 7m 内检出 `SocialGroupHull` 或前方 `≥2` 名慢速/站立行人聚集 | 向群体质心外侧大偏移 `±0.62m`（粗略 `±1.05m`），放宽 `corridor_slack_m >= 0.72`、`social_radius=1.75`、`v_max=0.54`，杜绝群组穿插 |
-| **76** | `FastCyclistEvadeSkill` | 社交 | 9.5m 内检出 `BIKE` 或 `speed > 1.80` 快行者且 `ttc <= 3.6s` 或 `dist <= 5.0m` | **横向穿行骑行者**：停车礼让（`yield_wait=True`）；**迎面/同廊骑行者**：**严禁原地僵停**（`yield_wait=False`），以 `0.62–0.76 m/s` 主动大幅侧闪 `±0.78m`（粗略 `±1.05m`）让出车道 |
-| **82** | `WorkZoneAndWaterGuardSkill` | 危险 | 视觉检出施工区 `work_zone_ahead` 或高置信度 `vlm.suggested_side` | 依据前左右锥角净空择优侧向偏移 `±0.58m`（粗略 `±0.95m`）、限速 `0.54 m/s` 绕过施工锥桶；若有 VLM 侧向建议则平滑融合 |
-| **90** | `CrosswalkRuleSkill` | 交规 | 红/黄灯/护学、未清停牌、横向来车或处于斑马线 | `RED/YELLOW/GUARD` `<3.0–3.4m` 硬停车；`STOP_SIGN` `<1.28m` 路缘框停稳；`YIELD_TRAFFIC` 间隙 `<2.6s` 礼让；已放行斑马线若前方无近人则以 `1.02–1.06 m/s` 干脆通过防 `crosswalk-linger` |
-| **100** | `SmartSafeRecoverySkill` | 脱困 | 非交规/礼让等待、`stuck >= 2.3s` 且前方无移动行人/车 | 依据前左右锥角/静障位置设置宽绕行偏置 `±0.72m`、`corridor_slack_m >= 0.90`；仅当 `stuck >= 2.7s` 且 `1.85m` 内无任何人类时才置位 `reverse_escape=True` |
+| **10** | `RouteGuidedCruiseSkill` | 巡航 | 始终激活（底座） | 基础巡航 `v_max=1.22`，终点 `<3.4m` 线性减速，初始化 `exploration_temp=0.06`、`horizon_scale=1.28`、`commit_s=1.45`、`taboo_weight=1.30` |
+| **15** | `UrbanSpeedComplianceSkill` | 巡航 | 9.5m 内行人密度或窄道需要限速 | 0 人开阔 `1.12`；1 人 `0.98`；`≥2` 人或窄道 `0.94`；`≥4` 人密集慢行区 `0.88 m/s` |
+| **18** | `NaturalLegalExplorationSkill` | 巡航 | 宽阔合法 Track A/B 走廊且前向 `≥3.2m`、双侧 `≥1.45m` | 在严格合法集内启用自然人类步行微变（相邻车道 `temp=0.08`，开阔通道 `0.14`）、`horizon_scale=1.40`、`commit_s=1.90` |
+| **20** | `CoarseCorridorSidewalkSkill` | 走廊 | 粗略/稀疏引导（`mission_corridor_width_m > 2.4m`） | 终点/斑马线/急弯前放宽 `corridor_slack_m=1.30`；一侧连续立面 `2.45–5.5m` 且对侧开阔车道 `>6.5m` 时温和拉回人行道中心（距立面 `~2.15m`） |
+| **22** | `VisualRoadEdgeSidewalkSkill` | 视觉 | 粗略引导且 RGB 识别 `road_asphalt_side != 0`（非斑马线） | 背离暗色沥青机动车道一侧，向浅色铺装人行道侧平滑偏移 `0.72m` |
+| **24** | `RoadwayVehicleBarrierSkill` | 走廊 | 观测到前方平行/靠近机动车流 `veh_lane_ahead_m <= 5.2m` | 平滑限速至 `0.38–0.68 m/s` 并扩大 `social_radius=1.55` |
+| **26** | `SidewalkBoundaryMarginSkill` | 走廊 | 单侧擦墙/擦边界（封闭侧 `<1.18m` / 邻车行道侧 `<0.78m`）且对侧开阔 `>2.15m` | 向安全内侧温和缓冲（封闭侧 `≤0.55m` / 邻车道侧 `≤0.28m`），防止擦碰 `场景边界` 且绝不推入机动车道 |
+| **28** | `VisualCrosswalkSeekSkill` | 走廊 | 粗略引导且 RGB 检出斑马线（`<8.5m`）且偏心 `|u| >= 0.12` | 按斑马线水平质心 `-crosswalk_center_u × 1.40` 横向对齐涂画斑马线 |
+| **32** | `AdverseWeatherSkill` | 天气 | `traction_est < 0.80` 或 `lidar_dropout_ratio > 0.68` 或 `gps_dropout_s > 1.8s` | 低附着限速 `0.80`、重度雨雪浓雾限速 `0.90`，扩大 `social_radius=1.45` |
+| **36** | `TurnAnticipationSkill` | 几何 | 4.2m 内转角 `>0.42 rad` 或 `max_curvature > 0.28` | 弯前预减速至 `0.46–0.82 m/s`，`lookahead_scale=0.72` |
+| **38** | `LongHorizonGapForesightSkill` | 几何 | 6–14m 前向通道收敛（`<2.65m`）或 `ahead_deadend_risk ≥ 0.45` 且存在深度 `≥2.6m` 合法侧缺口 | **治愈短视**：提前 4–6m 沿人行道侧（严格排除观测与立面推断的车行道侧）平顺切入深通道，`horizon_scale=1.72`、`commit_s=1.85`、`exploration_temp=0.16` |
+| **40** | `SidewalkClutterSlalomSkill` | 几何 | `front_clear_m < 2.65m` 且 2.55m 前无动态体（静态占道） | 融合近场锥角与 6–14m 长视野深通道并避开推断车行道，以护缘步幅（粗略 `0.80m` / 精准 `0.56m`）蛇形绕障，`horizon_scale=1.55`、`commit_s=1.75` |
+| **44** | `BlindOcclusionCreepSkill` | 几何 | `occlusion_edge_ahead` 且 `occlusion_dist_m <= 3.2m` | 盲区转角/停靠货车前降速至 `0.76 m/s`，保留上游 `LONG_HORIZON_GAP_FORESIGHT` / `SIDEWALK_CLUTTER_SLALOM` 模态标签 |
+| **56** | `CrossingFlowYieldSkill` | 社交 | 前方 `0.15–4.8m` 存在横向朝向路径穿行的行人/骑行者 | `ttc < 2.1s` 或净距 `<1.35m` 且 `stuck < 2.2s` 时暂停礼让 `yield_wait=True` |
+| **60** | `OncomingKeepRightSkill` | 社交 | 前方 `1.1–6.2m` 存在迎面步行行人（`v_fwd < -0.30`） | 提前靠右通行（右侧受阻或靠机动车道则转左），限速 `0.70` |
+| **64** | `OvertakeSlowWalkerSkill` | 社交 | 前方 `0.65–4.0m` 同向慢行行人（`-0.10 <= v_fwd <= 0.78`） | 向开阔侧宽侧礼貌超越，限速 `0.74 m/s` |
+| **68** | `FrontObstacleCourtesySkill` | 社交 | 前方 `0.05–4.6m` 近距行人 | 压低车速至 `0.24–0.70 m/s`、主动礼让并压低探索温度至 `≤0.03`（近人行迹沉稳可预测） |
+| **70** | `FlankShoulderGuardSkill` | 社交 | 侧肩区 `-0.25 <= rel_fwd <= 0.95`、`surface_dist < 0.95m` 行人/骑行者 | 压零随机温度 `exploration_temp=0.0`；窄缝移动近人 `<0.68m` 暂停防擦肩，开阔侧平稳避让 |
+| **72** | `StationaryCrowdGroupDetourSkill` | 社交 | 7m 内检出 `SocialGroupHull` 或前方 `≥2` 名慢速/站立行人聚集 | 向群体 O-space 外侧大偏移绕行，`social_radius=1.75`，杜绝群组穿插 |
+| **76** | `FastCyclistEvadeSkill` | 社交 | 9.5m 内检出 `BIKE` 或 `speed > 1.80` 快行者 | 横向穿行礼让；迎面同廊骑行者**严禁僵停**，以 `0.62–0.76 m/s` 主动大幅侧闪让道 |
+| **82** | `WorkZoneAndWaterGuardSkill` | 危险 | 视觉检出施工区 `work_zone_ahead` 或高置信度 `vlm.suggested_side` | 依据前左右净空绕过施工锥桶或融合 Rare-VLM 侧向建议 |
+| **90** | `CrosswalkRuleSkill` | 交规 | 红/黄灯/护学、未清停牌、横向来车或处于斑马线 | 硬守红灯/停牌/横穿车流间隙；已放行斑马线干脆通过防 `crosswalk-linger` |
+| **95** | `AntiOscillationBreakoutSkill` | 脱困 | `oscillation_score ≥ 0.42`、`reversal ≥ 3`、`revisit_heat ≥ 0.55` 或滞停 `≥1.75s` 且前方 `1.95m` 内无人类 | **治愈前后往复**：大幅抬高合法集温度（`0.42–0.78`）、禁忌权重（`3.0`）、远视倍率（`1.90`）与承诺窗（`2.4s`），沿非车行道深缺口果断破振 |
+| **100** | `SmartSafeRecoverySkill` | 脱困 | 非交规等待、`stuck ≥ 2.2s` 且前方无移动行人/车 | 协同 `taboo_weight=3.2`、`exploration_temp=0.62`、`horizon_scale=1.85` 宽绕行；无近人且前距 `<1.15m` 才触发单次闭环短倒车 |
 
 ---
 
@@ -244,13 +252,11 @@ flowchart TB
    - 合并近墙缓冲 `wall_cushion_r` 与受墙体保护的技能横向偏置 `social_shift_r`，经速率限幅 `_smooth_shift_r`（普通 `0.85 m/s`，骑行者侧闪 `1.35 m/s`）平滑过渡；
    - **未偏置航向原地转向判定**：仅当未叠加偏置的原始路线方位角 `|atan2(la_r, la_f)| > pivot_thresh` 时才原地转向，彻底杜绝横向偏置跳变引发的无限打转；
    - **U 型平底走廊跟踪（Track A / B 消除中轴引力）**：在 `track-a` / `track-b` 粗略走廊下彻底将传统 V 型中线势阱替换为 **U 型平底走廊（死区半宽 Track A `2.20 m` / Track B `1.65 m`）**——死区内零 Stanley 中线回拉；Track A 直接面向当前合法街角 `macro_goal_x/z` 规划，Track B 在走廊内部保持当前所选人行道横向位置沿走廊切向平推（仅当局部技能主动发出横向偏置时才换道），彻底摆脱中轴吸附；Track C 保留精确 Pure-Pursuit + Stanley + 抗饱和积分项 `_lat_integral`。
-5. **19+2 常量曲率候选圆弧评估与硬通行走廊门控**：
-   - 在 17 条固定曲率 `[-1.50 .. +1.50]` 叠加 `[kappa_pp, _prev_kappa]` 上生成 `2.4m / 12点` 局部圆弧；
-   - **硬碰撞距离**：附近 `2.0m` 内有人时强制 `hard_clear = r_ego + 0.16m`；否则常规 `r_ego + 0.14m`、绕障 `r_ego + 0.09m`；允许擦墙脱离弧（`moving_away`）平滑脱困；
-   - **自适应硬通行走廊 `hard_corridor_m`**：
-     - 精确走廊常规 `0.78m + slack`（遇障 `1.08m + slack`，水域风险时硬锁 `0.72m`）；
-     - 粗略/稀疏走廊放宽至 `min(mission_half_w + 0.5, max(1.65, 1.40 + slack, |total_shift_r| + 0.65))`；
-   - 综合越界罚项、碰撞罚项、偏移轨迹跟踪误差、终点距离、障碍舒适距排斥与曲率滞回项选出最优圆弧 `best_kappa`。
+5. **多时域合法集随机轨迹簇评估（“违法严格归零，合法自由探索”）**：
+   - 候选曲率扩展至 **17 条基础曲率 + `[kappa_pp, _prev_kappa, kappa_gap, _commit_kappa_target]`**，视野长度随 `horizon_scale` 延展至 **`2.4–4.3 m`**，并在每条圆弧末端继续沿切向向滚动 `sdf_grid` 前瞻 **`+1.55 m` 与 `+3.10 m`**（两段前瞻总计 `~7.5 m`），叠加 **6–14 m 缺口漏斗对齐项** 与 **空间禁忌 `taboo_points` 重访罚项**；
+   - **硬违法过滤（`P = 0`）**：严格筛选满足 `min_d >= hard_clear` 与 `corridor_ok` 的**严格合法轨迹集 `legal_indices`**（违法轨迹采样概率严格为 `0`）；
+   - **时间承诺 Boltzmann 合法采样**：在近优合法带内按 `P(i) ∝ exp(-(J_i - J_min) / τ)` 采样合法分支并按 `commit_s` 保持承诺（仅在承诺到期、分支失效或检测到振荡时重采样）；在开阔安全走廊同时叠加温和 Ornstein-Uhlenbeck 自然侧移（无路缘街区收紧至 `±0.14 m`，有墙宽廊 `±0.36 m`），在保证零违法与低 Jerk 的前提下实现拟人化多样性与瞬时破振；
+   - **防回撞墙体原地转向门控**：绕行建筑拐角或花箱时严禁 `bearing_raw` 原地转向把机器人拉回阻塞墙体；`SafetyShield` 的 `HARD_LIDAR_STOP` 静障转向增加 **`1.35 s` 方向锁存**（由 6–14 m 远视缺口定侧），彻底消除 80+ 次左右高频翻摆。
 6. **连续光滑速度剖面与静障原地转向解锁**：
    - 依次对 `v_max` 取下界：曲率舒适速、弯前减速、终点减速、路口停止线斜坡、沿弧最小净空比例；
    - 若被正前方静障卡死（`v_target < 0.04`、`narrow_nose_clear < r_ego + 0.42m` 且附近无人），**直接以 `throttle=0, brake=False` 向更宽前锥角原地转向**，无需盲目倒车即可脱困；

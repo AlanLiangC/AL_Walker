@@ -63,7 +63,7 @@ UE5「写实」显示街景、实际帧率和画面延迟。默认使用任务�
   - **任意任务运行时一键切换**：CLI（`--track auto|track-a|track-b|track-c`）与 Web Studio（`#sel-track` 下拉框）均支持同场景同种子 1:1 配对评测。
 - **真实人行道局部占道 + 动态复合障碍**：在直道单侧合理侵入布置施工锥桶、外摆餐桌、摊位、花箱、共享单车架与配电箱（同时保证另一侧 `≥ 1.65 m` 合法绕行净宽，绝不封死通道），并在中/高/极限非社交任务中也自动注入沿路动态行人/群体/骑行者。
 - **Web Studio 三分集 + 多维子筛选 + 街区 BEV 导航小地图**：场景分组仅保留 **训练集 / 验证集 / 测试集**，每个分集内置 **布局/后端、难度/引导、风格/天气、规则/任务** 四个实时细分子下拉框；实时俯视图右下角新增仿手机地图的 **街区 BEV 导航小地图**（实时显示街区建筑/道路/人行道/斑马线、宽幅导航走廊、终点与机器人位置/朝向视锥，支持全景/跟随与放大展开）。
-- **CoaP v11（20 项纯代码技能库）**：经 300-Episode 验证集 5 轮并行迭代升级至 **20 项 AST 沙箱验证技能**，详见 [CoaP 架构文档](docs/coap_architecture.md) 与 [评测与验证集演进报告](docs/coap_benchmark_report.md)。
+- **CoaP v16（24 项长视野 + 抗振荡 + 严格合法集随机探索技能库）**：集成 6–14 m LiDAR 缺口远视、滚动 SDF 两段前瞻、28 s 空间禁忌记忆、严格合法集时间承诺 Boltzmann 随机探索与护盾 `1.35 s` 转向锁存，经 6 轮 300-Episode 验证集演进（`1,800` 次评测），详见 [CoaP 架构文档](docs/coap_architecture.md) 与 [评测与验证集演进报告](docs/coap_benchmark_report.md)。
 
 可用 `node tools/benchmark-manifest.mjs benchmark/episodes.json` 重新导出。[Episode 清单](benchmark/episodes.json) · [v5 基准设计文档](docs/citynav_benchmark_v5.md) · [20 项导航基线参考](docs/citynav_navigation_baselines.md)
 

@@ -24,10 +24,15 @@ class SafetyShield:
         self.open_speed_cap = float(cfg.get("open_speed_cap_mps", 1.75))
         self._prev_sector_min: np.ndarray | None = None
         self._prev_sim_time: float = -1.0
+        # Committed pivot-direction latch prevents 80+ left-right yaw flips during static HARD_LIDAR_STOP
+        self._pivot_sign: float = 0.0  # -1.0 = LEFT turn, +1.0 = RIGHT turn
+        self._pivot_until: float = -1.0
 
     def reset(self) -> None:
         self._prev_sector_min = None
         self._prev_sim_time = -1.0
+        self._pivot_sign = 0.0
+        self._pivot_until = -1.0
 
     def filter(self, action: ActionCommand, world: WorldState) -> ActionCommand:
         ego = world.ego
@@ -158,17 +163,42 @@ class SafetyShield:
                         triggered = True
                         reason = f"HARD_LIDAR_STOP(f={min_fwd:.2f}m,d={min_dego:.2f}m)"
                         # When already nearly stopped before a STATIC obstacle (no close human), release wheel lock
-                        # (`brake=False`) and pivot smoothly toward the wider front cone so the robot never freezes!
+                        # (`brake=False`) and pivot smoothly with a 1.35s committed direction latch (ZERO left-right chatter!)
                         human_close = any(a.agent_type in ("PED", "BIKE") and a.dist_m < 1.35 for a in world.agents)
-                        if abs(ego.speed) < 0.12 and not human_close:
+                        if abs(ego.speed) < 0.14 and not human_close:
                             brake = False
-                            go_left = (world.road.front_left_clear_m + 0.4 * world.road.left_clear_m) >= (
-                                world.road.front_right_clear_m + 0.4 * world.road.right_clear_m
-                            )
-                            turn = -0.68 if go_left else 0.68
+                            road = world.road
+                            # Check if existing committed latch is still valid & physically open
+                            latch_valid = (world.sim_time < self._pivot_until) and (abs(self._pivot_sign) > 0.5)
+                            if latch_valid:
+                                side_c = road.front_left_clear_m if self._pivot_sign < 0 else road.front_right_clear_m
+                                opp_c = road.front_right_clear_m if self._pivot_sign < 0 else road.front_left_clear_m
+                                if side_c < 0.55 and opp_c > 1.35:
+                                    latch_valid = False
+                            if not latch_valid:
+                                # Pick pivot side using long-horizon 6-14m gap foresight & roadway avoidance!
+                                l_sc = (
+                                    0.85 * road.long_clear_left_m
+                                    + 0.70 * road.front_left_clear_m
+                                    + 0.35 * road.left_clear_m
+                                    + (1.4 if road.best_gap_left_rad > 0.14 and road.best_gap_depth_m > 2.4 else 0.0)
+                                    - (3.0 if road.veh_lane_side > 0.5 else 0.0)
+                                )
+                                r_sc = (
+                                    0.85 * road.long_clear_right_m
+                                    + 0.70 * road.front_right_clear_m
+                                    + 0.35 * road.right_clear_m
+                                    + (1.4 if road.best_gap_left_rad < -0.14 and road.best_gap_depth_m > 2.4 else 0.0)
+                                    - (3.0 if road.veh_lane_side < -0.5 else 0.0)
+                                )
+                                self._pivot_sign = -1.0 if l_sc >= r_sc else 1.0
+                                self._pivot_until = world.sim_time + 1.35
+                            turn = 0.68 * self._pivot_sign
                         else:
                             brake = True
-                            if world.road.left_clear_m > world.road.right_clear_m + 0.15:
+                            if abs(self._pivot_sign) > 0.5 and world.sim_time < self._pivot_until:
+                                turn = float(np.clip(turn + 0.35 * self._pivot_sign, -1.0, 1.0))
+                            elif world.road.left_clear_m > world.road.right_clear_m + 0.15:
                                 turn = float(np.clip(turn - 0.35, -1.0, 1.0))
                             elif world.road.right_clear_m > world.road.left_clear_m + 0.15:
                                 turn = float(np.clip(turn + 0.35, -1.0, 1.0))
@@ -283,6 +313,9 @@ class SafetyShield:
                 throttle = max_thr
                 if not reason:
                     reason = f"SPEED_CAP({speed_cap:.2f}m/s)"
+
+        if not triggered and ego.speed > 0.35 and world.sim_time > self._pivot_until:
+            self._pivot_sign = 0.0
 
         return ActionCommand(
             throttle=throttle,

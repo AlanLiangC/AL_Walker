@@ -1,23 +1,27 @@
-"""20 Physically-Honest Modular Skills for CoaP v10 (zero GT, pure physical sensors).
+"""24 Physically-Honest Modular Skills for CoaP v12 (Long-Horizon + Anti-Oscillation + Legal Stochasticity).
 
 Skills run in ascending priority order and compose smooth high-level parameters
 (`v_max`, `lateral_bias`, `corridor_slack_m`, `social_radius`, `yield_wait`,
-`stop_line_active`, `reverse_escape`) for the SmoothTrajectoryLatticePlanner &
+`stop_line_active`, `reverse_escape`, `exploration_temp`, `horizon_scale`,
+`commit_s`, `taboo_weight`) for the Multi-Horizon Legal-Set Trajectory Lattice &
 independent SafetyShield.
 
-Skill Library Architecture (20 Skills across 6 domains):
-  [Cruise & Urban Speed]
+Skill Library Architecture (24 Skills across 6 domains):
+  [Cruise, Speed & Natural Legal Exploration]
     10  RouteGuidedCruiseSkill          - Smooth route-backbone cruise & terminal docking
     15  UrbanSpeedComplianceSkill       - Urban zone speed-limit compliance (nightmarket/market/school/plaza)
+    18  NaturalLegalExplorationSkill    - Everyday human-like legal-set stochastic variability in wide corridors
   [Coarse BEV Corridor & Visual Roadway Understanding]
     20  CoarseCorridorSidewalkSkill     - Continuous building-facade sidewalk centering inside coarse BEV corridors
     22  VisualRoadEdgeSidewalkSkill     - RGB dark-asphalt roadway vs paved sidewalk separation
     24  RoadwayVehicleBarrierSkill      - Observed motor-vehicle roadway caution guard
+    26  SidewalkBoundaryMarginSkill     - Proactive safe-margin cushion away from close single-sided walls/NavMesh edges
     28  VisualCrosswalkSeekSkill        - RGB zebra-stripe centroid alignment before street crossing
-  [Weather & Geometry]
+  [Weather, Long-Horizon Foresight & Geometry]
     32  AdverseWeatherSkill             - Low-traction / rain / fog / GPS-dropout cautious cruise
     36  TurnAnticipationSkill           - Corner-safe pre-deceleration & lookahead tightening
-    40  SidewalkClutterSlalomSkill      - Proactive asymmetric slalom around sidewalk encroachments
+    38  LongHorizonGapForesightSkill    - 6-14m LiDAR navigable corridor & dead-end early curve avoidance (cures short-sightedness)
+    40  SidewalkClutterSlalomSkill      - Proactive long-horizon asymmetric slalom around sidewalk encroachments
     44  BlindOcclusionCreepSkill        - Blind corner / parked-van occlusion edge caution
   [Social & Dynamic Agents]
     56  CrossingFlowYieldSkill          - Perpendicular crossing pedestrian yield negotiation
@@ -27,9 +31,10 @@ Skill Library Architecture (20 Skills across 6 domains):
     70  FlankShoulderGuardSkill         - Shoulder-grazing flanking pedestrian lateral guard
     72  StationaryCrowdGroupDetourSkill - Wide outer-edge O-space detour around groups & queues
     76  FastCyclistEvadeSkill           - High-priority 9.5m-horizon active oncoming cyclist sidestep & crossing yield
-  [Hazards, Traffic Rules & Safe Recovery]
+  [Hazards, Traffic Rules, Anti-Oscillation & Safe Recovery]
     82  WorkZoneAndWaterGuardSkill      - Visual construction zone bypass & rare-VLM hint fusion
     90  CrosswalkRuleSkill              - RED/YELLOW/GUARD/STOP_SIGN hold, cross-traffic yield & anti-linger
+    95  AntiOscillationBreakoutSkill    - Early oscillation/revisit detection -> taboo-guided legal stochastic breakout
     100 SmartSafeRecoverySkill          - Pedestrian-safe progress-stall wide bypass recovery
 """
 from __future__ import annotations
@@ -44,8 +49,8 @@ def build_seed_skills() -> list[SkillRecord]:
             priority=10,
             category="cruise",
             description="Smooth route-backbone cruise with front-clearance tapering and gentle terminal docking.",
-            version=11,
-            origin="v11-rendered-speed-calibrated",
+            version=14,
+            origin="v14-round3-best-synthesis",
             source_code='''def apply_skill(api):
     road = api.get_road_geometry()
     goal = api.get_nav_goal()
@@ -65,6 +70,10 @@ def build_seed_skills() -> list[SkillRecord]:
         lateral_bias=0.0,
         lookahead_scale=1.0,
         corridor_slack_m=0.0,
+        exploration_temp=0.06,
+        horizon_scale=1.28,
+        commit_s=1.45,
+        taboo_weight=1.30,
         mode_tag="ROUTE_GUIDED_CRUISE",
         reason="Smooth route-guided urban cruise",
     )
@@ -103,12 +112,42 @@ def build_seed_skills() -> list[SkillRecord]:
 ''',
         ),
         SkillRecord(
+            name="NaturalLegalExplorationSkill",
+            priority=18,
+            category="cruise",
+            description="In wide legal Track A/B corridors away from inferred roadways, enables smooth human-like stochasticity strictly inside the verified legal safe set.",
+            version=13,
+            origin="v13-round2-roadway-aware",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    goal = api.get_nav_goal()
+    p = api.current_params()
+    if road.mission_corridor_width_m <= 2.4:
+        return False
+    if goal.checkpoints_remaining == 0 and goal.dist_m < 4.0:
+        return False
+    if road.front_clear_m < 3.2 or min(road.left_clear_m, road.right_clear_m) < 1.45:
+        return False
+    # Stay calmer when walking along an asymmetric sidewalk adjacent to a wide open roadway
+    road_adj = (road.left_wall_dist_m < 4.5 and road.right_wall_dist_m > 6.8) or (road.right_wall_dist_m < 4.5 and road.left_wall_dist_m > 6.8)
+    temp = 0.08 if road_adj else 0.14
+    api.set_field_params(
+        exploration_temp=max(p.exploration_temp, temp),
+        horizon_scale=max(p.horizon_scale, 1.40),
+        commit_s=max(p.commit_s, 1.90),
+        mode_tag="NATURAL_LEGAL_CRUISE",
+        reason="Natural everyday variability strictly inside wide legal sidewalk corridor",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
             name="CoarseCorridorSidewalkSkill",
             priority=20,
             category="corridor",
-            description="In coarse or waypoint-only BEV corridors, gently prevents drift into wide open roadways using continuous building-facade LiDAR asymmetry without pushing off crosswalks.",
-            version=9,
-            origin="v9-round2-refined",
+            description="In coarse or waypoint-only BEV corridors, holds the true sidewalk alongside continuous building facades and prevents drifting into wide open roadways.",
+            version=13,
+            origin="v13-round2-roadway-aware",
             source_code='''def apply_skill(api):
     road = api.get_road_geometry()
     goal = api.get_nav_goal()
@@ -133,32 +172,31 @@ def build_seed_skills() -> list[SkillRecord]:
     lw = road.left_wall_dist_m
     rw = road.right_wall_dist_m
     cur_d = road.center_offset_m
-    # Only gently pull back toward true sidewalk center (~2.35m from continuous facade) when drifting out
-    # toward an unmistakable wide open roadway (>6.8m opposite) — never hug walls so tight we miss crosswalks!
-    left_drifted = (2.65 < lw < 5.2) and (rw > 6.8) and (road.left_clear_m > 1.35)
-    right_drifted = (2.65 < rw < 5.2) and (lw > 6.8) and (road.right_clear_m > 1.35)
+    # Pull gently back toward sidewalk center (~2.15m from continuous facade) whenever drifting out toward a wide open roadway (>6.5m opposite)!
+    left_drifted = (2.45 < lw < 5.5) and (rw > 6.5) and (road.left_clear_m > 1.25)
+    right_drifted = (2.45 < rw < 5.5) and (lw > 6.5) and (road.right_clear_m > 1.25)
     if left_drifted:
-        err = min(1.10, lw - 2.35)
-        desired = clip(cur_d + err * 0.65, -0.25, 1.35)
+        err = min(1.25, lw - 2.15)
+        desired = clip(cur_d + err * 0.72, -0.25, 1.55)
         api.set_field_params(
-            v_max=min(p.v_max, 0.88),
+            v_max=min(p.v_max, 0.90),
             lateral_bias=desired,
             corridor_slack_m=max(p.corridor_slack_m, abs(desired) + 0.55),
             k_lane=0.85,
             mode_tag="COARSE_SIDEWALK_HUG",
-            reason="Gently hold left sidewalk center inside coarse BEV corridor",
+            reason="Hold left sidewalk safely away from wide open roadway",
         )
         return True
     if right_drifted:
-        err = min(1.10, rw - 2.35)
-        desired = clip(cur_d - err * 0.65, -1.35, 0.25)
+        err = min(1.25, rw - 2.15)
+        desired = clip(cur_d - err * 0.72, -1.55, 0.25)
         api.set_field_params(
-            v_max=min(p.v_max, 0.88),
+            v_max=min(p.v_max, 0.90),
             lateral_bias=desired,
             corridor_slack_m=max(p.corridor_slack_m, abs(desired) + 0.55),
             k_lane=0.85,
             mode_tag="COARSE_SIDEWALK_HUG",
-            reason="Gently hold right sidewalk center inside coarse BEV corridor",
+            reason="Hold right sidewalk safely away from wide open roadway",
         )
         return True
     api.set_field_params(
@@ -231,6 +269,62 @@ def build_seed_skills() -> list[SkillRecord]:
 ''',
         ),
         SkillRecord(
+            name="SidewalkBoundaryMarginSkill",
+            priority=26,
+            category="corridor",
+            description="Maintains a safe cushion off close walls/NavMesh edges (<1.18m) while strictly refusing to push pedestrians off sidewalks into adjacent wide-open roadways.",
+            version=14,
+            origin="v14-round3-best-synthesis",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    goal = api.get_nav_goal()
+    tl = api.get_traffic_light()
+    p = api.current_params()
+    if goal.checkpoints_remaining == 0 and goal.dist_m < 2.8:
+        return False
+    if tl.crosswalk_detected:
+        return False
+    lc = road.left_clear_m
+    rc = road.right_clear_m
+    lw = road.left_wall_dist_m
+    rw = road.right_wall_dist_m
+    cur_d = road.center_offset_m
+    is_coarse = road.mission_corridor_width_m > 2.4
+    # Distinguish a wall-to-roadway sidewalk (push limit 0.78m!) from an enclosed/plaza boundary (1.18m cushion!)
+    road_on_right = (road.veh_lane_side < -0.5) or (lw < 4.2 and rw > 6.8)
+    road_on_left = (road.veh_lane_side > 0.5) or (rw < 4.2 and lw > 6.8)
+    l_thresh = 0.78 if road_on_right else 1.18
+    r_thresh = 0.78 if road_on_left else 1.18
+    left_tight = (min(lc, lw) < l_thresh) and (rc > 2.15) and (road.veh_lane_side != -1)
+    right_tight = (min(rc, rw) < r_thresh) and (lc > 2.15) and (road.veh_lane_side != 1)
+    if left_tight and not right_tight:
+        cap = 0.28 if road_on_right else 0.55
+        nudge = min(cap, (l_thresh + 0.16 - min(lc, lw)) * 0.70)
+        bias = clip(cur_d - nudge, -1.85, 1.85) if is_coarse else clip(-nudge, -0.52, 0.0)
+        api.set_field_params(
+            lateral_bias=bias,
+            corridor_slack_m=max(p.corridor_slack_m, abs(bias) + 0.40),
+            horizon_scale=max(p.horizon_scale, 1.35),
+            mode_tag="BOUNDARY_SAFE_MARGIN",
+            reason="Roadway-safe margin cushion off close left wall/boundary",
+        )
+        return True
+    if right_tight and not left_tight:
+        cap = 0.28 if road_on_left else 0.55
+        nudge = min(cap, (r_thresh + 0.16 - min(rc, rw)) * 0.70)
+        bias = clip(cur_d + nudge, -1.85, 1.85) if is_coarse else clip(nudge, 0.0, 0.52)
+        api.set_field_params(
+            lateral_bias=bias,
+            corridor_slack_m=max(p.corridor_slack_m, abs(bias) + 0.40),
+            horizon_scale=max(p.horizon_scale, 1.35),
+            mode_tag="BOUNDARY_SAFE_MARGIN",
+            reason="Roadway-safe margin cushion off close right wall/boundary",
+        )
+        return True
+    return False
+''',
+        ),
+        SkillRecord(
             name="VisualCrosswalkSeekSkill",
             priority=28,
             category="corridor",
@@ -263,8 +357,8 @@ def build_seed_skills() -> list[SkillRecord]:
             priority=32,
             category="weather",
             description="Reduces cruise speed and expands safety padding when traction drops or severe sensor dropout (>68% LiDAR dropout or GPS loss) indicates true rain, snow, or fog.",
-            version=11,
-            origin="v11-rendered-speed-calibrated",
+            version=15,
+            origin="v15-round4-calibrated",
             source_code='''def apply_skill(api):
     ego = api.get_ego_state()
     p = api.current_params()
@@ -311,12 +405,68 @@ def build_seed_skills() -> list[SkillRecord]:
 ''',
         ),
         SkillRecord(
+            name="LongHorizonGapForesightSkill",
+            priority=38,
+            category="geometry",
+            description="Uses 6-14m LiDAR navigable corridor scanning to curve smoothly around real dead-ends, planters, and building blocks 3-6m early without ever swinging off curbless sidewalks into roadways.",
+            version=16,
+            origin="v16-champion-curb-safe",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    goal = api.get_nav_goal()
+    p = api.current_params()
+    if goal.checkpoints_remaining == 0 and goal.dist_m < 2.8:
+        return False
+    center_closing = (
+        road.long_clear_center_m < 2.65
+        and max(road.long_clear_left_m, road.long_clear_right_m) > road.long_clear_center_m + 1.8
+    ) or (road.ahead_deadend_risk >= 0.45)
+    if not center_closing:
+        return False
+    if road.best_gap_depth_m < 2.6 or abs(road.best_gap_left_rad) < 0.18:
+        return False
+    road_on_right = (road.veh_lane_side < -0.5) or (road.left_wall_dist_m < 4.5 and road.right_wall_dist_m > 6.8)
+    road_on_left = (road.veh_lane_side > 0.5) or (road.right_wall_dist_m < 4.5 and road.left_wall_dist_m > 6.8)
+    go_left = road.best_gap_left_rad > 0.0
+    if go_left and (road_on_left or road.left_clear_m < 0.95):
+        if (not road_on_right) and road.long_clear_right_m > 2.6 and road.right_clear_m >= 1.00:
+            go_left = False
+        else:
+            return False
+    elif (not go_left) and (road_on_right or road.right_clear_m < 0.95):
+        if (not road_on_left) and road.long_clear_left_m > 2.6 and road.left_clear_m >= 1.00:
+            go_left = True
+        else:
+            return False
+    is_coarse = road.mission_corridor_width_m > 2.4
+    side_clr = road.left_clear_m if go_left else road.right_clear_m
+    mag = min(side_clr - 0.55, clip(0.45 + 0.45 * road.ahead_deadend_risk, 0.45, 0.85) if is_coarse else 0.55)
+    if mag < 0.24:
+        return False
+    base_d = road.center_offset_m if is_coarse else 0.0
+    bias = clip(base_d + (mag if go_left else -mag), -1.85, 1.85) if is_coarse else (mag if go_left else -mag)
+    v_cap = clip(0.55 + 0.14 * road.long_clear_center_m, 0.48, 0.88)
+    api.set_field_params(
+        v_max=min(p.v_max, v_cap),
+        lateral_bias=bias,
+        corridor_slack_m=max(p.corridor_slack_m, (abs(bias) + 0.60) if is_coarse else 0.68),
+        k_lane=min(p.k_lane, 0.90),
+        horizon_scale=max(p.horizon_scale, 1.72),
+        commit_s=max(p.commit_s, 1.85),
+        exploration_temp=max(p.exploration_temp, 0.16),
+        mode_tag="LONG_HORIZON_GAP_FORESIGHT",
+        reason="Curb-safe 6-14m LiDAR gap foresight steering around block ahead",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
             name="SidewalkClutterSlalomSkill",
             priority=40,
             category="geometry",
-            description="Detects static sidewalk encroachments (cafe tables, planters, cones, bike racks, kiosks) early via front LiDAR cones and proactively slaloms around the clearer safe flank.",
-            version=8,
-            origin="v8-urban-understanding",
+            description="Detects static sidewalk encroachments early via near+long-horizon LiDAR cones and smoothly slaloms with curb-safe lateral excursion.",
+            version=16,
+            origin="v16-champion-curb-safe",
             source_code='''def apply_skill(api):
     road = api.get_road_geometry()
     goal = api.get_nav_goal()
@@ -325,7 +475,6 @@ def build_seed_skills() -> list[SkillRecord]:
         return False
     if goal.checkpoints_remaining == 0 and goal.dist_m < 2.2:
         return False
-    # Only fire for static clutter when no dynamic agent is directly ahead within 2.5m
     agents = api.get_dynamic_agents(radius_m=3.0)
     dyn_front = [a for a in agents if a.rel_forward > 0.05 and a.rel_forward < 2.55 and abs(a.rel_left) < 0.95]
     if dyn_front:
@@ -334,25 +483,34 @@ def build_seed_skills() -> list[SkillRecord]:
     fr = road.front_right_clear_m
     lc = road.left_clear_m
     rc = road.right_clear_m
-    score_l = fl + 0.45 * min(lc, 3.2) - (2.2 if road.veh_lane_side == 1 else 0.0)
-    score_r = fr + 0.45 * min(rc, 3.2) - (2.2 if road.veh_lane_side == -1 else 0.0)
+    road_on_right = (road.veh_lane_side < -0.5) or (road.left_wall_dist_m < 4.5 and road.right_wall_dist_m > 6.8)
+    road_on_left = (road.veh_lane_side > 0.5) or (road.right_wall_dist_m < 4.5 and road.left_wall_dist_m > 6.8)
+    score_l = fl + 0.45 * min(lc, 3.2) + 0.30 * min(road.long_clear_left_m, 7.0) - (2.8 if road_on_left else 0.0)
+    score_r = fr + 0.45 * min(rc, 3.2) + 0.30 * min(road.long_clear_right_m, 7.0) - (2.8 if road_on_right else 0.0)
+    if road.best_gap_depth_m > 2.5:
+        if road.best_gap_left_rad > 0.15 and not road_on_left:
+            score_l += 0.75
+        elif road.best_gap_left_rad < -0.15 and not road_on_right:
+            score_r += 0.75
     go_left = score_l >= score_r
     if go_left and lc < 0.85 and rc >= 1.10:
         go_left = False
     elif (not go_left) and rc < 0.85 and lc >= 1.10:
         go_left = True
-    step = 0.95 if road.mission_corridor_width_m > 2.4 else 0.64
+    step = 0.80 if road.mission_corridor_width_m > 2.4 else 0.56
     base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0
-    bias = clip(base_d + (step if go_left else -step), -2.35, 2.35) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)
+    bias = clip(base_d + (step if go_left else -step), -1.85, 1.85) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)
     v_slalom = clip(0.42 + 0.14 * road.front_clear_m, 0.38, 0.68)
     api.set_field_params(
         v_max=min(p.v_max, v_slalom),
         lateral_bias=bias,
-        corridor_slack_m=max(p.corridor_slack_m, 0.78 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.65),
+        corridor_slack_m=max(p.corridor_slack_m, 0.68 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.58),
         k_lane=min(p.k_lane, 0.95),
-        lookahead_scale=0.82,
+        lookahead_scale=0.84,
+        horizon_scale=max(p.horizon_scale, 1.55),
+        commit_s=max(p.commit_s, 1.75),
         mode_tag="SIDEWALK_CLUTTER_SLALOM",
-        reason="Proactive slalom around static sidewalk encroachment",
+        reason="Curb-safe long-horizon slalom around static sidewalk encroachment",
     )
     return True
 ''',
@@ -361,18 +519,19 @@ def build_seed_skills() -> list[SkillRecord]:
             name="BlindOcclusionCreepSkill",
             priority=44,
             category="geometry",
-            description="Reduces speed cautiously near blind corners or parked vans while preserving active slalom or sidewalk lateral offsets.",
-            version=8,
-            origin="v8-urban-understanding",
+            description="Reduces speed cautiously near blind corners or parked vans while preserving active foresight or slalom tags.",
+            version=14,
+            origin="v14-round3-best-synthesis",
             source_code='''def apply_skill(api):
     road = api.get_road_geometry()
     p = api.current_params()
-    if not road.occlusion_edge_ahead or road.occlusion_dist_m > 3.4:
+    if not road.occlusion_edge_ahead or road.occlusion_dist_m > 3.2:
         return False
+    keep_tag = p.mode_tag if p.mode_tag in ("LONG_HORIZON_GAP_FORESIGHT", "SIDEWALK_CLUTTER_SLALOM") else "OCCLUSION_CREEP"
     api.set_field_params(
-        v_max=min(p.v_max, 0.74),
+        v_max=min(p.v_max, 0.76),
         social_radius=max(p.social_radius, 1.40),
-        mode_tag="OCCLUSION_CREEP",
+        mode_tag=keep_tag,
         reason="Blind occlusion edge cautious approach",
     )
     return True
@@ -624,6 +783,7 @@ def build_seed_skills() -> list[SkillRecord]:
         corridor_slack_m=max(p.corridor_slack_m, 0.46 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.50),
         k_repulse=max(p.k_repulse, 1.75),
         social_radius=max(p.social_radius, 1.55),
+        exploration_temp=min(p.exploration_temp, 0.03),
         mode_tag="FRONT_SOCIAL_COURTESY",
         reason="Close-range social courtesy yield and personal-space guard",
     )
@@ -634,9 +794,9 @@ def build_seed_skills() -> list[SkillRecord]:
             name="FlankShoulderGuardSkill",
             priority=70,
             category="social",
-            description="Protects against close shoulder-grazing pedestrians walking alongside or slightly ahead of the robot's flanks by smoothly nudging away into open opposite space.",
-            version=10,
-            origin="v10-20skill-visual-flank",
+            description="Protects against close shoulder-grazing pedestrians walking alongside or slightly ahead of the robot's flanks with calm predictable steering (zero jitter).",
+            version=15,
+            origin="v15-round4-calibrated",
             source_code='''def apply_skill(api):
     agents = api.get_dynamic_agents(radius_m=2.2)
     road = api.get_road_geometry()
@@ -646,7 +806,7 @@ def build_seed_skills() -> list[SkillRecord]:
         if a.agent_type in ("PED", "BIKE")
         and -0.25 <= a.rel_forward <= 0.95
         and abs(a.rel_left) < 1.18
-        and a.surface_dist_m < 0.92
+        and a.surface_dist_m < 0.95
     ]
     if not flankers:
         return False
@@ -654,10 +814,11 @@ def build_seed_skills() -> list[SkillRecord]:
     go_left = f.rel_left <= 0.0
     safe_clear = road.left_clear_m if go_left else road.right_clear_m
     if safe_clear < 0.85:
-        # Tight flank on both sides: slow or pause rather than scraping shoulders!
+        must_pause = f.surface_dist_m < (0.68 if f.speed > 0.18 else 0.58)
         api.set_field_params(
-            v_max=0.0 if f.surface_dist_m < 0.58 else min(p.v_max, 0.24),
-            yield_wait=f.surface_dist_m < 0.58,
+            v_max=0.0 if must_pause else min(p.v_max, 0.24),
+            yield_wait=must_pause,
+            exploration_temp=0.0,
             mode_tag="FLANK_SHOULDER_GUARD",
             reason="Pause in narrow pinch beside flanking pedestrian",
         )
@@ -671,6 +832,7 @@ def build_seed_skills() -> list[SkillRecord]:
         corridor_slack_m=max(p.corridor_slack_m, 0.58 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.55),
         k_repulse=max(p.k_repulse, 2.05),
         social_radius=max(p.social_radius, 1.65),
+        exploration_temp=0.0,
         mode_tag="FLANK_SHOULDER_GUARD",
         reason="Nudge smoothly away from shoulder-grazing flanking pedestrian",
     )
@@ -833,12 +995,77 @@ def build_seed_skills() -> list[SkillRecord]:
 ''',
         ),
         SkillRecord(
+            name="AntiOscillationBreakoutSkill",
+            priority=95,
+            category="recovery",
+            description="Detects sustained oscillation/revisit loops (never near humans or into inferred roadways!) and breaks out cleanly via taboo memory, legal-set stochasticity, and deep 6-14m sidewalk gap commitment.",
+            version=13,
+            origin="v13-round2-roadway-aware",
+            source_code='''def apply_skill(api):
+    ego = api.get_ego_state()
+    road = api.get_road_geometry()
+    p = api.current_params()
+    if p.full_stop_hold or p.stop_line_active or p.yield_wait:
+        return False
+    goal = api.get_nav_goal()
+    if goal.checkpoints_remaining == 0 and goal.dist_m < 2.2:
+        return False
+    oscillating = (
+        (ego.oscillation_score >= 0.42 and ego.net_progress_4s_m < 0.75)
+        or ego.reversal_count_recent >= 3
+        or (ego.revisit_heat >= 0.55 and ego.net_progress_4s_m < 0.65)
+        or (ego.stuck_duration_s >= 1.75 and ego.net_progress_4s_m < 0.65)
+    )
+    if not oscillating:
+        return False
+    # NEVER lunge laterally when ANY pedestrian/bike/vehicle is close ahead!
+    agents = api.get_dynamic_agents(radius_m=2.6)
+    close_human = [
+        a for a in agents
+        if a.rel_forward > -0.15 and a.dist_m < 1.95 and (a.agent_type in ("PED", "BIKE", "VEH"))
+    ]
+    if close_human:
+        return False
+    # Penalize BOTH observed motor-vehicle lanes AND facade-inferred open roadways!
+    road_on_right = (road.veh_lane_side < -0.5) or (road.left_wall_dist_m < 4.5 and road.right_wall_dist_m > 6.8)
+    road_on_left = (road.veh_lane_side > 0.5) or (road.right_wall_dist_m < 4.5 and road.left_wall_dist_m > 6.8)
+    l_sc = 0.85 * road.long_clear_left_m + 0.65 * road.front_left_clear_m + 0.35 * road.left_clear_m - (3.5 if road_on_left else 0.0)
+    r_sc = 0.85 * road.long_clear_right_m + 0.65 * road.front_right_clear_m + 0.35 * road.right_clear_m - (3.5 if road_on_right else 0.0)
+    if road.best_gap_depth_m > 2.2:
+        if road.best_gap_left_rad > 0.14 and not road_on_left:
+            l_sc += 1.4
+        elif road.best_gap_left_rad < -0.14 and not road_on_right:
+            r_sc += 1.4
+    go_left = l_sc >= r_sc
+    side_clr = road.left_clear_m if go_left else road.right_clear_m
+    is_coarse = road.mission_corridor_width_m > 2.4
+    raw_step = 1.15 if is_coarse else 0.72
+    step = min(raw_step, max(0.35, side_clr - 0.55))
+    base_d = road.center_offset_m if is_coarse else 0.0
+    bias = clip(base_d + (step if go_left else -step), -2.35, 2.35) if is_coarse else (step if go_left else -step)
+    sev = clip(ego.oscillation_score + 0.35 * ego.revisit_heat, 0.35, 1.0)
+    api.set_field_params(
+        v_max=min(max(p.v_max, 0.48), 0.68),
+        lateral_bias=bias,
+        corridor_slack_m=max(p.corridor_slack_m, (abs(bias) + 0.90) if is_coarse else 1.00),
+        k_lane=0.65,
+        exploration_temp=clip(0.42 + 0.38 * sev, 0.42, 0.78),
+        horizon_scale=1.90,
+        commit_s=2.40,
+        taboo_weight=3.00,
+        mode_tag="ANTI_OSCILLATION_BREAKOUT",
+        reason="Break repetitive oscillation via taboo memory & legal-set stochastic gap commit",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
             name="SmartSafeRecoverySkill",
             priority=100,
             category="recovery",
-            description="Pedestrian-safe 2-phase unstuck and wide bypass recovery when stalled > 2.3s by static clutter or standing blockers, never reversing near humans or overriding yields.",
-            version=9,
-            origin="v9-round2-refined",
+            description="Pedestrian-safe 2-phase unstuck and long-horizon wide bypass recovery when stalled > 2.2s by static clutter or standing blockers, coordinated with taboo memory and legal stochasticity.",
+            version=12,
+            origin="v12-long-horizon-stochastic",
             source_code='''def apply_skill(api):
     ego = api.get_ego_state()
     road = api.get_road_geometry()
@@ -848,10 +1075,9 @@ def build_seed_skills() -> list[SkillRecord]:
     goal = api.get_nav_goal()
     if goal.checkpoints_remaining == 0 and goal.dist_m < 2.0:
         return False
-    if ego.stuck_duration_s < 2.3:
+    if ego.stuck_duration_s < 2.2:
         return False
     agents = api.get_dynamic_agents(radius_m=2.8)
-    # NEVER lunge forward or cancel safety yield when any moving pedestrian/bike/vehicle is ahead!
     moving_front = [
         a for a in agents
         if a.rel_forward > 0.0 and abs(a.rel_left) < 1.05 and (a.speed > 0.18 or a.agent_type in ("BIKE", "VEH"))
@@ -864,27 +1090,30 @@ def build_seed_skills() -> list[SkillRecord]:
         blk = near_static_ped[0]
         go_left = blk.rel_left <= 0.0
     else:
-        score_l = road.front_left_clear_m + 0.5 * road.left_clear_m
-        score_r = road.front_right_clear_m + 0.5 * road.right_clear_m
+        score_l = 0.8 * road.long_clear_left_m + road.front_left_clear_m + 0.5 * road.left_clear_m - (2.4 if road.veh_lane_side > 0.5 else 0.0)
+        score_r = 0.8 * road.long_clear_right_m + road.front_right_clear_m + 0.5 * road.right_clear_m - (2.4 if road.veh_lane_side < -0.5 else 0.0)
         go_left = score_l >= score_r
     if go_left and road.left_clear_m < 0.95 and road.right_clear_m >= 1.15:
         go_left = False
     elif (not go_left) and road.right_clear_m < 0.95 and road.left_clear_m >= 1.15:
         go_left = True
-    step = 0.72 if road.mission_corridor_width_m <= 2.4 else 1.00
+    step = 0.78 if road.mission_corridor_width_m <= 2.4 else 1.15
     base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0
-    bias = clip(base_d + (step if go_left else -step), -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)
-    # Reverse ONLY when stalled >= 2.7s AND strictly zero humans within 1.85m!
-    need_rev = (ego.stuck_duration_s >= 2.7) and (not any_close_human)
-    v_rec = 0.36 if near_static_ped else 0.58
+    bias = clip(base_d + (step if go_left else -step), -2.05, 2.05) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)
+    need_rev = (ego.stuck_duration_s >= 2.6) and (not any_close_human) and (road.front_clear_m < 1.15)
+    v_rec = 0.36 if near_static_ped else 0.60
     api.set_field_params(
-        v_max=min(max(p.v_max, v_rec), 0.60 if not near_static_ped else 0.38),
+        v_max=min(max(p.v_max, v_rec), 0.64 if not near_static_ped else 0.38),
         lateral_bias=bias,
-        corridor_slack_m=max(p.corridor_slack_m, 0.90 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.75),
-        k_lane=0.80,
+        corridor_slack_m=max(p.corridor_slack_m, 0.95 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.80),
+        k_lane=0.72,
+        exploration_temp=max(p.exploration_temp, 0.62),
+        horizon_scale=max(p.horizon_scale, 1.85),
+        commit_s=max(p.commit_s, 2.40),
+        taboo_weight=max(p.taboo_weight, 3.20),
         reverse_escape=need_rev,
         mode_tag="ANTI_FREEZE_RECOVERY",
-        reason="Pedestrian-safe wide bypass recovery from stall",
+        reason="Pedestrian-safe long-horizon bypass recovery from stall",
     )
     return True
 ''',

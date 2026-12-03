@@ -143,6 +143,8 @@ class LocalManifoldSkill:
         self._sdf_gz = np.zeros((self.grid_n, self.grid_n), dtype=np.float32)
         # Pure-sensor memory of observed moving motor-vehicle lane positions (x, z, vx, vz, sim_time)
         self._veh_pts: deque[tuple[float, float, float, float, float]] = deque(maxlen=96)
+        # Spatial Taboo / dead-end revisit memory: [(wx, wz, strength, sim_time), ...]
+        self._taboo_anchors: list[list[float]] = []
 
     def _ensure_manifold(self, route: np.ndarray, checkpoints: np.ndarray) -> np.ndarray:
         sig = (len(route), float(route[0, 0]), float(route[-1, 1])) if len(route) else (0, 0.0, 0.0)
@@ -276,6 +278,146 @@ class LocalManifoldSkill:
                 return max(0.0, d - min_clear)
             d += step
         return max_dist
+
+    def record_taboo(self, wx: float, wz: float, sim_time: float, strength: float = 1.0) -> None:
+        """Record a world-frame dead-end / oscillation trap anchor (pure physical pose, decays over 28s)."""
+        self._taboo_anchors = [a for a in self._taboo_anchors if (sim_time - a[3]) <= 28.0]
+        for a in self._taboo_anchors:
+            if math.hypot(a[0] - wx, a[1] - wz) < 0.95:
+                a[0] = 0.7 * a[0] + 0.3 * wx
+                a[1] = 0.7 * a[1] + 0.3 * wz
+                a[2] = min(2.6, a[2] + 0.45 * strength)
+                a[3] = sim_time
+                return
+        if len(self._taboo_anchors) >= 24:
+            self._taboo_anchors.pop(0)
+        self._taboo_anchors.append([float(wx), float(wz), float(min(2.6, strength)), float(sim_time)])
+
+    def active_taboo_points(self, sim_time: float) -> list[tuple[float, float, float]]:
+        """Return currently active decaying taboo anchors [(wx, wz, eff_strength), ...]."""
+        self._taboo_anchors = [a for a in self._taboo_anchors if (sim_time - a[3]) <= 28.0]
+        out: list[tuple[float, float, float]] = []
+        for wx, wz, st, t0 in self._taboo_anchors:
+            age = max(0.0, sim_time - t0)
+            eff = st * max(0.0, 1.0 - age / 28.0)
+            if eff > 0.12:
+                out.append((wx, wz, eff))
+        return out
+
+    def _scan_long_horizon_gaps(
+        self,
+        ego: EgoState,
+        obs: RawSensorBundle,
+        desired_left_rad: float,
+        veh_lane_side: float = 0.0,
+    ) -> tuple[float, float, float, float, float, float, float]:
+        """Vectorized 6-14m 2D LiDAR navigable corridor & multi-gap funnel scanner (<0.25ms).
+
+        Returns:
+          (long_left_m, long_center_m, long_right_m,
+           best_gap_left_rad, best_gap_width_m, best_gap_depth_m, ahead_deadend_risk)
+        Convention: angle > 0 is LEFT, angle < 0 is RIGHT (matching lateral_bias & rel_left).
+        """
+        if not obs.lidar_valid or len(obs.lidar_ranges) == 0:
+            return 9.0, 9.0, 9.0, float(np.clip(desired_left_rad, -0.8, 0.8)), 3.0, 9.0, 0.0
+
+        ranges = obs.lidar_ranges
+        n = len(ranges)
+        # Convert raw LiDAR angles (-LEFT, +RIGHT) to left_angles (+LEFT, -RIGHT)
+        left_angles = -(obs.lidar_angle_min + np.arange(n, dtype=np.float32) * obs.lidar_angle_step)
+        n_bins = 40
+        max_ang = math.radians(100.0)
+        bin_step = (2.0 * max_ang) / n_bins
+        bin_centers = -max_ang + (np.arange(n_bins, dtype=np.float32) + 0.5) * bin_step
+
+        valid = np.isfinite(ranges) & (ranges > 0.14) & (np.abs(left_angles) < max_ang)
+        raw_depth = np.full(n_bins, 14.0, dtype=np.float32)
+        if np.any(valid):
+            la_v = left_angles[valid]
+            r_v = np.minimum(ranges[valid], 14.0)
+            b_idx = np.clip(((la_v + max_ang) / bin_step).astype(np.int32), 0, n_bins - 1)
+            # Fast minimum depth per 5-deg bin
+            np.minimum.at(raw_depth, b_idx, r_v)
+
+        # Eroded depth: 3-bin neighborhood minimum (~15 deg ~ 1.05m @ 4m) rejects narrow cracks!
+        padded = np.pad(raw_depth, 1, mode="edge")
+        eroded = np.minimum(np.minimum(padded[:-2], padded[1:-1]), padded[2:])
+
+        # Sector depths (LEFT: +18..+68 deg, CENTER: -16..+16 deg, RIGHT: -68..-18 deg)
+        deg = np.degrees(bin_centers)
+        l_mask = (deg >= 18.0) & (deg <= 68.0)
+        c_mask = (deg >= -16.0) & (deg <= 16.0)
+        r_mask = (deg >= -68.0) & (deg <= -18.0)
+        long_left = float(np.max(eroded[l_mask])) if np.any(l_mask) else 9.0
+        long_center = float(np.percentile(eroded[c_mask], 25)) if np.any(c_mask) else 9.0
+        long_right = float(np.max(eroded[r_mask])) if np.any(r_mask) else 9.0
+
+        # Identify best contiguous navigable gap (prefer deep, wide, goal-aligned openings away from vehicle lane!)
+        desired_clamped = float(np.clip(desired_left_rad, -math.radians(82.0), math.radians(82.0)))
+        best_score = -1e9
+        best_ang = desired_clamped
+        best_w = 1.2
+        best_d = long_center
+
+        # Scan candidate gap thresholds (3.6m deep corridors first, fallback to 2.1m tight corridors)
+        found_gap = False
+        for thresh in (3.6, 2.1, 1.3):
+            open_bins = eroded >= thresh
+            if not np.any(open_bins):
+                continue
+            i = 0
+            while i < n_bins:
+                if not open_bins[i]:
+                    i += 1
+                    continue
+                j = i
+                while j < n_bins and open_bins[j]:
+                    j += 1
+                # Contiguous open sector [i, j)
+                span_rad = (j - i) * bin_step
+                seg_depths = eroded[i:j]
+                seg_angs = bin_centers[i:j]
+                eff_d = float(np.percentile(seg_depths, 65))
+                width_m = 2.0 * min(eff_d, 6.0) * math.sin(min(span_rad * 0.5, 1.2))
+                min_pass_w = 2.0 * ego.robot_radius + 0.30
+                if width_m >= min_pass_w or thresh <= 1.35:
+                    # Pick aim angle inside this gap closest to desired_clamped while staying >= 1 bin off walls!
+                    inner_lo = i + (1 if (j - i) >= 3 else 0)
+                    inner_hi = j - (1 if (j - i) >= 3 else 0)
+                    cand_angs = bin_centers[inner_lo:inner_hi]
+                    idx_near = int(np.argmin(np.abs(cand_angs - desired_clamped)))
+                    aim_ang = float(cand_angs[idx_near])
+                    aim_depth = float(eroded[inner_lo + idx_near])
+                    align = math.cos(aim_ang - desired_clamped)
+                    veh_pen = 0.0
+                    if veh_lane_side > 0.5 and aim_ang > 0.18:
+                        veh_pen = 2.6
+                    elif veh_lane_side < -0.5 and aim_ang < -0.18:
+                        veh_pen = 2.6
+                    score = (
+                        min(aim_depth, 11.0) * (0.42 + 0.58 * max(-0.2, align))
+                        + 0.45 * min(width_m, 4.5)
+                        - 0.85 * abs(aim_ang - desired_clamped)
+                        - veh_pen
+                    )
+                    if score > best_score:
+                        best_score = score
+                        best_ang = aim_ang
+                        best_w = width_m
+                        best_d = aim_depth
+                        found_gap = True
+                i = j
+            if found_gap:
+                break
+
+        best_side = max(long_left, long_right)
+        deadend_risk = 0.0
+        if long_center < 4.2 and best_side > long_center + 1.1:
+            deadend_risk = float(np.clip((4.2 - long_center) / 3.0, 0.0, 1.0))
+        elif long_center < 2.2:
+            deadend_risk = float(np.clip((2.4 - long_center) / 1.8, 0.0, 1.0))
+
+        return long_left, long_center, long_right, best_ang, best_w, best_d, deadend_risk
 
     def record_vehicle_observations(self, sim_time: float, agents: list[TrackedAgent]) -> None:
         """Pure-sensor rolling memory of moving motor-vehicle positions & headings."""
@@ -491,6 +633,23 @@ class LocalManifoldSkill:
             macro_z = float(self._macro_wps[self._macro_wp_idx, 1])
             macro_dist = math.hypot(macro_x - ego.x, macro_z - ego.z)
 
+        # Long-horizon 6-14m LiDAR navigable corridor & multi-gap foresight
+        if eval_track == "track-a" and len(self._macro_wps) >= 2:
+            des_yaw = heading_xz(np.array([ego.x, ego.z]), np.array([macro_x, macro_z]))
+        else:
+            des_yaw = tangent_yaw
+        # Convert CityNav yaw error (+RIGHT, -LEFT) to left-positive bearing (+LEFT, -RIGHT)
+        desired_left_rad = -wrap_angle(des_yaw - ego.yaw)
+        (
+            long_left,
+            long_center,
+            long_right,
+            best_gap_left_rad,
+            best_gap_width_m,
+            best_gap_depth_m,
+            ahead_deadend_risk,
+        ) = self._scan_long_horizon_gaps(ego, obs, desired_left_rad)
+
         road = RoadGeometry(
             s=s_now,
             total_length=total_len,
@@ -525,6 +684,13 @@ class LocalManifoldSkill:
             right_wall_dist_m=right_wall_dist,
             front_left_clear_m=fl_clear,
             front_right_clear_m=fr_clear,
+            long_clear_left_m=long_left,
+            long_clear_center_m=long_center,
+            long_clear_right_m=long_right,
+            best_gap_left_rad=best_gap_left_rad,
+            best_gap_width_m=best_gap_width_m,
+            best_gap_depth_m=best_gap_depth_m,
+            ahead_deadend_risk=ahead_deadend_risk,
         )
 
         # Navigation goal (next checkpoint if active, else final goal)

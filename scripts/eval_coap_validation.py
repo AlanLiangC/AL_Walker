@@ -38,6 +38,11 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
     fired_counts: Counter[str] = Counter()
     shield_hits = 0
     steps = 0
+    reversals = 0
+    yaw_flips = 0
+    prev_thr_sign = 0
+    prev_trn_sign = 0
+    visit_cells: Counter[tuple[int, int]] = Counter()
     method = "city-native" if ep.get("backend") == "native" else "city-ue"
     with CityNavPhysicalAdapter(
         episode=eid,
@@ -54,6 +59,19 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
             act = agent.act(obs, blocking_vlm=False)
             if act.shield_triggered:
                 shield_hits += 1
+            thr_s = 1 if act.throttle > 0.05 else (-1 if act.throttle < -0.05 else 0)
+            if thr_s != 0 and prev_thr_sign != 0 and thr_s != prev_thr_sign:
+                reversals += 1
+            if thr_s != 0:
+                prev_thr_sign = thr_s
+            trn_s = 1 if act.turn > 0.25 else (-1 if act.turn < -0.25 else 0)
+            if trn_s != 0 and prev_trn_sign != 0 and trn_s != prev_trn_sign:
+                yaw_flips += 1
+            if trn_s != 0:
+                prev_trn_sign = trn_s
+            w_cur = getattr(agent, "_last_world", None)
+            if w_cur is not None:
+                visit_cells[(int(round(w_cur.ego.x / 0.5)), int(round(w_cur.ego.z / 0.5)))] += 1
             for s in getattr(agent, "_last_fired_skills", ()):
                 fired_counts[s] += 1
             obs, _, term, trunc, info = env.step(act.throttle, act.turn, act.brake)
@@ -61,6 +79,7 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
             if term or trunc or info.get("status") != "running":
                 break
         last_tele = agent.telemetry(include_arrows=False)
+    revisit_pct = round(sum(v - 1 for v in visit_cells.values() if v > 8) / max(1, steps) * 100.0, 1)
 
     events = info.get("events", [])
     crit_events = [e for e in events if e.get("critical")]
@@ -106,6 +125,9 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
         "soft_codes": [e["code"] for e in soft_events],
         "social": info.get("social", {}),
         "shield_hits": shield_hits,
+        "reversals": reversals,
+        "yaw_flips": yaw_flips,
+        "revisit_pct": revisit_pct,
         "top_skills": fired_counts.most_common(5),
         "last_ego": ego,
         "last_road": {
@@ -134,10 +156,14 @@ def summarize(rows: list[dict[str, Any]], label: str) -> dict[str, Any]:
     mean_ps = sum(float(r["social"].get("personalSpacePersonSeconds", 0.0)) for r in rows) / max(1, n)
     mean_nm = sum(float(r["social"].get("nearMisses", 0.0)) for r in rows) / max(1, n)
     mean_gc = sum(float(r["social"].get("groupIntrusions", 0.0)) for r in rows) / max(1, n)
+    mean_rev = sum(float(r.get("reversals", 0)) for r in rows) / max(1, n)
+    mean_yf = sum(float(r.get("yaw_flips", 0)) for r in rows) / max(1, n)
+    mean_rvp = sum(float(r.get("revisit_pct", 0.0)) for r in rows) / max(1, n)
 
     fail_reasons = Counter()
     crit_details = Counter()
     soft_counts = Counter()
+    by_track = defaultdict(lambda: [0, 0, 0.0])
     by_guidance = defaultdict(lambda: [0, 0, 0.0])  # [succ, total, score_sum]
     by_diff = defaultdict(lambda: [0, 0, 0.0])
     by_backend = defaultdict(lambda: [0, 0, 0.0])
@@ -147,6 +173,7 @@ def summarize(rows: list[dict[str, Any]], label: str) -> dict[str, Any]:
     for r in rows:
         ok = 1 if r["status"] == "success" else 0
         for bucket, key in (
+            (by_track, r.get("evalTrack", "track-c")),
             (by_guidance, r["guidanceLevel"]),
             (by_diff, r["difficulty"]),
             (by_backend, r["backend"]),
@@ -175,6 +202,9 @@ def summarize(rows: list[dict[str, Any]], label: str) -> dict[str, Any]:
         f"Mean Score: {mean_score:.1f} | Mean Progress: {100*mean_prog:.1f}% | "
         f"PS(p·s): {mean_ps:.2f} | NearMiss: {mean_nm:.2f} | GroupCut: {mean_gc:.2f}"
     )
+    print(
+        f"Anti-Oscillation: MeanReversals={mean_rev:.2f} | MeanYawFlips={mean_yf:.2f} | MeanRevisit%={mean_rvp:.1f}%"
+    )
     print("Top Failure Modes:", fail_reasons.most_common(15))
     print("Top Soft Violations:", soft_counts.most_common(10))
 
@@ -183,6 +213,7 @@ def summarize(rows: list[dict[str, Any]], label: str) -> dict[str, Any]:
         parts = [f"{k}:{v[0]}/{v[1]}({100*v[0]/max(1,v[1]):.0f}%,sc={v[2]/max(1,v[1]):.0f})" for k, v in items]
         print(f"  {title:10s}: " + " | ".join(parts))
 
+    _fmt("Track", by_track)
     _fmt("Backend", by_backend)
     _fmt("Guidance", by_guidance)
     _fmt("Difficulty", by_diff)
@@ -202,8 +233,12 @@ def summarize(rows: list[dict[str, Any]], label: str) -> dict[str, Any]:
         "mean_ps": round(mean_ps, 3),
         "mean_near_miss": round(mean_nm, 3),
         "mean_group_cut": round(mean_gc, 3),
+        "mean_reversals": round(mean_rev, 3),
+        "mean_yaw_flips": round(mean_yf, 3),
+        "mean_revisit_pct": round(mean_rvp, 2),
         "fail_reasons": dict(fail_reasons.most_common(25)),
         "soft_violations": dict(soft_counts.most_common(15)),
+        "by_track": {k: {"succ": v[0], "n": v[1], "mean_score": round(v[2] / max(1, v[1]), 1)} for k, v in by_track.items()},
         "by_guidance": {k: {"succ": v[0], "n": v[1], "mean_score": round(v[2] / max(1, v[1]), 1)} for k, v in by_guidance.items()},
         "by_difficulty": {k: {"succ": v[0], "n": v[1], "mean_score": round(v[2] / max(1, v[1]), 1)} for k, v in by_diff.items()},
         "by_backend": {k: {"succ": v[0], "n": v[1], "mean_score": round(v[2] / max(1, v[1]), 1)} for k, v in by_backend.items()},

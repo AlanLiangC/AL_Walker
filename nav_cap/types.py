@@ -83,6 +83,11 @@ class EgoState:
     robot_radius: float = 0.46
     robot_max_speed: float = 1.85
     robot_max_turn: float = 2.60
+    # Pure-sensor anti-oscillation & stagnation telemetry (zero GT)
+    oscillation_score: float = 0.0        # [0, 1] recent back-and-forth / yaw-flip / revisit oscillation index
+    reversal_count_recent: int = 0        # throttle or sharp-turn sign flips in last 5s
+    net_progress_4s_m: float = 4.0        # net straight-line displacement over last 4s (m)
+    revisit_heat: float = 0.0             # [0, 1] local revisit density within 0.85m over last 16s
 
 
 @dataclass(slots=True)
@@ -122,6 +127,14 @@ class RoadGeometry:
     front_right_clear_m: float = 9.0      # near front-right cone clearance (-44..-6 deg)
     veh_lane_ahead_m: float = 99.0        # distance to observed motor-vehicle stream ahead
     veh_lane_side: float = 0.0            # +1 = vehicle lane to left, -1 = to right, 0 = none
+    # Long-horizon 6-14m LiDAR navigable corridor & multi-gap foresight (cures short-sightedness!)
+    long_clear_left_m: float = 9.0        # eroded navigable depth in front-left sector (+18..+68 deg)
+    long_clear_center_m: float = 9.0      # eroded navigable depth in center corridor (-18..+18 deg)
+    long_clear_right_m: float = 9.0       # eroded navigable depth in front-right sector (-68..-18 deg)
+    best_gap_left_rad: float = 0.0        # bearing (+LEFT, -RIGHT) to deepest goal-aligned open gap
+    best_gap_width_m: float = 3.0         # physical opening width of best navigable gap (m)
+    best_gap_depth_m: float = 9.0         # navigable depth of best gap (0..14 m)
+    ahead_deadend_risk: float = 0.0       # [0, 1] high when straight ahead closes < 4.2m while side corridor is deep
 
 
 @dataclass(slots=True)
@@ -237,6 +250,11 @@ class FieldParams:
     yield_wait: bool = False
     reverse_escape: bool = False
     lookahead_scale: float = 1.0          # [0.4, 1.6]
+    # Long-horizon foresight, temporal commitment & strict-legal-set stochastic exploration
+    exploration_temp: float = 0.08        # [0.0, 1.0] Boltzmann temperature over strictly LEGAL trajectories
+    horizon_scale: float = 1.25           # [0.8, 2.2] multi-horizon lookahead & arc length multiplier
+    commit_s: float = 1.40                # [0.4, 4.0] temporal commitment window for chosen legal branch
+    taboo_weight: float = 1.20            # [0.0, 4.0] spatial revisit / dead-end taboo avoidance weight
     active_skill: str = "ManifoldCruiseSkill"
     mode_tag: str = "CRUISE_ON_MANIFOLD"
     reason: str = ""
@@ -252,6 +270,10 @@ class FieldParams:
         self.lateral_bias = float(np.clip(self.lateral_bias, -2.6, 2.6))
         self.corridor_slack_m = float(np.clip(self.corridor_slack_m, 0.0, 4.8))
         self.lookahead_scale = float(np.clip(self.lookahead_scale, 0.4, 1.6))
+        self.exploration_temp = float(np.clip(self.exploration_temp, 0.0, 1.0))
+        self.horizon_scale = float(np.clip(self.horizon_scale, 0.8, 2.2))
+        self.commit_s = float(np.clip(self.commit_s, 0.4, 4.0))
+        self.taboo_weight = float(np.clip(self.taboo_weight, 0.0, 4.0))
         self.stop_line_dist_m = float(np.clip(self.stop_line_dist_m, -2.0, 99.0))
         return self
 
@@ -306,4 +328,6 @@ class WorldState:
     visual_detections: list[VisualDetection] = field(default_factory=list)
     # Latest rare VLM fact (if any)
     vlm_fact: SemanticFact | None = None
+    # Rolling spatial taboo anchors [(wx, wz, strength), ...] where oscillation/dead-end stops occurred
+    taboo_points: list[tuple[float, float, float]] = field(default_factory=list)
     diagnostics: dict[str, Any] = field(default_factory=dict)

@@ -94,6 +94,33 @@ class PerceptionPipeline:
         veh_ahead_m, veh_side = self.manifold_skill.query_vehicle_lane(ego, road)
         road.veh_lane_ahead_m = veh_ahead_m
         road.veh_lane_side = veh_side
+        # Re-bias long-horizon gap selection away from observed motor-vehicle roadways when known!
+        if abs(veh_side) > 0.5:
+            des_l = -road.heading_err_rad
+            if road.eval_track == "track-a" and road.macro_wp_count >= 2:
+                des_y = math.atan2(road.macro_goal_x - ego.x, -(road.macro_goal_z - ego.z))
+                des_l = -math.atan2(math.sin(des_y - ego.yaw), math.cos(des_y - ego.yaw))
+            (
+                road.long_clear_left_m,
+                road.long_clear_center_m,
+                road.long_clear_right_m,
+                road.best_gap_left_rad,
+                road.best_gap_width_m,
+                road.best_gap_depth_m,
+                road.ahead_deadend_risk,
+            ) = self.manifold_skill._scan_long_horizon_gaps(ego, obs, des_l, veh_lane_side=veh_side)
+
+        # Record spatial taboo anchor when oscillating or hitting static bumper dead-ends (never during signal wait!)
+        if not intentionally_waiting:
+            if last_action is not None and last_action.shield_triggered and (
+                "HARD_LIDAR_STOP" in last_action.shield_reason or "HARD_DEPTH_STOP" in last_action.shield_reason
+            ):
+                # Drop taboo anchor 0.65m ahead of current bumper (right on the dead-end trap!)
+                fx_e, fz_e = math.sin(ego.yaw), -math.cos(ego.yaw)
+                self.manifold_skill.record_taboo(ego.x + 0.65 * fx_e, ego.z + 0.65 * fz_e, obs.sim_time, strength=1.2)
+            elif ego.oscillation_score >= 0.42 or ego.stuck_duration_s >= 1.8:
+                self.manifold_skill.record_taboo(ego.x, ego.z, obs.sim_time, strength=0.9)
+        taboo_pts = self.manifold_skill.active_taboo_points(obs.sim_time)
         depth_pts_fr = self._extract_depth_obstacle_pts_fr(obs)
 
         # First run fast L1+L2 (Open-Vocab Vision + CV + LiDAR) traffic semantics, then check rare L3 VLM gate
@@ -132,6 +159,7 @@ class PerceptionPipeline:
             depth_pts_fr=depth_pts_fr,
             visual_detections=visual_dets,
             vlm_fact=vlm_fact,
+            taboo_points=taboo_pts,
             diagnostics={
                 "perception_ms": round(perc_ms, 3),
                 "vision": self.vision_skill.stats(),

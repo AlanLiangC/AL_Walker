@@ -183,6 +183,45 @@ class TestNavCapCore(unittest.TestCase):
                 self.assertEqual(len(tgt), 2)
                 self.assertGreater(math.hypot(tgt[0], tgt[1]), 0.5)
 
+    def test_long_horizon_taboo_and_legal_stochasticity(self):
+        from nav_cap.adapters.citynav_adapter import CityNavPhysicalAdapter
+        from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
+
+        agent = CodeOnlyPolicyAgent(mode="code-only")
+        agent.perception.vision_skill.enabled = False
+        # Verify all 24 v16 skills loaded and compiled cleanly in AST sandbox
+        self.assertGreaterEqual(len(agent.registry.ordered_skills()), 24)
+        names = {r.name for r, _ in agent.registry.ordered_skills()}
+        for required in (
+            "NaturalLegalExplorationSkill",
+            "SidewalkBoundaryMarginSkill",
+            "LongHorizonGapForesightSkill",
+            "AntiOscillationBreakoutSkill",
+        ):
+            self.assertIn(required, names)
+
+        # Verify long-horizon gap scanner, oscillation telemetry & taboo memory on real episode
+        agent.reset()
+        with CityNavPhysicalAdapter(
+            episode="boulevard-07-e03", robot="go2", endpoint=None, ticks=2, eval_track="track-a"
+        ) as env:
+            obs, _ = env.reset(seed=0)
+            for _ in range(15):
+                act = agent.act(obs, blocking_vlm=False)
+                obs, _, term, trunc, _ = env.step(act.throttle, act.turn, act.brake)
+                if term or trunc:
+                    break
+            w = agent._last_world
+            self.assertIsNotNone(w)
+            self.assertGreater(w.road.best_gap_depth_m, 1.0)
+            self.assertGreaterEqual(w.ego.oscillation_score, 0.0)
+            self.assertLessEqual(w.ego.oscillation_score, 1.0)
+            # Test taboo anchor recording & decay
+            agent.perception.manifold_skill.record_taboo(w.ego.x, w.ego.z, w.sim_time, strength=1.2)
+            pts = agent.perception.manifold_skill.active_taboo_points(w.sim_time + 1.0)
+            self.assertEqual(len(pts), 1)
+            self.assertGreater(pts[0][2], 0.8)
+
 
 if __name__ == "__main__":
     unittest.main()
