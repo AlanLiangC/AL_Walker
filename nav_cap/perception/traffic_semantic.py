@@ -51,6 +51,7 @@ class TrafficSemanticSkill:
         self._stop_latch_until = -1.0
         self._stop_latch_dist = 99.0
         self._stop_latch_conf = 0.0
+        self._in_crosswalk_s = 0.0
         self.last_water_hazard = False
 
     def _detect_lidar_cross_traffic(
@@ -185,7 +186,14 @@ class TrafficSemanticSkill:
 
         crosswalk_detected = horiz_cw or vert_cw
         cw_dist = 5.5 if crosswalk_detected else 99.0
+        cw_center_u = 0.0
         if crosswalk_detected:
+            col_weights = stripe_mask.sum(axis=0)
+            w_sum = float(np.sum(col_weights))
+            if w_sum > 1e-3:
+                # road_rgb spans x in [32, 288] of 320px frame -> map centroid to [-1, +1]
+                cx_full = 32.0 + float(np.sum(col_weights * np.arange(len(col_weights), dtype=np.float32)) / w_sum)
+                cw_center_u = float(np.clip((cx_full / 320.0 - 0.5) * 2.0, -1.0, 1.0))
             if depth is not None and depth.size > 0:
                 dh, dw = depth.shape
                 patch = depth[int(dh * 0.62) : int(dh * 0.92), int(dw * 0.28) : int(dw * 0.72)]
@@ -219,14 +227,27 @@ class TrafficSemanticSkill:
         water_ratio = float(np.mean(blue_water))
         water_ahead = water_ratio > 0.34
 
+        # 5. Visual asphalt-roadway vs lighter paved-sidewalk ground asymmetry (lower-left vs lower-right)
+        gl_hsv = hsv[122:176, 16:142]
+        gr_hsv = hsv[122:176, 178:304]
+        asph_l = float(np.mean((gl_hsv[:, :, 2] < 92) & (gl_hsv[:, :, 1] < 45)))
+        asph_r = float(np.mean((gr_hsv[:, :, 2] < 92) & (gr_hsv[:, :, 1] < 45)))
+        road_asphalt_side = 0
+        if asph_l > 0.56 and asph_r < 0.28 and (asph_l - asph_r) > 0.28:
+            road_asphalt_side = 1   # dark asphalt roadway on LEFT
+        elif asph_r > 0.56 and asph_l < 0.28 and (asph_r - asph_l) > 0.28:
+            road_asphalt_side = -1  # dark asphalt roadway on RIGHT
+
         return {
             "signal": signal_cv,
             "confidence": signal_conf,
             "crosswalk_detected": crosswalk_detected,
             "crosswalk_dist_m": cw_dist,
+            "crosswalk_center_u": cw_center_u,
             "work_zone_ahead": work_zone_ahead,
             "orange_ratio": orange_ratio,
             "water_ahead": water_ahead,
+            "road_asphalt_side": road_asphalt_side,
         }
 
     def update(
@@ -396,6 +417,13 @@ class TrafficSemanticSkill:
         elif state != "STOP_SIGN":
             self._stop_hold_s = 0.0
 
+        # Track continuous crosswalk dwell time to avoid `crosswalk-linger`
+        cw_center_u = float(cv_res.get("crosswalk_center_u", 0.0)) if cv_res is not None else 0.0
+        if cw_detected and dist_stop < 1.6 and state not in ("RED", "GUARD_CLOSED", "STOP_SIGN", "YIELD_TRAFFIC"):
+            self._in_crosswalk_s += dt
+        elif not cw_detected or dist_stop > 2.2:
+            self._in_crosswalk_s = max(0.0, self._in_crosswalk_s - 2.0 * dt)
+
         return TrafficLightState(
             state=state,  # type: ignore[arg-type]
             dist_to_stop_line_m=dist_stop,
@@ -407,4 +435,7 @@ class TrafficSemanticSkill:
             stop_sign_hold_elapsed_s=self._stop_hold_s,
             stop_sign_cleared=stop_cleared,
             source=source,
+            crosswalk_center_u=cw_center_u,
+            in_crosswalk_s=self._in_crosswalk_s,
+            road_asphalt_side=int(cv_res.get("road_asphalt_side", 0)) if cv_res is not None else 0,
         )

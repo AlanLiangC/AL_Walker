@@ -26,9 +26,9 @@ from nav_cap.perception.pipeline import PerceptionPipeline
 
 
 class CameraAdapter(CityNavPhysicalAdapter):
-    def _build_bundle(self, result):
+    def _build_bundle(self, result, **kwargs):
         self.snapshot = result["visual"]
-        return super()._build_bundle(result)
+        return super()._build_bundle(result, **kwargs)
 
     def side_view(self, angle):
         state = self.snapshot

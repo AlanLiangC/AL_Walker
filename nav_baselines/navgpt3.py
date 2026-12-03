@@ -11,18 +11,29 @@ from nav_baselines.pointgoal import control_waypoint
 
 
 def route_instruction(route):
-    segments = np.diff(route, axis=0)
-    segments = segments[np.linalg.norm(segments, axis=1) > 0.1]
-    if not len(segments):
-        return "Proceed carefully to the end of the sidewalk and stop."
-    parts = [f"Follow the marked pedestrian route for about {np.linalg.norm(segments[0]):.0f} metres."]
-    for previous, segment in zip(segments, segments[1:]):
-        cross = previous[0] * segment[1] - previous[1] * segment[0]
-        angle = math.degrees(math.atan2(-cross, np.dot(previous, segment)))
-        if abs(angle) > 25:
-            parts.append("Turn left." if angle > 0 else "Turn right.")
-        parts.append(f"Continue for about {np.linalg.norm(segment):.0f} metres.")
-    return " ".join([*parts, "Stop at the end of the route."])
+    raw = np.diff(route, axis=0)
+    raw = raw[np.linalg.norm(raw, axis=1) > 0.5]
+    if not len(raw):
+        return "Proceed along the sidewalk to the destination and stop."
+    # Merge consecutive nearly-collinear sub-segments into clean human street-level legs
+    legs = [raw[0].copy()]
+    for seg in raw[1:]:
+        prev = legs[-1]
+        cross = prev[0] * seg[1] - prev[1] * seg[0]
+        angle = math.degrees(math.atan2(-cross, float(np.dot(prev, seg))))
+        if abs(angle) <= 25:
+            legs[-1] = prev + seg
+        else:
+            legs.append(seg.copy())
+    round5 = lambda m: max(5, int(round(m / 5.0) * 5))
+    parts = [f"Head straight along the street corridor for about {round5(float(np.linalg.norm(legs[0])))} metres."]
+    for prev, seg in zip(legs, legs[1:]):
+        cross = prev[0] * seg[1] - prev[1] * seg[0]
+        angle = math.degrees(math.atan2(-cross, float(np.dot(prev, seg))))
+        turn_word = "Turn left at the intersection" if angle > 0 else "Turn right at the intersection"
+        parts.append(f"{turn_word} and continue for about {round5(float(np.linalg.norm(seg)))} metres.")
+    parts.append("Stay on walkable sidewalks, use marked crosswalks to cross roads, yield to pedestrians, and stop at the destination.")
+    return " ".join(parts)
 
 
 class NavGPTNavigation:
@@ -34,7 +45,7 @@ class NavGPTNavigation:
 
         path = runtime / "checkpoints/navgpt3"
         with torch.cuda.device(device):
-            self.model = NavGPTVLA(str(path), view_num=1, frame_cache="on_demand")
+            self.model = NavGPTVLA(str(path), view_num=1, frame_cache="precompute")
         self.metadata = {"checkpoint": str(path), "device": str(self.model.model.device), "rgb_hz": 1,
                          "camera_views": 1, "waypoint_scale": "habitat_nav"}
         self.reset_episode(seed=seed, instruction=instruction)
@@ -58,8 +69,9 @@ class NavGPTNavigation:
         self.last_sample = obs.sim_time
         image = Image.fromarray(obs.rgb).resize((400, 400), Image.Resampling.BILINEAR)
         trajectory = np.asarray(self.model.act([image], self.instruction))
-        # Habitat maps its lateral component to +X (right).
-        path = trajectory[:, :2] * [1.0, -1.0]
+        # Upstream NavGPT-3 navigation.py maps local_position = [-wp_y, 0, -wp_x] in Habitat [+right, +up, -fwd],
+        # meaning NavGPTVLA outputs [x_forward, y_left] directly (DO NOT negate y!).
+        path = trajectory[:, :2]
         waypoint = control_waypoint(path)
         self.last_prediction = {"waypoint_m": waypoint, "path_m": path.tolist()}
         self.action = track_waypoint(world, waypoint)

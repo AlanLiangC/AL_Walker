@@ -16,7 +16,8 @@ const facilityNames={ commercial:'街区商铺',school:'教学楼',transit:'候�
   park:'绿地步道',water:'亲水平台',market:'市集广场',clinic:'门诊入口' };
 const zoneNames={
   school:['学区慢行',1.0],transit:['换乘候车区',1.1],clinic:['门诊落客区',1.08],
-  crowd:['市集慢行',.95],shared:['共享步行区',1.12],loading:['装卸通道',1.15],
+  crowd:['市集慢行',.95],nightmarket:['夜市慢行区',.90],plaza:['商业广场步行区',1.05],
+  shared:['共享步行区',1.12],loading:['装卸通道',1.15],
   park:['公园步道',1.25],
 };
 
@@ -28,6 +29,8 @@ function baseGrid(family,variant,rand) {
   const presets={
     oldtown:[[-47,-24,-2,22,47],[-37,-12,11,37]],
     market:[[-48,-24,0,23,48],[-38,-13,12,38]],
+    nightmarket:[[-46,-23,0,23,46],[-36,-12,12,36]],
+    plaza:[[-55,-28,0,28,55],[-43,-15,15,43]],
     boulevard:[[-54,-28,0,28,54],[-42,-14,14,42]],
     office:[[-54,-27,1,28,54],[-42,-14,14,42]],
     transit:[[-53,-27,0,27,53],[-41,-14,13,41]],

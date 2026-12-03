@@ -1,7 +1,7 @@
 import { box } from './city.mjs';
 import { clamp, randomSource } from './math.mjs';
 
-export const urbanDesignVersion='urban-district-v3';
+export const urbanDesignVersion='urban-district-v4';
 
 const rect=(x,z,w,d)=>box(x-w/2,z-d/2,x+w/2,z+d/2);
 const pick=(items,rand)=>items[Math.floor(rand()*items.length)];
@@ -11,6 +11,8 @@ const palettes={
   transit:['#a4aeb8','#b3b6b8','#99a5b1','#bab8b0'],
   clinic:['#bec4c2','#b4bcba','#c5c7c4','#adb7b8'],
   market:['#c7ac92','#be9c82','#c9b69b','#b4937a'],
+  nightmarket:['#a87b64','#8c6a5d','#b88d6e','#7d5f59'],
+  plaza:['#b9c0c6','#c9c3b8','#a5b2bd','#d0c8bc'],
   works:['#aba598','#9d9b94','#b5aa98','#8f9396'],
   school:['#c2a588','#b69278','#c7b39b','#a89886'],
   park:['#b8b49f','#adb5a0','#c2b8a3','#a4ae9b'],
@@ -395,6 +397,77 @@ export function designUrbanBlocks(family,scene,xs,zs,roads,graph,bounds,detail) 
     for (let k=0;k<groveDensity;k++) {
       const tx=mx+(random()-.5)*(w-9), tz=mz+(random()-.5)*(d-9);
       addTree(tx,tz,.82+random()*.42);
+    }
+  }
+
+  // 8. Authentic partial sidewalk encroachments (construction cones, cafe umbrellas, stalls,
+  // bike racks, planters) that narrow one side of the walkway while guaranteeing >= 1.65 m
+  // passable clearance on the opposite side — forces visual/spatial weaving instead of blind line-following!
+  const encroachmentRate=['nightmarket','market','works','oldtown','plaza','boulevard'].includes(family.id)?0.68:0.46;
+  const pointFree=(px,pz,margin=0.72)=>{
+    if (px<bounds.x1+1.2||px>bounds.x2-1.2||pz<bounds.z1+1.2||pz>bounds.z2-1.2) return false;
+    const probe=rect(px,pz,margin*2,margin*2);
+    for (const r of roads) {
+      if (boxesOverlap(probe,r,.15)||(r.cycle&&boxesOverlap(probe,r.cycle,.15))) return false;
+    }
+    if (buildings.some(b=>boxesOverlap(probe,b,.12))) return false;
+    if (water.some(w=>boxesOverlap(probe,w,.25))) return false;
+    if (barriers.some(b=>boxesOverlap(probe,b,.2))) return false;
+    if (trees.some(t=>boxesOverlap(probe,t,.15))) return false;
+    if (props.some(p=>boxesOverlap(probe,p,.15))) return false;
+    return true;
+  };
+  let encroachCount=0;
+  for (const [edgeIdx,edge] of edges.entries()) {
+    if (edge.crossing||edge.alley) continue;
+    const a=nodes[edge.from], b=nodes[edge.to];
+    const span=Math.hypot(b.x-a.x,b.z-a.z);
+    if (span<15.5) continue;
+    if (random()>encroachmentRate) continue;
+    const alongX=Math.abs(a.z-b.z)<1e-6;
+    const slots=span>24?[0.34,0.66]:[0.50];
+    for (const [si,t] of slots.entries()) {
+      if (encroachCount>=14) break;
+      const mx=a.x+(b.x-a.x)*t, mz=a.z+(b.z-a.z)*t;
+      const side=((edgeIdx+si+scene.variant)%2===0)?1:-1;
+      // Verify the opposite lane (at -side * 1.15m) has wide unobstructed clearance (>= 1.65m corridor)
+      const oppX=alongX?mx:mx-side*1.12;
+      const oppZ=alongX?mz-side*1.12:mz;
+      if (!pointFree(oppX,oppZ,0.78)) continue;
+      // Place compact real-world sidewalk encroachment on +side encroaching to ~0.42m from centerline
+      const roll=(edgeIdx*7+si*3+scene.variant)%6;
+      const lat=0.86;
+      const ex=alongX?mx:mx+side*lat;
+      const ez=alongX?mz+side*lat:mz;
+      const opts={edgeClear:0.32,nodeClear:5.0,roadClear:0.42,buildClear:0.28,propClear:0.42};
+      let ok=false;
+      if (roll===0||family.facility==='works') {
+        // Twin reflective construction cones partially jutting into walkway
+        const c1=rect(ex+(alongX?-.42:0),ez+(alongX?0:-.42),.34,.34);
+        const c2=rect(ex+(alongX?.42:0),ez+(alongX?0:.42),.34,.34);
+        ok=addProp(c1,'cone',.72,'#e66b28',{},opts);
+        if (ok) addProp(c2,'cone',.72,'#e66b28',{},{...opts,propClear:.16});
+      } else if (roll===1&&(family.facility==='market'||family.id==='nightmarket'||family.id==='boulevard')) {
+        // Sidewalk cafe table / small vendor display encroaching on one side
+        ok=addProp(rect(ex+(alongX?0:side*.18),ez+(alongX?side*.18:0),.92,.92),'cafe_table',2.25,
+          pick(['#b45a46','#497562','#c29248'],random),{},opts);
+      } else if (roll===2) {
+        // Curbside waste bin + bollard pinch
+        ok=addProp(rect(ex,ez,.56,.56),'bin',.92,'#4b5a58',{},opts);
+      } else if (roll===3) {
+        // Sidewalk flower planter box
+        const w=alongX?1.15:.58, d=alongX?.58:1.15;
+        ok=addProp(rect(ex,ez,w,d),'planter',.72,'#8d8576',{},opts);
+      } else if (roll===4) {
+        // Shared bike parking rack jutting onto sidewalk edge
+        const w=alongX?1.45:.56, d=alongX?.56:1.45;
+        ok=addProp(rect(ex+(alongX?0:side*.12),ez+(alongX?side*.12:0),w,d),'bike_rack',1.02,'#4c585f',{},opts);
+      } else {
+        // Street utility box narrowing sidewalk
+        const w=alongX?.82:.50, d=alongX?.50:.82;
+        ok=addProp(rect(ex,ez,w,d),'utility_box',1.35,'#788184',{},opts);
+      }
+      if (ok) encroachCount++;
     }
   }
 

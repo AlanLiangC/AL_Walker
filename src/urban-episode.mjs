@@ -1,5 +1,6 @@
 import { OPEN_SPEED } from './rules.mjs';
 import { areaDistance, contains } from './math.mjs';
+import { buildNaturalGuidance, degradeRoute } from './navigation.mjs';
 import { benchmarkVersion, challengeVersion, findEpisode, nativeExtendedRoutes, scenarios } from './scene-families.mjs';
 import { getUrbanScene } from './urban-scene.mjs';
 import { trafficThreat, urbanSignal, urbanTraffic } from './urban-traffic.mjs';
@@ -62,6 +63,8 @@ function checkUrbanRules(engine,player,actors,dt) {
   trackRule(engine,'no-yield',yieldTarget&&speed>.88,dt,.4,player);
   trackRule(engine,'group-cut',(engine.socialMetrics?.activeGroups?.size??0)>0&&speed>.25,dt,.35,player,'穿行同行群体或交谈圈');
   trackRule(engine,'personal-space',engine.socialMetrics?.insidePersonalSpace&&speed>.88,dt,.35,player);
+  const lingerDanger=!!crossing&&speed<.16&&(world.crossingSignal(engine.time,crossing).state==='stop'||incomingTraffic(crossing,actors));
+  trackRule(engine,'crosswalk-linger',lingerDanger,dt,4.5,player,crossing?.name);
   trackRule(engine,'speeding',speed>speedLimit+.10,dt,.70,player,crossing?.name??speedZone?.name);
   return { speedLimit,yieldTarget,crossing:crossing?.id??null,zone:speedZone?.name??null,
     stopReady:!!stop?.stopped };
@@ -102,13 +105,18 @@ export function urbanEpisode(episodeId,seedOverride) {
   }
   const seed=seedOverride??episode.seed;
   const phase=(seed%97)/5+(episode.scenario==='staggered'?9:0);
+  const guidanceLevel=episode.guidanceLevel??'precise';
+  const corridorWidthM=guidanceLevel==='waypoint-only'?9.5:guidanceLevel==='coarse'?6.5:1.8;
+  const routeCrossings=route.crossings.map(id=>layout.crossings.find(c=>c.id===id)).filter(Boolean);
+  const policyPoints=degradeRoute(route.points,guidanceLevel,seed,routeCrossings,layout.roads??[]);
+  const guidanceHint=buildNaturalGuidance(policyPoints,guidanceLevel,routeCrossings);
   const task={
     id:episodeId,name:scenario.name,from:'路点 '+String(route.start+1).padStart(2,'0'),to:'路点 '+String(route.goal+1).padStart(2,'0'),
     description:layout.name+'中的 '+Math.round(route.length)+' 米通行任务。',
-    conditions:[...new Set(route.crossings.map(id=>layout.crossings.find(c=>c.id===id).name))].join(' · ')||'无机动车道穿越',
+    conditions:[...new Set(routeCrossings.map(c=>c.name))].join(' · ')||'无机动车道穿越',
     limit:Math.ceil(((layout.native?route.length/.8+Math.max(0,route.points.length-2)*1.5:route.length/1.04)
-      +route.crossings.length*26+11)*scenario.slack+(scenario.streams??0)*13),
-    seed:episode.seed,points:route.points,
+      +route.crossings.length*26+11)*scenario.slack+(scenario.streams??0)*13+(guidanceLevel==='waypoint-only'?24:guidanceLevel==='coarse'?14:0)),
+    seed:episode.seed,points:route.points,policyPoints,guidanceLevel,corridorWidthM,guidanceHint,
     ...(route.checkpoints?{checkpoints:route.checkpoints,checkpointRadius:1.6}:{}),
   };
   return {
@@ -124,12 +132,34 @@ export function describeUrbanEpisode(id) {
   const world=urbanEpisode(id);
   const task=world.tasks[0];
   const {route}=world;
-  const extension=world.episode.difficulty ? { challengeVersion,population:world.population,
-    ...(world.socialEncounter?{socialEncounter:world.socialEncounter}:{}) } : {};
+  const crossingObjs=route.crossings.map(cid=>world.crossings.find(c=>c.id===cid)).filter(Boolean);
+  const ruleTags=[
+    ...new Set([
+      ...crossingObjs.map(c=>c.mode),
+      ...(world.layout.restricted?.map(r=>r.kind)??[]),
+      ...(world.layout.cycleLanes?.length?['cycle-lane']:[]),
+      ...(world.layout.zones?.length?['speed-zone']:[]),
+      ...(world.scenario.social?['social']:[]),
+      ...(task.guidanceLevel&&task.guidanceLevel!=='precise'?[task.guidanceLevel]:[]),
+    ]),
+  ];
+  const extension={
+    ...(world.episode.difficulty?{challengeVersion}:{}),
+    population:world.population,
+    ...(world.socialEncounter?{socialEncounter:world.socialEncounter}:{}),
+  };
   return structuredClone({ ...world.episode,benchmarkVersion,
+    backend:world.layout.native?'native':'synthetic',
+    family:world.layout.family.id,
+    familyName:world.layout.family.name,
+    guidanceLevel:task.guidanceLevel??'precise',
+    corridorWidthM:task.corridorWidthM??1.8,
+    guidanceHint:task.guidanceHint??null,
+    clutterLevel:world.episode.clutterLevel??'moderate',
+    difficulty:world.episode.difficulty??'medium',
+    ruleTags,
     sceneDesignVersion:world.layout.designVersion??(world.layout.authored?'authored-street-v1':'citynav-scatter-v1'),
-    ...extension,points:task.points,length:route.length,
+    ...extension,points:task.points,policyPoints:task.policyPoints,length:route.length,
     ...(task.checkpoints?{turns:route.turns,checkpoints:task.checkpoints.map(c=>c.point),checkpointRadius:task.checkpointRadius}:{}),
-    maxSeconds:task.limit,crossings:route.crossings
-      .map(id=>world.crossings.find(c=>c.id===id)),speedZones:world.layout.zones,restricted:world.layout.restricted });
+    maxSeconds:task.limit,crossings:crossingObjs,speedZones:world.layout.zones,restricted:world.layout.restricted });
 }

@@ -58,6 +58,9 @@ class RawSensorBundle:
     rgb: np.ndarray | None = None         # (H, W, 3) uint8 RGB
     depth: np.ndarray | None = None       # (H_d, W_d) float32 metric depth
     rgb_fov_deg: float = 86.0
+    # Navigation route guidance precision metadata (public mission map property)
+    guidance_level: str = "precise"       # "precise" | "coarse" | "waypoint-only"
+    corridor_width_m: float = 1.8
 
 
 @dataclass(slots=True)
@@ -101,6 +104,14 @@ class RoadGeometry:
     active_seg_end_x: float = 0.0         # current route segment vertex (prevents corner-cutting!)
     active_seg_end_z: float = 0.0
     active_seg_rem_m: float = 99.0
+    guidance_level: str = "precise"       # "precise" | "coarse" | "waypoint-only"
+    mission_corridor_width_m: float = 1.8 # coarse BEV corridor width from mission (1.8 / 6.5 / 9.5 m)
+    left_wall_dist_m: float = 9.0         # flank LiDAR median distance to left static facade
+    right_wall_dist_m: float = 9.0        # flank LiDAR median distance to right static facade
+    front_left_clear_m: float = 9.0       # near front-left cone clearance (+6..+44 deg)
+    front_right_clear_m: float = 9.0      # near front-right cone clearance (-44..-6 deg)
+    veh_lane_ahead_m: float = 99.0        # distance to observed motor-vehicle stream ahead
+    veh_lane_side: float = 0.0            # +1 = vehicle lane to left, -1 = to right, 0 = none
 
 
 @dataclass(slots=True)
@@ -168,6 +179,9 @@ class TrafficLightState:
     stop_sign_hold_elapsed_s: float = 0.0
     stop_sign_cleared: bool = False
     source: str = "none"                  # "none" | "lidar_flow" | "rgb_cv" | "rare_vlm"
+    crosswalk_center_u: float = 0.0       # horizontal centroid of detected zebra stripes [-1 left, +1 right]
+    in_crosswalk_s: float = 0.0           # continuous seconds spent inside detected crosswalk stripes
+    road_asphalt_side: int = 0            # +1 dark asphalt road on left, -1 on right, 0 balanced/unknown (RGB)
 
 
 @dataclass(slots=True)
@@ -205,7 +219,8 @@ class FieldParams:
     k_repulse: float = 1.35               # [0.2, 3.5]
     w_vortex: float = 1.35                # [0.0, 3.0]
     social_radius: float = 1.25           # [0.55, 2.8] m
-    lateral_bias: float = -0.15           # [-1.5, 1.5] m (+left, -right)
+    lateral_bias: float = -0.15           # [-2.6, 2.6] m (+left, -right)
+    corridor_slack_m: float = 0.0         # [0.0, 4.8] m extra corridor lateral freedom for coarse BEV corridors
     stop_line_active: bool = False
     stop_line_dist_m: float = 99.0
     full_stop_hold: bool = False
@@ -224,7 +239,8 @@ class FieldParams:
         self.k_repulse = float(np.clip(self.k_repulse, 0.2, 3.5))
         self.w_vortex = float(np.clip(self.w_vortex, 0.0, 3.0))
         self.social_radius = float(np.clip(self.social_radius, 0.55, 2.8))
-        self.lateral_bias = float(np.clip(self.lateral_bias, -1.5, 1.5))
+        self.lateral_bias = float(np.clip(self.lateral_bias, -2.6, 2.6))
+        self.corridor_slack_m = float(np.clip(self.corridor_slack_m, 0.0, 4.8))
         self.lookahead_scale = float(np.clip(self.lookahead_scale, 0.4, 1.6))
         self.stop_line_dist_m = float(np.clip(self.stop_line_dist_m, -2.0, 99.0))
         return self

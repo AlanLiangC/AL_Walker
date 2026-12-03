@@ -14,6 +14,7 @@ export const penalties = {
   'guard-closed': { label:'护学横道开放前进入', points:20, critical:true },
   'loading-zone': { label:'闯入装卸作业区', points:22, critical:true },
   'unsafe-gap': { label:'来车过近时进入无灯横道', points:12, critical:false },
+  'crosswalk-linger': { label:'斑马线内滞停阻挡车流', points:10, critical:false },
   jaywalk: { label:'未走斑马线，进入机动车道', points:24, critical:true },
   'work-zone': { label:'闯入施工禁行区', points:24, critical:true },
   'cycle-lane': { label:'占用非机动车道', points:8, critical:false },

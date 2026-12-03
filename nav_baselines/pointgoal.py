@@ -98,6 +98,8 @@ class PointGoalNavigation:
         self.feat_buffer = np.zeros((1, 19, 2048), dtype=np.float32)
         self.buffer_mask = np.zeros((1, 19), dtype=np.float32)
         self.mode_scores = None
+        self.top_candidates = None
+        self.plan_speed = None
 
     def _image(self, rgb):
         filter_mode = Image.Resampling.BILINEAR if self.method == "flowpilot" else Image.Resampling.BICUBIC
@@ -148,7 +150,14 @@ class PointGoalNavigation:
             },
         )
         self.mode_scores = scores[0].tolist()
-        return modes[0, scores[0].argmax(), :, :2]
+        best = int(scores[0].argmax())
+        top = np.argsort(scores[0])[-3:]
+        self.top_candidates = [modes[0, idx, ::4, :2].tolist() for idx in top if idx != best]
+        best_plan = modes[0, best]
+        # Honor FlowPilot's learned speed head (plan[23, 3] = speed 1.2s ahead, per official PurePursuit)
+        # so FlowPilot naturally decelerates/stops for pedestrians & sharp turns instead of forcing 0.8 m/s!
+        self.plan_speed = float(np.clip(best_plan[min(23, len(best_plan) - 1), 3], 0.0, 1.15))
+        return best_plan[:, :2]
 
     def act(self, world, obs):
         self.last_prediction = None
@@ -162,12 +171,22 @@ class PointGoalNavigation:
         if len(self.frames) < self.model.frames:
             self.last_action = command(world, 0.0, 0.0)
             return self.last_action
-        goal = route_target(world, lookahead=self.lookahead, clamp_corner=self.method != "flowpilot")
+        # Clamp lookahead to active route corner so FlowPilot still receives up to 20 m straight-avenue
+        # goals while aiming cleanly at 90-deg city sidewalk corners instead of through solid buildings!
+        goal = route_target(world, lookahead=self.lookahead, clamp_corner=True)
         path = self._predict(world, goal)
         waypoint = control_waypoint(path)
         self.last_prediction = {"goal_m": goal, "waypoint_m": waypoint,
                                 "path_m": path[::max(1, len(path) // 24)].tolist()}
         if self.mode_scores is not None:
             self.last_prediction["mode_scores"] = self.mode_scores
-        self.last_action = track_waypoint(world, waypoint)
+        if self.top_candidates:
+            self.last_prediction["candidates_m"] = self.top_candidates
+        if self.method == "flowpilot" and self.plan_speed is not None:
+            if self.plan_speed < 0.08:
+                self.last_action = command(world, 0.0, 0.0)
+            else:
+                self.last_action = track_waypoint(world, waypoint, limit=self.plan_speed)
+        else:
+            self.last_action = track_waypoint(world, waypoint)
         return self.last_action

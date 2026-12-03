@@ -89,6 +89,11 @@ class PerceptionPipeline:
         agents, groups = self.tracker_skill.update(
             ego, road, obs, self.manifold_skill, visual_detections=visual_dets
         )
+        # Update pure-sensor observed motor-vehicle lane memory (identifies live roadways vs sidewalks)
+        self.manifold_skill.record_vehicle_observations(obs.sim_time, agents)
+        veh_ahead_m, veh_side = self.manifold_skill.query_vehicle_lane(ego, road)
+        road.veh_lane_ahead_m = veh_ahead_m
+        road.veh_lane_side = veh_side
         depth_pts_fr = self._extract_depth_obstacle_pts_fr(obs)
 
         # First run fast L1+L2 (Open-Vocab Vision + CV + LiDAR) traffic semantics, then check rare L3 VLM gate

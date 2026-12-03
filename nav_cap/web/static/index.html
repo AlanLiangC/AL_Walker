@@ -152,6 +152,41 @@
   .swatch { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
   .bev-controls {
     position: absolute; bottom: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap;
+    max-width: calc(100% - 204px); z-index: 6;
+  }
+  .district-minimap-box {
+    position: absolute; bottom: 10px; right: 10px; z-index: 9;
+    width: 178px; height: 178px; border-radius: 12px; overflow: hidden;
+    background: rgba(6, 13, 28, 0.92); backdrop-filter: blur(8px);
+    border: 1.5px solid rgba(56, 189, 248, 0.42);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.58), inset 0 0 0 1px rgba(255,255,255,0.04);
+    transition: width .18s ease, height .18s ease;
+    display: flex; flex-direction: column;
+  }
+  .district-minimap-box.expanded { width: 274px; height: 274px; }
+  .district-minimap-hd {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    padding: 3px 7px; font-size: 9.5px; font-weight: 700; letter-spacing: .02em;
+    color: #bae6fd; background: rgba(15, 25, 50, 0.88); border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+    user-select: none;
+  }
+  .district-minimap-hd .mm-btns { display: flex; gap: 3px; }
+  .district-minimap-hd button {
+    border: 1px solid rgba(148,163,184,0.28); background: rgba(15,23,42,0.75); color: #cbd5e1;
+    border-radius: 5px; font-size: 9px; padding: 1px 5px; cursor: pointer; line-height: 1.3;
+  }
+  .district-minimap-hd button:hover { border-color: var(--cyan); color: #fff; }
+  .district-minimap-wrap { position: relative; flex: 1; min-height: 0; }
+  canvas#district-minimap { width: 100%; height: 100%; display: block; }
+  .mm-compass {
+    position: absolute; top: 5px; right: 6px; font-family: var(--font-mono); font-size: 9px;
+    font-weight: 700; color: rgba(226, 232, 240, 0.78); pointer-events: none;
+    background: rgba(6, 13, 28, 0.68); padding: 1px 4px; border-radius: 4px;
+  }
+  .mm-coords {
+    position: absolute; bottom: 4px; left: 5px; font-family: var(--font-mono); font-size: 8.5px;
+    color: rgba(186, 230, 253, 0.88); pointer-events: none;
+    background: rgba(6, 13, 28, 0.72); padding: 1px 5px; border-radius: 4px;
   }
 
   /* Telemetry Strip */
@@ -265,7 +300,56 @@
   .method-options input[type=file] { width: 100%; color: var(--text-1); font: inherit; }
   .run-options { display: flex; gap: 8px 13px; flex-wrap: wrap; color: var(--text-1); font-size: 11px; }
   .run-options label { display: inline-flex; align-items: center; gap: 5px; }
-  .run-message { font-size: 12px; min-height: 1em; color: var(--amber); overflow-wrap: anywhere; }
+  .run-message {
+    font-size: 11.5px; line-height: 1.45; min-height: 30px; padding: 7px 10px;
+    border-radius: 9px; border: 1px solid var(--border); background: rgba(4, 9, 22, 0.85);
+    color: var(--text-1); overflow-wrap: anywhere;
+    display: flex; align-items: flex-start; gap: 7px; transition: border-color .15s, background .15s;
+  }
+  .run-message:empty { display: none; }
+  .run-message.busy { border-color: rgba(56,189,248,0.48); background: rgba(56,189,248,0.10); color: #bae6fd; }
+  .run-message.ok { border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.10); color: #a7f3d0; }
+  .run-message.warn { border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.10); color: #fde68a; }
+  .run-message.error { border-color: rgba(251,113,133,0.58); background: rgba(244,63,94,0.14); color: #fecdd3; }
+  .run-message .rm-text { flex: 1; min-width: 0; }
+  .run-message .rm-close {
+    border: none; background: transparent; color: inherit; opacity: .7; cursor: pointer;
+    font-size: 13px; line-height: 1; padding: 0 2px; flex-shrink: 0;
+  }
+  .run-message .rm-close:hover { opacity: 1; }
+  .mini-spin {
+    width: 12px; height: 12px; margin-top: 2px; border-radius: 50%; flex-shrink: 0;
+    border: 2px solid rgba(56,189,248,0.28); border-top-color: var(--cyan);
+    animation: spin360 .75s linear infinite; display: inline-block;
+  }
+  @keyframes spin360 { to { transform: rotate(360deg); } }
+  .cam-busy-overlay {
+    position: absolute; inset: 0; z-index: 12;
+    background: rgba(3, 7, 18, 0.72); backdrop-filter: blur(5px);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px; padding: 20px; text-align: center;
+  }
+  .cam-busy-spinner {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 3px solid rgba(56,189,248,0.22); border-top-color: var(--cyan);
+    box-shadow: 0 0 18px rgba(56,189,248,0.35);
+    animation: spin360 .8s linear infinite;
+  }
+  .cam-busy-stage { font-size: 13px; font-weight: 600; color: var(--text-0); max-width: 86%; line-height: 1.45; }
+  .cam-busy-timer {
+    font-family: var(--font-mono); font-size: 11px; color: var(--cyan);
+    background: rgba(15, 25, 50, 0.85); border: 1px solid rgba(56,189,248,0.32);
+    border-radius: 999px; padding: 3px 10px;
+  }
+  .cam-infer-pill {
+    position: absolute; top: 44px; left: 50%; transform: translateX(-50%); z-index: 11;
+    display: inline-flex; align-items: center; gap: 7px; pointer-events: none;
+    padding: 5px 12px; border-radius: 999px; font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(8px);
+    border: 1px solid rgba(167,139,250,0.55); color: #e9d5ff;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+  .cam-infer-pill .mini-spin { margin-top: 0; border-top-color: var(--violet); }
   .decision-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 14px; }
   .decision-main, .decision-side { min-width: 0; }
   .decision-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 10px; }
@@ -338,11 +422,21 @@
             <span style="--point-color:#34d399">跟踪航点</span>
           </div>
           <span id="frame-hold" class="pill amber frame-hold" hidden>快速评测 · 预览暂停</span>
+          <div class="cam-busy-overlay" id="cam-busy-overlay" hidden>
+            <div class="cam-busy-spinner"></div>
+            <div class="cam-busy-stage" id="busy-stage-text">正在加载场景与策略…</div>
+            <div class="cam-busy-timer" id="busy-timer">已耗时 0.0 s · 后端处理中</div>
+          </div>
+          <div class="cam-infer-pill" id="cam-infer-pill" hidden>
+            <span class="mini-spin"></span>
+            <span id="infer-pill-text">策略推理中…</span>
+          </div>
           <div class="cam-placeholder" id="cam-placeholder">
             选择左侧/右侧场景并点击 <strong>「加载任务」</strong> 即可接入 UE5 实时写实渲染与纯传感器闭环
           </div>
           <div class="hud-top-left">
             <span class="pill cyan" id="hud-ep">native-01-s01</span>
+            <span class="pill" id="hud-guidance">精准引导</span>
             <span class="pill emerald" id="hud-nav-turn">NAV: 直行</span>
             <span class="pill" id="hud-tl">SIGNAL: NONE</span>
             <span class="pill violet" id="hud-vlm-rate">VLM: 0.0%</span>
@@ -393,6 +487,20 @@
             <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chk-lidar" checked style="margin-right:4px;">LiDAR</label>
             <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chk-rings" checked style="margin-right:4px;">安全圈</label>
             <label class="pill" style="cursor:pointer;"><input type="checkbox" id="chk-groups" checked style="margin-right:4px;">人群簇</label>
+          </div>
+          <div class="district-minimap-box" id="district-minimap-box" hidden>
+            <div class="district-minimap-hd">
+              <span id="mm-title">街区导航 BEV</span>
+              <div class="mm-btns">
+                <button type="button" id="btn-mm-mode" title="切换街区全景 / 跟随放大">全景</button>
+                <button type="button" id="btn-mm-size" title="展开 / 收起街区小地图">⤢</button>
+              </div>
+            </div>
+            <div class="district-minimap-wrap">
+              <canvas id="district-minimap"></canvas>
+              <span class="mm-compass">N</span>
+              <span class="mm-coords" id="mm-coords">余 -- m</span>
+            </div>
           </div>
         </div>
         <div class="tele-strip">
@@ -507,16 +615,54 @@
       </div>
       <div class="card-body" style="display:flex;flex-direction:column;gap:10px;">
         <div>
-          <label class="fld">场景分组</label>
+          <label class="fld" id="lbl-group">场景分组（训练 / 验证 / 测试）</label>
           <select id="sel-group">
-            <option value="native_standard">原生街区 · 标准任务</option>
-            <option value="native_social" selected>UE5 原生写实 · 社交导航（推荐）</option>
-            <option value="native_extended">UE5 原生写实 · 长距离必经点</option>
-            <option value="synthetic_social">合成街区 · 社交导航（Train/Val/Test）</option>
+            <option value="train">训练集 (Train)</option>
+            <option value="validation">验证集 (Validation)</option>
+            <option value="test" selected>测试集 (Test)</option>
           </select>
         </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <div>
+            <label class="fld" for="flt-layout">布局 / 后端</label>
+            <select id="flt-layout"><option value="all">全部布局</option></select>
+          </div>
+          <div>
+            <label class="fld" for="flt-diff">难度 / 引导</label>
+            <select id="flt-diff">
+              <option value="all">全部难度与引导</option>
+              <option value="diff:easy">简单 (Easy)</option>
+              <option value="diff:medium">中等 (Medium)</option>
+              <option value="diff:hard">困难 (Hard)</option>
+              <option value="diff:extreme">极限 (Extreme)</option>
+              <option value="guid:precise">精准路线 (Precise)</option>
+              <option value="guid:coarse">BEV 粗略走廊 (6.5m)</option>
+              <option value="guid:waypoint-only">BEV 宽走廊意图 (9.5m)</option>
+            </select>
+          </div>
+          <div>
+            <label class="fld" for="flt-look">风格 / 天气</label>
+            <select id="flt-look"><option value="all">全部风格</option></select>
+          </div>
+          <div>
+            <label class="fld" for="flt-rule">规则 / 任务</label>
+            <select id="flt-rule">
+              <option value="all">全部规则</option>
+              <option value="signal">信控红绿灯 (Signal)</option>
+              <option value="stop">停牌停稳 (Stop Sign)</option>
+              <option value="guard">学区护导 (Guard)</option>
+              <option value="yield">无灯让行 (Yield)</option>
+              <option value="work-zone">施工禁行 (Work Zone)</option>
+              <option value="loading-zone">装卸禁区 (Loading)</option>
+              <option value="cycle-lane">非机动车道 (Cycle Lane)</option>
+              <option value="social">社交交互 (Social)</option>
+              <option value="coarse">粗略寻斑马线 (Coarse)</option>
+              <option value="waypoint-only">稀疏终点理解 (Waypoint)</option>
+            </select>
+          </div>
+        </div>
         <div>
-          <label class="fld">Episode 任务</label>
+          <label class="fld" id="lbl-episode">Episode 任务</label>
           <select id="sel-episode"></select>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -547,6 +693,14 @@
         </div>
 
         <div>
+          <label class="fld" for="sel-clock">仿真时钟模式</label>
+          <select id="sel-clock">
+            <option value="step-locked" selected>等待决策时钟 (Step-Locked · 算法公平对比)</option>
+            <option value="realtime">真实同步时钟 (Realtime · 计入推理延迟)</option>
+          </select>
+        </div>
+
+        <div>
           <label class="fld" for="sel-method">导航方法</label>
           <select id="sel-method"><option value="code-only">CoaP</option></select>
           <div class="method-help" id="method-help"></div>
@@ -568,6 +722,8 @@
           </div>
           <div class="run-options" id="run-options">
             <label><input id="chk-fast" type="checkbox" /> 快速评测</label>
+            <label title="默认开启，保证所有策略与 CoaP 使用同等精确的 RTK 位姿输入"><input id="chk-exact-pose" type="checkbox" checked /> 精确位姿 (RTK)</label>
+            <label title="勾选后一旦触发碰撞/越界等严重违规立即终止任务；默认关闭以便继续观察后续行为"><input id="chk-term-crit" type="checkbox" /> 严规即停</label>
             <label id="shield-control" hidden><input id="chk-external-shield" type="checkbox" /> CoaP 护盾</label>
             <label id="video-control" hidden><input id="chk-record-video" type="checkbox" /> 保存 MP4</label>
           </div>
@@ -634,13 +790,13 @@
   </aside>
 </main>
 
-<script src="/studio-assets/diagnostics.js"></script>
+<script src="/studio-assets/diagnostics.js?v=20261202-4"></script>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
   const state = {
     ws: null,
-    episodes: { native_social: [], native_extended: [], synthetic_social: [] },
+    episodes: { train: [], validation: [], test: [], meta: {} },
     skills: [],
     selectedSkill: null,
     mode: 'code-only',
@@ -651,6 +807,10 @@
     bevScale: 22,   // px per meter
     lastFrame: null,
     prevFrame: null,
+    districtMap: null,
+    minimapMode: 'overview', // 'overview' | 'follow'
+    minimapExpanded: false,
+    minimapCache: null,
     lastFrameAt: 0,
     emaFrameMs: 110,
     domCache: {
@@ -687,17 +847,27 @@
     ws.onopen = () => {
       $('led-ws').innerHTML = '<span class="dot on"></span>WS 在线';
       $('led-ws').className = 'pill emerald';
+      if ($('run-status-pill').textContent === 'OFFLINE') {
+        $('run-status-pill').textContent = 'IDLE';
+        $('run-status-pill').className = 'pill';
+      }
+      diagnostics.clearErrorIfOffline();
     };
     ws.onclose = () => {
       state.running = false;
-      diagnostics.setBusy(false, '连接断开，正在重连。');
+      $('run-status-pill').textContent = 'OFFLINE';
+      $('run-status-pill').className = 'pill rose';
+      diagnostics.setBusy(false);
+      diagnostics.setFeedback('error', '与测试台 WebSocket 连接断开，正在每 2 秒自动重连…');
       $('led-ws').innerHTML = '<span class="dot err"></span>WS 断开';
       $('led-ws').className = 'pill rose';
       setTimeout(connectWS, 2000);
     };
     ws.onmessage = ev => {
       const msg = JSON.parse(ev.data);
-      if (msg.type === 'frame') {
+      if (msg.type === 'progress') {
+        diagnostics.onProgress(msg);
+      } else if (msg.type === 'frame') {
         const now = performance.now();
         const sameEp = state.lastFrame && state.lastFrame.episode_id === msg.episode_id &&
           state.lastFrame.mode === msg.mode && state.lastFrame.run_id === msg.run_id && msg.step > state.lastFrame.step;
@@ -711,18 +881,27 @@
           state.prevFrame = null;
         }
         state.lastFrame = msg;
+        if (msg.district_map) {
+          state.districtMap = msg.district_map;
+          state.minimapCache = null;
+        } else if (!sameEp && msg.step === 0) {
+          state.districtMap = null;
+          state.minimapCache = null;
+        }
         state.lastFrameAt = now;
         state.running = !!msg.running;
         renderFrame(msg);
       } else if (msg.type === 'state') {
         if (msg.running !== undefined) state.running = msg.running;
+        if (!state.running) diagnostics.clearInferring();
         if (!state.running && state.lastFrame) drawBEV(state.lastFrame, 1.0);
         updateRunPill();
       } else if (msg.type === 'error') {
         state.running = false;
         $('run-status-pill').textContent = 'ERR';
         $('run-status-pill').className = 'pill rose';
-        diagnostics.setBusy(false, msg.message);
+        diagnostics.setBusy(false);
+        diagnostics.setFeedback('error', msg.message || '未知错误');
       }
     };
   }
@@ -740,7 +919,7 @@
         fetch('/api/methods').then(r => r.json()),
       ]);
       state.episodes = epRes;
-      populateEpisodes();
+      populateEpisodes(true);
       applyStatus(stRes);
       applySkills(skRes);
       diagnostics.catalog(methods);
@@ -755,8 +934,12 @@
     diagnostics.status(st);
     $('led-ue').innerHTML = `<span class="dot ${st.render_online ? 'on' : 'warn'}"></span>UE5 ${st.render_online ? '在线' : '离线'}`;
     $('led-ue').className = `pill ${st.render_online ? 'emerald' : 'amber'}`;
-    $('led-vlm').innerHTML = `<span class="dot ${st.vlm_online ? 'on' : 'warn'}"></span>vLLM ${st.vlm_online ? '在线' : '待机'}`;
-    $('led-vlm').className = `pill ${st.vlm_online ? 'violet' : ''}`;
+    $('led-ue').title = st.render_endpoint || '无渲染后端';
+    const anyVlm = !!(st.vlm_online || st.aux_vlm_online);
+    const vlmLabel = st.aux_vlm_online && st.vlm_online ? '在线' : st.aux_vlm_online ? '基线在线' : st.vlm_online ? 'CoaP在线' : '待机';
+    $('led-vlm').innerHTML = `<span class="dot ${anyVlm ? 'on' : 'warn'}"></span>vLLM ${vlmLabel}`;
+    $('led-vlm').className = `pill ${anyVlm ? 'violet' : ''}`;
+    $('led-vlm').title = `CoaP: ${st.vlm_url} (${st.vlm_online ? '在线' : '离线'}) | 基线: ${st.aux_vlm_url || ''} (${st.aux_vlm_online ? '在线' : '离线'}) | 设备: ${st.baseline_device || ''}`;
   }
 
   function applySkills(sk) {
@@ -790,33 +973,108 @@
     });
   }
 
-  function populateEpisodes() {
+  const LOOK_CN = {
+    daylight: '晴日', midday: '正午', 'golden-hour': '黄金时刻', overcast: '阴天',
+    'blue-hour': '蓝调黄昏', 'after-rain': '雨后', 'morning-mist': '晨雾',
+    'dry-night': '干夜', 'rainy-night': '雨夜', 'light-snow': '轻雪',
+  };
+  const DIFF_CN = { easy: '简单', medium: '中等', hard: '困难', extreme: '极限' };
+  const GUID_CN = { precise: '精准路线', coarse: 'BEV粗走廊', 'waypoint-only': 'BEV宽走廊' };
+
+  function syncSplitSubfilters() {
     const grp = $('sel-group').value;
     const list = state.episodes[grp] || [];
+    const meta = state.episodes.meta || {};
+    if (meta.total) {
+      $('lbl-group').textContent = `场景分组（共 ${meta.total} 个评测任务）`;
+      for (const opt of $('sel-group').options) {
+        const base = opt.value === 'train' ? '训练集 (Train)' : opt.value === 'validation' ? '验证集 (Validation)' : '测试集 (Test)';
+        const cnt = (state.episodes[opt.value] || []).length;
+        opt.textContent = `${base} · ${cnt}`;
+      }
+    }
+    const prevLayout = $('flt-layout').value;
+    const fams = new Map();
+    for (const e of list) if (e.family) fams.set(e.family, e.familyName || e.family);
+    const fltLayout = $('flt-layout');
+    fltLayout.replaceChildren(
+      new Option('全部布局', 'all'),
+      new Option(`原生写实 CARLA (${list.filter(e => e.backend === 'native').length})`, 'backend:native'),
+      new Option(`合成街区 UE5 (${list.filter(e => e.backend === 'synthetic').length})`, 'backend:synthetic'),
+    );
+    for (const [fid, fname] of [...fams.entries()].sort((a, b) => a[1].localeCompare(b[1], 'zh'))) {
+      const cnt = list.filter(e => e.family === fid).length;
+      fltLayout.append(new Option(`${fname} (${cnt})`, `fam:${fid}`));
+    }
+    if ([...fltLayout.options].some(o => o.value === prevLayout)) fltLayout.value = prevLayout;
+
+    const prevLook = $('flt-look').value;
+    const looks = [...new Set(list.map(e => e.look).filter(Boolean))];
+    const fltLook = $('flt-look');
+    fltLook.replaceChildren(new Option('全部风格', 'all'));
+    for (const lk of looks) {
+      const cnt = list.filter(e => e.look === lk).length;
+      fltLook.append(new Option(`${LOOK_CN[lk] || lk} (${cnt})`, lk));
+    }
+    if ([...fltLook.options].some(o => o.value === prevLook)) fltLook.value = prevLook;
+  }
+
+  function populateEpisodes(resetFilters = false) {
+    if (resetFilters) syncSplitSubfilters();
+    const grp = $('sel-group').value;
+    const all = state.episodes[grp] || [];
+    const layoutVal = $('flt-layout').value;
+    const diffVal = $('flt-diff').value;
+    const lookVal = $('flt-look').value;
+    const ruleVal = $('flt-rule').value;
+    const list = all.filter(e => {
+      if (layoutVal.startsWith('backend:') && e.backend !== layoutVal.slice(8)) return false;
+      if (layoutVal.startsWith('fam:') && e.family !== layoutVal.slice(4)) return false;
+      if (diffVal.startsWith('diff:') && e.difficulty !== diffVal.slice(5)) return false;
+      if (diffVal.startsWith('guid:') && e.guidanceLevel !== diffVal.slice(5)) return false;
+      if (lookVal !== 'all' && e.look !== lookVal) return false;
+      if (ruleVal !== 'all' && !(e.ruleTags || []).includes(ruleVal)) return false;
+      return true;
+    });
+    $('lbl-episode').textContent = `Episode 任务（匹配 ${list.length} / ${all.length}）`;
     const sel = $('sel-episode');
+    const prev = sel.value;
     sel.innerHTML = '';
+    if (!list.length) {
+      sel.appendChild(new Option('当前筛选条件下无匹配任务，请放宽筛选', ''));
+      return;
+    }
     list.forEach(e => {
       const opt = document.createElement('option');
       opt.value = e.id;
-      const cw = e.crossings?.length ? ` [${e.crossings.join('/')}]` : '';
-      opt.textContent = `${e.id} · ${e.name || e.kind} (${e.domain}, ${e.length}m)${cw}`;
+      const tags = [DIFF_CN[e.difficulty] || e.difficulty, GUID_CN[e.guidanceLevel] || e.guidanceLevel,
+        e.familyName || e.family, LOOK_CN[e.look] || e.look].filter(Boolean).join('·');
+      const cw = e.crossings?.length ? ` [${[...new Set(e.crossings)].join('/')}]` : '';
+      opt.textContent = `${e.id} · ${e.name} (${tags}, ${e.length}m)${cw}`;
       sel.appendChild(opt);
     });
+    if (list.some(e => e.id === prev)) sel.value = prev;
   }
 
   function updateRunPill() {
     $('btn-pause').textContent = state.running ? '暂停' : '继续';
     const p = $('run-status-pill');
     const done = state.lastFrame?.done;
-    const st = state.lastFrame?.eval?.status;
+    const ev = state.lastFrame?.eval || {};
+    const st = ev.status;
     if (done) {
-      p.textContent = st === 'success' ? 'ARRIVED ✓' : `ENDED (${state.lastFrame?.eval?.reason || st})`;
+      const detail = ev.critical_detail;
+      const rsn = ev.reason || st;
+      p.textContent = st === 'success' ? 'ARRIVED ✓' : (detail ? `ENDED: ${detail}` : `ENDED (${rsn})`);
+      p.title = detail ? `${detail} (${rsn})` : String(rsn || '');
       p.className = `pill ${st === 'success' ? 'emerald' : 'rose'}`;
     } else if (state.running) {
-      p.textContent = 'RUNNING';
+      p.textContent = state.lastFrame?.clock_mode === 'realtime' ? 'RUNNING · RT' : 'RUNNING';
+      p.title = state.lastFrame?.clock_mode === 'realtime' ? '真实同步时钟运行中' : '等待决策时钟运行中';
       p.className = 'pill emerald';
     } else {
       p.textContent = 'PAUSED';
+      p.title = '';
       p.className = 'pill amber';
     }
   }
@@ -861,6 +1119,11 @@
       $('hud-fps').textContent = `${clientFps.toFixed(1)} FPS · ${(msg.frame_ms ?? 0).toFixed(0)}ms`;
     }
     $('hud-ep').textContent = `${msg.episode_id} · ${msg.robot_id}`;
+    const gl = msg.guidance_level || 'precise';
+    const cwM = msg.corridor_width_m || (gl === 'waypoint-only' ? 9.5 : gl === 'coarse' ? 6.5 : 1.8);
+    $('hud-guidance').textContent = gl === 'precise' ? '精准路线' : `BEV走廊 ${cwM.toFixed(1)}m`;
+    $('hud-guidance').title = msg.guidance_hint || '粗略街区 BEV 走廊引导，局部走哪条道/找斑马线由策略自主决策';
+    $('hud-guidance').className = `pill ${gl === 'waypoint-only' ? 'violet' : gl === 'coarse' ? 'amber' : ''}`;
     const td = road.next_turn_dist_m ?? 99;
     const ta = road.next_turn_angle_deg ?? 0;
     const segRem = road.active_seg_rem_m ?? 0;
@@ -889,7 +1152,8 @@
 
     // Telemetry strips
     $('t-speed').textContent = `${(ego.speed ?? 0).toFixed(2)} m/s`;
-    $('t-ms').textContent = `${(tele.step_ms ?? 0).toFixed(1)} ms`;
+    const dtDelay = msg.timings?.delay_ticks ?? 0;
+    $('t-ms').textContent = `${(tele.step_ms ?? 0).toFixed(1)} ms${dtDelay > 0 ? ` (+${dtDelay}t)` : ''}`;
     $('t-d').textContent = `${(road.center_offset_m ?? 0).toFixed(2)} m`;
     $('t-kappa').textContent = `${(road.max_curvature ?? 0).toFixed(3)}`;
     $('t-clear').textContent = `${(road.left_clear_m ?? 0).toFixed(1)} / ${(road.right_clear_m ?? 0).toFixed(1)} m`;
@@ -951,19 +1215,25 @@
     $('m-nm').textContent = `${soc.nearMisses ?? 0} / ${soc.pedestrianContacts ?? 0}`;
 
     const evs = ev.events || [];
-    const evsKey = evs.length ? `${evs.length}:${evs[evs.length - 1].time}:${evs[evs.length - 1].code}` : '0';
+    const evsKey = evs.length ? `${evs.length}:${evs[evs.length - 1].time}:${evs[evs.length - 1].code}:${evs[evs.length - 1].detail || ''}` : '0';
     if (state.domCache.events !== evsKey) {
       state.domCache.events = evsKey;
       const feed = $('event-feed');
       if (!evs.length) {
         feed.innerHTML = '<div style="font-size:11px;color:var(--text-2);text-align:center;padding:8px;">暂无违规事件 · 合规通行中</div>';
       } else {
-        feed.innerHTML = evs.slice().reverse().map(e => `
-          <div class="event-item ${e.critical ? '' : 'soft'}">
-            <span>${e.critical ? '✖' : '▲'} ${e.label || e.code}</span>
-            <span>-${e.points} @${(e.time ?? 0).toFixed(1)}s</span>
-          </div>
-        `).join('');
+        feed.innerHTML = evs.slice().reverse().map(e => {
+          const det = e.detail ? ` · ${e.detail}` : '';
+          const tip = e.detail === '场景边界'
+            ? ' title="触碰了仿真器隐形可通行区/人行道边界（NavMesh 边界，RGB 画面中不一定有实体障碍）"'
+            : '';
+          return `
+            <div class="event-item ${e.critical ? '' : 'soft'}"${tip}>
+              <span>${e.critical ? '✖' : '▲'} ${e.label || e.code}${det}</span>
+              <span>-${e.points} @${(e.time ?? 0).toFixed(1)}s</span>
+            </div>
+          `;
+        }).join('');
       }
     }
 
@@ -1128,17 +1398,42 @@
       }
     }
 
-    // 2. Corner-Safe Route Manifold (colored by curvature)
+    // 2. BEV Street-Level Navigation Corridor (wide translucent map band when coarse/waypoint-only!)
     const mpts = tele.manifold_pts || [];
+    const glBEV = msg.guidance_level || 'precise';
+    const corrW = msg.corridor_width_m || (glBEV === 'waypoint-only' ? 9.5 : glBEV === 'coarse' ? 6.5 : 1.8);
     if (mpts.length >= 2) {
-      for (let i = 1; i < mpts.length; i++) {
-        const [x0, y0] = toScreen(mpts[i - 1][0], mpts[i - 1][1]);
-        const [x1, y1] = toScreen(mpts[i][0], mpts[i][1]);
-        const k = mpts[i][2] || 0;
-        ctx.strokeStyle = k > 0.30 ? 'rgba(251,113,133,0.75)' : k > 0.14 ? 'rgba(251,191,36,0.65)' : 'rgba(148,163,184,0.35)';
-        ctx.lineWidth = 4;
+      if (glBEV !== 'precise') {
+        ctx.save();
+        ctx.beginPath();
+        const [sx0, sy0] = toScreen(mpts[0][0], mpts[0][1]);
+        ctx.moveTo(sx0, sy0);
+        for (let i = 1; i < mpts.length; i++) {
+          const [sx, sy] = toScreen(mpts[i][0], mpts[i][1]);
+          ctx.lineTo(sx, sy);
+        }
+        // Broad translucent map-blue BEV corridor ribbon (like Amap / Google Maps walking corridor)
+        ctx.strokeStyle = glBEV === 'waypoint-only' ? 'rgba(167, 139, 250, 0.13)' : 'rgba(56, 189, 248, 0.14)';
+        ctx.lineWidth = Math.max(12, corrW * scale);
         ctx.lineCap = 'round';
-        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+        // Soft macro corridor centerline (dashed, clearly non-rigid)
+        ctx.strokeStyle = glBEV === 'waypoint-only' ? 'rgba(196, 181, 253, 0.48)' : 'rgba(125, 211, 252, 0.48)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 6]);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        for (let i = 1; i < mpts.length; i++) {
+          const [x0, y0] = toScreen(mpts[i - 1][0], mpts[i - 1][1]);
+          const [x1, y1] = toScreen(mpts[i][0], mpts[i][1]);
+          const k = mpts[i][2] || 0;
+          ctx.strokeStyle = k > 0.30 ? 'rgba(251,113,133,0.75)' : k > 0.14 ? 'rgba(251,191,36,0.65)' : 'rgba(148,163,184,0.35)';
+          ctx.lineWidth = 4;
+          ctx.lineCap = 'round';
+          ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        }
       }
     }
 
@@ -1290,6 +1585,261 @@
     ctx.closePath();
     ctx.fill();
     ctx.restore();
+
+    drawDistrictMinimap(msg, ego);
+  }
+
+  // --- Real-World District BEV Navigation Mini-Map (Bottom-Right of BEV View) ---
+  function drawMapShape(ctx, item, toX, toY, s) {
+    if (item.p) {
+      ctx.beginPath();
+      for (let i = 0; i < item.p.length; i++) {
+        const px = toX(item.p[i][0]), py = toY(item.p[i][1]);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      return;
+    }
+    const b = item.b || item;
+    ctx.fillRect(toX(b[0]), toY(b[1]), Math.max(1, (b[2] - b[0]) * s), Math.max(1, (b[3] - b[1]) * s));
+  }
+
+  function renderDistrictBase(ctx, dm, w, h, cx, cz, s) {
+    const toX = x => (x - cx) * s + w * 0.5;
+    const toY = z => (z - cz) * s + h * 0.5;
+    // Deep map-navy land base
+    ctx.fillStyle = '#0b1426';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle map grid lines
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
+    ctx.lineWidth = 1;
+    const step = 20;
+    const x0 = Math.floor((cx - w / (2 * s)) / step) * step;
+    const z0 = Math.floor((cz - h / (2 * s)) / step) * step;
+    ctx.beginPath();
+    for (let x = x0; toX(x) <= w; x += step) { ctx.moveTo(toX(x), 0); ctx.lineTo(toX(x), h); }
+    for (let z = z0; toY(z) <= h; z += step) { ctx.moveTo(0, toY(z)); ctx.lineTo(w, toY(z)); }
+    ctx.stroke();
+
+    // Water bodies
+    ctx.fillStyle = '#143866';
+    for (const item of (dm.water || [])) drawMapShape(ctx, item, toX, toY, s);
+
+    // Plazas
+    ctx.fillStyle = '#182640';
+    for (const b of (dm.plazas || [])) drawMapShape(ctx, b, toX, toY, s);
+
+    // Sidewalks / pedestrian walkways
+    ctx.fillStyle = '#24344e';
+    for (const item of (dm.walkways || [])) drawMapShape(ctx, item, toX, toY, s);
+    if (dm.sidewalks?.length) {
+      ctx.strokeStyle = '#24344e';
+      ctx.lineWidth = Math.max(2, 2.7 * s);
+      ctx.lineCap = 'round';
+      for (const path of dm.sidewalks) {
+        ctx.beginPath();
+        path.forEach(([x, z], i) => ctx[i ? 'lineTo' : 'moveTo'](toX(x), toY(z)));
+        ctx.stroke();
+      }
+    }
+
+    // Roadways (asphalt corridors)
+    ctx.fillStyle = '#111a2c';
+    for (const item of (dm.roads || [])) drawMapShape(ctx, item, toX, toY, s);
+
+    // Cycle lanes
+    ctx.fillStyle = 'rgba(45, 212, 191, 0.25)';
+    for (const b of (dm.cycleLanes || [])) drawMapShape(ctx, b, toX, toY, s);
+
+    // Restricted work / loading zones
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.38)';
+    for (const r of (dm.restricted || [])) drawMapShape(ctx, r, toX, toY, s);
+
+    // Crosswalks (color-coded by rule type)
+    for (const cw of (dm.crossings || [])) {
+      ctx.fillStyle = cw.m === 'signal' ? 'rgba(56, 189, 248, 0.65)'
+        : cw.m === 'guard' ? 'rgba(167, 139, 250, 0.65)'
+        : cw.m === 'stop' ? 'rgba(251, 113, 133, 0.62)'
+        : 'rgba(251, 191, 36, 0.55)';
+      drawMapShape(ctx, cw, toX, toY, s);
+    }
+
+    // Building footprints (distinct architectural blocks like real navigation maps)
+    ctx.fillStyle = '#1e2c44';
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+    ctx.lineWidth = 0.7;
+    for (const item of (dm.buildings || [])) {
+      if (item.p) {
+        ctx.beginPath();
+        item.p.forEach(([x, z], i) => ctx[i ? 'lineTo' : 'moveTo'](toX(x), toY(z)));
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        const b = item.b || item;
+        const rx = toX(b[0]), ry = toY(b[1]), rw = Math.max(1, (b[2] - b[0]) * s), rh = Math.max(1, (b[3] - b[1]) * s);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
+    }
+
+    // Navigation corridor route (broad Amap / Google Maps style blue/violet corridor!)
+    const route = dm.policyRoute || [];
+    if (route.length >= 2) {
+      const gl = dm.guidanceLevel || 'precise';
+      const cwM = dm.corridorWidthM || 1.8;
+      ctx.save();
+      ctx.beginPath();
+      route.forEach(([x, z], i) => ctx[i ? 'lineTo' : 'moveTo'](toX(x), toY(z)));
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      // Wide soft corridor halo
+      ctx.strokeStyle = gl === 'waypoint-only' ? 'rgba(167, 139, 250, 0.30)' : 'rgba(56, 189, 248, 0.30)';
+      ctx.lineWidth = Math.max(5, cwM * s);
+      ctx.stroke();
+      // Bright navigation route core line
+      ctx.strokeStyle = gl === 'waypoint-only' ? '#c084fc' : '#38bdf8';
+      ctx.lineWidth = 2.4;
+      if (gl !== 'precise') ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Checkpoints
+    for (const cp of (dm.checkpoints || [])) {
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(toX(cp[0]), toY(cp[1]), 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Start marker (small white/cyan ring)
+    if (dm.start) {
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(toX(dm.start[0]), toY(dm.start[1]), 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Destination pin (bright emerald/rose target pin)
+    if (dm.goal) {
+      const gx = toX(dm.goal[0]), gy = toY(dm.goal[1]);
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+      ctx.beginPath(); ctx.arc(gx, gy, 7.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fb7185';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(gx, gy, 4.0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+  }
+
+  function drawDistrictMinimap(msg, ego) {
+    const box = $('district-minimap-box');
+    const dm = state.districtMap;
+    if (!box || !dm) {
+      if (box) box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    $('mm-title').textContent = dm.name ? `街区 · ${dm.name.slice(0, 10)}` : '街区导航 BEV';
+    const rem = msg.telemetry?.goal?.remaining_m;
+    $('mm-coords').textContent = rem != null ? `余 ${rem.toFixed(0)}m` : '导航中';
+
+    const canvas = $('district-minimap');
+    const rect = canvas.getBoundingClientRect();
+    const w = rect.width, h = rect.height;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      state.minimapCache = null;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Compute viewport transform (overview fits entire route+district; follow zooms 52m around ego)
+    let cx, cz, s;
+    const b = dm.bounds;
+    if (state.minimapMode === 'follow') {
+      cx = ego.x; cz = ego.z;
+      s = Math.min(w, h) / 52.0;
+      renderDistrictBase(ctx, dm, w, h, cx, cz, s);
+    } else {
+      // Fit district bounds cleanly (for giant native maps, tightly frame route + 18m padding so streets are super legible!)
+      const rpts = dm.policyRoute || [];
+      let x1 = b[0], z1 = b[1], x2 = b[2], z2 = b[3];
+      if ((x2 - x1) > 150 || (z2 - z1) > 150) {
+        if (rpts.length) {
+          x1 = Math.min(...rpts.map(p => p[0])) - 22;
+          x2 = Math.max(...rpts.map(p => p[0])) + 22;
+          z1 = Math.min(...rpts.map(p => p[1])) - 22;
+          z2 = Math.max(...rpts.map(p => p[1])) + 22;
+        }
+      }
+      cx = (x1 + x2) * 0.5;
+      cz = (z1 + z2) * 0.5;
+      s = Math.min((w - 10) / Math.max(20, x2 - x1), (h - 10) / Math.max(20, z2 - z1));
+      const cacheKey = `${dm.name}:${Math.round(w)}x${Math.round(h)}`;
+      if (!state.minimapCache || state.minimapCache.key !== cacheKey) {
+        const off = document.createElement('canvas');
+        off.width = canvas.width;
+        off.height = canvas.height;
+        const octx = off.getContext('2d');
+        octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        renderDistrictBase(octx, dm, w, h, cx, cz, s);
+        state.minimapCache = { key: cacheKey, canvas: off };
+      }
+      ctx.drawImage(state.minimapCache.canvas, 0, 0, w, h);
+    }
+
+    const toX = x => (x - cx) * s + w * 0.5;
+    const toY = z => (z - cz) * s + h * 0.5;
+
+    // Live walked trail (emerald breadcrumb)
+    const tr = msg.trail || [];
+    if (tr.length >= 2) {
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      tr.forEach(([x, z], i) => ctx[i ? 'lineTo' : 'moveTo'](toX(x), toY(z)));
+      ctx.stroke();
+    }
+
+    // Live GPS navigation marker + forward heading cone (just like phone maps!)
+    const px = toX(ego.x), py = toY(ego.z);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(ego.yaw || 0);
+    // Soft blue forward FOV cone
+    const cone = ctx.createRadialGradient(0, 0, 2, 0, 0, 22);
+    cone.addColorStop(0, 'rgba(56, 189, 248, 0.55)');
+    cone.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+    ctx.fillStyle = cone;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, 22, -Math.PI / 2 - 0.55, -Math.PI / 2 + 0.55);
+    ctx.closePath();
+    ctx.fill();
+    // Crisp blue navigation arrow with white halo
+    ctx.fillStyle = '#38bdf8';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, -7.2);
+    ctx.lineTo(4.8, 5.0);
+    ctx.lineTo(0, 2.8);
+    ctx.lineTo(-4.8, 5.0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   // --- 60 FPS Smooth BEV Animation Loop ---
@@ -1310,12 +1860,37 @@
   requestAnimationFrame(bevAnimLoop);
 
   // --- Wire UI Events ---
-  $('sel-group').onchange = populateEpisodes;
+  function configChanged() {
+    if (!state.lastFrame) return true;
+    return state.lastFrame.mode !== $('sel-method').value
+      || state.lastFrame.episode_id !== ($('sel-episode').value || 'native-01-s01')
+      || state.lastFrame.robot_id !== $('sel-robot').value
+      || (state.lastFrame.clock_mode && state.lastFrame.clock_mode !== $('sel-clock').value)
+      || (state.lastFrame.exact_pose != null && state.lastFrame.exact_pose !== $('chk-exact-pose').checked)
+      || (state.lastFrame.terminate_on_critical != null && state.lastFrame.terminate_on_critical !== $('chk-term-crit').checked);
+  }
+  function notePendingConfig() {
+    if (state.lastFrame && configChanged()) {
+      diagnostics.setFeedback('warn', '已更改任务、时钟、位姿或导航方法，点击「加载并运行」或「重新加载」后生效。');
+    }
+  }
+  $('sel-group').onchange = () => { populateEpisodes(true); notePendingConfig(); };
+  $('flt-layout').onchange = () => { populateEpisodes(false); notePendingConfig(); };
+  $('flt-diff').onchange = () => { populateEpisodes(false); notePendingConfig(); };
+  $('flt-look').onchange = () => { populateEpisodes(false); notePendingConfig(); };
+  $('flt-rule').onchange = () => { populateEpisodes(false); notePendingConfig(); };
+  $('sel-episode').onchange = notePendingConfig;
+  $('sel-robot').onchange = notePendingConfig;
+  $('sel-clock').onchange = notePendingConfig;
+  $('chk-exact-pose').onchange = notePendingConfig;
+  $('chk-term-crit').onchange = notePendingConfig;
   async function buildLoadCmd(autoStart) {
+    const epId = $('sel-episode').value;
+    if (!epId) throw new Error('当前筛选条件下没有匹配的 Episode，请放宽上方子集筛选条件');
     const method = diagnostics.selected();
     return {
       cmd: 'load',
-      episode_id: $('sel-episode').value || 'native-01-s01',
+      episode_id: epId,
       robot_id: $('sel-robot').value,
       mode: method?.id || state.mode,
       ticks: parseInt($('sel-ticks').value, 10) || 2,
@@ -1326,33 +1901,45 @@
       instruction: $('method-instruction').value,
       goal_images: method?.group === '图像目标' ? await diagnostics.images() : [],
       fast: $('chk-fast').checked,
+      clock_mode: $('sel-clock').value,
+      exact_pose: $('chk-exact-pose').checked,
+      terminate_on_critical: $('chk-term-crit').checked,
       shield: $('chk-external-shield').checked,
       video: $('chk-record-video').checked,
     };
   }
   async function load(autoStart) {
-    if (state.ws?.readyState !== 1) return diagnostics.setBusy(false, '等待与测试台建立连接。');
-    diagnostics.setBusy(true, '正在加载场景与策略…');
+    if (state.ws?.readyState !== 1) {
+      diagnostics.setBusy(false);
+      diagnostics.setFeedback('error', '尚未连接到测试台 WebSocket，请稍候或检查后端服务状态。');
+      return;
+    }
+    const method = diagnostics.selected();
+    diagnostics.setBusy(true, `正在加载 ${method?.name || state.mode} · ${$('sel-episode').value || ''}…`, 'loading');
     try {
       state.prevFrame = null;
       sendCmd(await buildLoadCmd(autoStart));
     } catch (err) {
-      diagnostics.setBusy(false, err.message);
+      diagnostics.setBusy(false);
+      diagnostics.setFeedback('error', err.message || '加载参数校验失败');
     }
   }
   $('btn-load-run').onclick = () => load(true);
   $('btn-reset').onclick = () => load(false);
   $('btn-pause').onclick = () => {
-    if (state.lastFrame?.mode !== $('sel-method').value || state.lastFrame?.done) return load(true);
+    if (configChanged() || state.lastFrame?.done) return load(true);
     sendCmd({ cmd: state.running ? 'pause' : 'start' });
   };
   $('btn-step').onclick = () => {
-    if (state.lastFrame?.mode !== $('sel-method').value) return load(false);
+    if (configChanged()) return load(false);
+    if (state.ws?.readyState !== 1) return diagnostics.setFeedback('error', 'WebSocket 未连接，无法单步推进。');
+    const method = diagnostics.selected();
+    diagnostics.setBusy(true, `正在执行单步推理 (${method?.name || state.mode})…`, 'step');
     sendCmd({cmd: 'step'});
   };
   $('btn-inspect').onclick = () => {
-    if (state.lastFrame?.mode !== 'roam') return load(false);
-    diagnostics.setBusy(true, '正在分析当前画面…');
+    if (state.lastFrame?.mode !== 'roam' || configChanged()) return load(false);
+    diagnostics.setBusy(true, '正在调用 Qwen-VL 与 SAN 分析当前画面…', 'inspect');
     sendCmd({cmd: 'inspect'});
   };
   $('sel-ticks').onchange = () => {
@@ -1379,11 +1966,24 @@
     $('btn-bev-heading').textContent = state.headingUp ? '车头朝上' : '正北朝上';
     if (state.lastFrame) drawBEV(state.lastFrame, 1.0);
   };
+  $('btn-mm-mode').onclick = () => {
+    state.minimapMode = state.minimapMode === 'overview' ? 'follow' : 'overview';
+    $('btn-mm-mode').textContent = state.minimapMode === 'overview' ? '全景' : '跟随';
+    if (state.lastFrame) drawBEV(state.lastFrame, 1.0);
+  };
+  $('btn-mm-size').onclick = () => {
+    state.minimapExpanded = !state.minimapExpanded;
+    $('district-minimap-box').classList.toggle('expanded', state.minimapExpanded);
+    $('btn-mm-size').textContent = state.minimapExpanded ? '⤡' : '⤢';
+    state.minimapCache = null;
+    setTimeout(() => { if (state.lastFrame) drawBEV(state.lastFrame, 1.0); }, 200);
+  };
 
   $('sel-method').onchange = () => {
     state.mode = $('sel-method').value;
     if (state.running) sendCmd({cmd: 'pause'});
     diagnostics.selection();
+    notePendingConfig();
   };
 
   // Sliders

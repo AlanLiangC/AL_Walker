@@ -146,7 +146,7 @@ class AstSandbox:
         namespace: dict[str, Any] = {
             "__builtins__": _SAFE_BUILTINS,
             "math": type("SafeMath", (), _SAFE_MATH)(),
-            "clip": _SAFE_MATH["clip"],
+            **_SAFE_MATH,
         }
         exec(code_obj, namespace)
         fn = namespace.get(entry_name)

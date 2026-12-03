@@ -44,6 +44,7 @@ class CityNavPhysicalAdapter:
         ticks: int = 1,
         sensors: list[dict[str, Any]] | None = None,
         terminate_on_critical: bool = True,
+        native_sensors: bool | None = None,
         project_root: Path | None = None,
     ) -> None:
         if robot not in ROBOT_SPECS:
@@ -55,6 +56,8 @@ class CityNavPhysicalAdapter:
         self.ticks = int(ticks)
         self.sensors = sensors if sensors is not None else [dict(s) for s in DEFAULT_SENSOR_SUITE]
         self.terminate_on_critical = bool(terminate_on_critical)
+        # When False on city-native, CARLA captures RGB-only (~34 Hz) without Depth/3D-LiDAR overhead (~14 Hz)
+        self.native_sensors = True if native_sensors is None else bool(native_sensors)
         self.project_root = project_root or Path(__file__).resolve().parents[2]
 
         self._process: subprocess.Popen[str] | None = None
@@ -66,6 +69,7 @@ class CityNavPhysicalAdapter:
         self._last_rgb_jpeg: bytes | None = None
         self._last_info: dict[str, Any] = {}
         self._last_visual_meta: dict[str, Any] = {}
+        self.district_map: dict[str, Any] | None = None
         self._step_dt = 0.05 * self.ticks
 
         # Derive nominal LiDAR geometry from configured sensor suite
@@ -106,7 +110,7 @@ class CityNavPhysicalAdapter:
             raise RuntimeError(res.get("error", "Invalid CityNav worker response"))
         return res
 
-    def _build_bundle(self, result: dict[str, Any]) -> RawSensorBundle:
+    def _build_bundle(self, result: dict[str, Any], *, render: bool = True) -> RawSensorBundle:
         obs_msg = result["observation"]
         mission = obs_msg["mission"]
         sim_time = float(obs_msg["time"])
@@ -174,8 +178,9 @@ class CityNavPhysicalAdapter:
         rgb: np.ndarray | None = None
         depth: np.ndarray | None = None
 
-        if self.endpoint:
+        if self.endpoint and render:
             key = str(uuid.uuid4())
+            use_native = (self.method in {"city-native", "city-ue"}) and self.native_sensors
             photo_payload = {
                 **result["visual"],
                 "key": key,
@@ -183,7 +188,7 @@ class CityNavPhysicalAdapter:
                 "method": self.method,
                 "imageFormat": "jpeg",
             }
-            if self.method == "city-native":
+            if use_native:
                 photo_payload["nativeSensors"] = True
             resp = self._http.post(
                 f"{self.endpoint}/eden/photo/frame",
@@ -207,25 +212,31 @@ class CityNavPhysicalAdapter:
                 rgb = np.asarray(Image.open(BytesIO(resp.content)).convert("RGB"), dtype=np.uint8)
             self._last_rgb = rgb
 
-            if self.method == "city-native":
+            if use_native and resp.headers.get("X-CityNav-Native-Sensors") == "1":
                 sresp = self._http.get(f"{self.endpoint}/eden/photo/sensors/{key}", timeout=30)
                 sresp.raise_for_status()
                 native = sresp.json()
                 if native.get("sampleTick") != result["info"]["simTick"]:
                     raise RuntimeError("Native sensor sampleTick does not match RGB tick")
-                nlidar = native["lidar"]
-                lidar_ranges = np.asarray(nlidar["ranges"], dtype=np.float32)
-                lidar_max_range = float(nlidar.get("maxRange", self._cfg_lidar_range))
-                lidar_angle_min = float(nlidar.get("angleMin", -self._cfg_lidar_fov_rad * 0.5))
-                lidar_angle_step = float(
-                    nlidar.get("angleStep", self._cfg_lidar_fov_rad / max(1, len(lidar_ranges) - 1))
-                )
-                lidar_valid = True
-                lidar_sample_time = sim_time
+                if "lidar" in native and native["lidar"] is not None:
+                    nlidar = native["lidar"]
+                    lidar_ranges = np.asarray(nlidar["ranges"], dtype=np.float32)
+                    lidar_max_range = float(nlidar.get("maxRange", self._cfg_lidar_range))
+                    lidar_angle_min = float(nlidar.get("angleMin", -self._cfg_lidar_fov_rad * 0.5))
+                    lidar_angle_step = float(
+                        nlidar.get("angleStep", self._cfg_lidar_fov_rad / max(1, len(lidar_ranges) - 1))
+                    )
+                    lidar_valid = True
+                    lidar_sample_time = sim_time
                 if self._has_depth and "depthMeters" in native and native["depthMeters"] is not None:
-                    depth = np.asarray(native["depthMeters"], dtype=np.float32).reshape(144, 256)
+                    dh = int(native.get("height", 144))
+                    dw = int(native.get("width", 256))
+                    depth = np.asarray(native["depthMeters"], dtype=np.float32).reshape(dh, dw)
                 result["info"]["nativeSensorFrame"] = native.get("frame")
                 result["info"]["synchronousNative"] = True
+        elif self.endpoint and not render:
+            # Fast sub-tick physics advance (no CARLA render); retain last RGB for optional display/video
+            rgb = self._last_rgb
 
         self._last_info = result["info"]
         return RawSensorBundle(
@@ -256,6 +267,8 @@ class CityNavPhysicalAdapter:
             rgb=rgb,
             depth=depth,
             rgb_fov_deg=self._cfg_rgb_fov,
+            guidance_level=str(mission.get("guidanceLevel", "precise")),
+            corridor_width_m=float(mission.get("corridorWidthM", 1.8)),
         )
 
     def reset(
@@ -286,13 +299,14 @@ class CityNavPhysicalAdapter:
             cfg["seed"] = int(seed)
         if domain is not None:
             cfg["domain"] = domain
-        if self.endpoint and self.method == "city-native":
+        if self.endpoint and self.method == "city-native" and self.native_sensors:
             cfg["synchronousNative"] = True
 
         self._stream = str(uuid.uuid4())
         self._last_rgb = None
         self._last_rgb_jpeg = None
         result = self._rpc("reset", config=cfg)
+        self.district_map = result["info"].pop("districtMap", None)
         bundle = self._build_bundle(result)
         return bundle, result["info"]
 
@@ -301,14 +315,18 @@ class CityNavPhysicalAdapter:
         throttle: float,
         turn: float,
         brake: bool,
+        *,
+        render: bool = True,
+        ticks: int | None = None,
     ) -> tuple[RawSensorBundle, float, bool, bool, dict[str, Any]]:
         action = {
             "throttle": float(np.clip(throttle, -1.0, 1.0)),
             "turn": float(np.clip(turn, -1.0, 1.0)),
             "brake": bool(brake),
         }
-        result = self._rpc("step", action=action, ticks=self.ticks)
-        bundle = self._build_bundle(result)
+        step_ticks = self.ticks if ticks is None else max(1, int(ticks))
+        result = self._rpc("step", action=action, ticks=step_ticks)
+        bundle = self._build_bundle(result, render=render)
         return (
             bundle,
             float(result["reward"]),

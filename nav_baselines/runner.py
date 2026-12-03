@@ -95,6 +95,20 @@ def record_rgb(path, rgb, ticks):
     partial.replace(path)
 
 
+RGB_ONLY_POLICIES = {
+    "pure-pursuit", "flowpilot", "citywalker", "mbra", "s2e-bc",
+    "socialnav", "navgpt3-vla", "gnm", "vint", "nomad",
+}
+
+
+def _policy_sample_period(policy_name: str) -> float:
+    if policy_name in POINT_GOAL_RATES:
+        return 1.0 / POINT_GOAL_RATES[policy_name]
+    if policy_name in IMAGE_GOAL_METHODS:
+        return 0.25
+    return 0.0
+
+
 def run_episode(args, episode, seed, directory):
     directory.mkdir(parents=True, exist_ok=False)
     params = load_config()
@@ -102,17 +116,25 @@ def run_episode(args, episode, seed, directory):
     params["rare_vlm"] = {"enabled": False}
     perception = PerceptionPipeline(params)
     shield = SafetyShield(params["shield"]) if args.shield else None
-    # The working adapter can expose exact GPS. Use the delayed/noisy sensor profile for this suite.
-    sensors = [dict(s) if s["type"] not in {"imu", "gps"} else {"id": s["id"], "type": s["type"]}
-               for s in DEFAULT_SENSOR_SUITE]
+    if getattr(args, "exact_pose", False):
+        sensors = [dict(s) for s in DEFAULT_SENSOR_SUITE]
+    else:
+        # Ordinary delayed/noisy GPS/IMU profile for fair non-RTK evaluation
+        sensors = [dict(s) if s["type"] not in {"imu", "gps"} else {"id": s["id"], "type": s["type"]}
+                   for s in DEFAULT_SENSOR_SUITE]
+    need_native_sensors = bool(args.shield or (args.policy not in RGB_ONLY_POLICIES))
+    clock_mode = getattr(args, "clock_mode", "step-locked")
+    sample_period = _policy_sample_period(args.policy)
     times_ms = []
+    delay_ticks_total = 0
     path_length = 0.0
     prev_xy = None
     last_action = None
     start = time.perf_counter()
     with ExitStack() as stack:
         env = stack.enter_context(CityNavPhysicalAdapter(
-            episode=episode, robot=args.robot, endpoint=args.endpoint, ticks=args.ticks, sensors=sensors,
+            episode=episode, robot=args.robot, endpoint=args.endpoint, ticks=args.ticks,
+            sensors=sensors, native_sensors=need_native_sensors,
         ))
         obs, info = env.reset(seed=seed)
         policy = build_policy(args, args.runtime / "src", obs, seed)
@@ -128,25 +150,48 @@ def run_episode(args, episode, seed, directory):
         length = float(np.linalg.norm(np.diff(obs.route, axis=0), axis=1).sum())
         done = False
         for step in range(args.max_steps):
-            if obs.gps_exact:
+            if not getattr(args, "exact_pose", False) and obs.gps_exact:
                 raise RuntimeError("Expected ordinary GPS profile")
             t0 = time.perf_counter()
             world = perception.process(obs, last_action=last_action)
             action = policy.act(world, obs)
             if shield is not None:
                 action = shield.filter(action, world)
-            times_ms.append((time.perf_counter() - t0) * 1000)
+            compute_s = time.perf_counter() - t0
+            times_ms.append(compute_s * 1000)
+            # In real-time clock mode, advance world with previous action during policy inference latency!
+            step_delay_ticks = 0
+            if clock_mode == "realtime" and compute_s > obs.step_dt:
+                step_delay_ticks = min(60, max(1, int(round((compute_s - obs.step_dt) / 0.05))))
+                delay_ticks_total += step_delay_ticks
+                prev_thr = last_action.throttle if last_action is not None else 0.0
+                prev_trn = last_action.turn if last_action is not None else 0.0
+                prev_brk = last_action.brake if last_action is not None else True
+                obs, _, term, trunc, info = env.step(prev_thr, prev_trn, prev_brk, render=False, ticks=step_delay_ticks)
+                done = term or trunc
+                if done:
+                    break
             xy = (world.ego.x, world.ego.z)
             if prev_xy is not None:
                 path_length += float(np.hypot(xy[0] - prev_xy[0], xy[1] - prev_xy[1]))
             prev_xy = xy
             row = {"step": step, "time_s": obs.sim_time, "position_est_xz": xy, "yaw": world.ego.yaw,
-                   "remaining_m": world.goal.remaining_route_m, "action": asdict(action)}
+                   "remaining_m": world.goal.remaining_route_m, "action": asdict(action),
+                   "compute_ms": round(compute_s * 1000, 2), "delay_ticks": step_delay_ticks}
             prediction = getattr(policy, "last_prediction", None)
             if prediction is not None:
                 row["point_goal_prediction"] = prediction
             trace.write(json.dumps(row, allow_nan=False) + "\n")
-            obs, _, term, trunc, info = env.step(action.throttle, action.turn, action.brake)
+            next_sim_t = obs.sim_time + obs.step_dt
+            need_render = True
+            if not args.record_video and sample_period > obs.step_dt + 1e-6 and not need_native_sensors:
+                last_samp = getattr(policy, "last_sample", None)
+                next_samp = getattr(policy, "next_sample", None)
+                if last_samp is not None:
+                    need_render = (next_sim_t - last_samp) >= (sample_period - 1e-5)
+                elif next_samp is not None:
+                    need_render = (next_sim_t + 1e-5) >= next_samp
+            obs, _, term, trunc, info = env.step(action.throttle, action.turn, action.brake, render=need_render)
             if append_frame is not None:
                 append_frame(obs.rgb)
             last_action = action
@@ -178,7 +223,12 @@ def run_episode(args, episode, seed, directory):
     )
     payload = {
         "result": result.to_dict(), "seed": seed, "shield": args.shield,
-        "sensor_profile": "ordinary GPS/IMU, simulator LiDAR or synchronous CARLA LiDAR",
+        "clock_mode": clock_mode, "delay_ticks_total": delay_ticks_total,
+        "sensor_profile": (
+            "exact RTK GPS/IMU, simulator LiDAR or synchronous CARLA sensors"
+            if getattr(args, "exact_pose", False)
+            else "ordinary GPS/IMU, simulator LiDAR or synchronous CARLA sensors"
+        ),
         "render_method": env.method if args.endpoint else None, "wall_s": round(time.perf_counter() - start, 2),
         "completed": done, "events": events, "checkpoint_progress": info.get("checkpointProgress"),
         "goal_images": [str(p) for p in args.goal_image],
@@ -201,6 +251,9 @@ def main():
     parser.add_argument("--seed", type=int, help="Override the manifest seed")
     parser.add_argument("--max-steps", type=int, default=8000)
     parser.add_argument("--shield", action="store_true", help="Apply the shared CoaP safety filter to all actions")
+    parser.add_argument("--clock-mode", choices=("step-locked", "realtime"), default="step-locked",
+                        help="step-locked waits for policy inference; realtime advances world during inference latency")
+    parser.add_argument("--exact-pose", action="store_true", help="Use exact RTK GPS/IMU parity with CoaP")
     parser.add_argument("--record-video", action="store_true", help="Save synchronized RGB as an MP4 per episode")
     eden_root = Path(os.environ.get("CITYNAV_EDEN_ROOT", ROOT / ".eden"))
     parser.add_argument("--runtime", type=Path, default=eden_root / "baselines")

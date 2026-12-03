@@ -37,7 +37,7 @@ METHODS = {
     "socialnav": Method("SocialNav", "点目标", "五帧 RGB · 历史位姿 · 局部点目标", rgb=True, ticks=1,
                         checkpoint="checkpoints/socialnav/model-00002-of-00002.safetensors"),
     "x-navdp": Method("X-NavDP", "点目标", "RGB-D · 局部点目标 · 位姿引导", rgb=True, depth=True, ticks=1,
-                      checkpoint="checkpoints/x-navdp_posttrain.ckpt", scope="Go2 / G1 · 原生渲染"),
+                      checkpoint="checkpoints/x-navdp_posttrain.ckpt", scope="Go2 / G1 · 原生/合成 RGB-D"),
     "citywalker": Method("CityWalker", "点目标", "RGB · 历史位姿 · 局部点目标", rgb=True, ticks=1,
                           checkpoint="src/Navigation-Model-Zoo/CityWalker_PG_Official/citywalker.onnx"),
     "mbra": Method("MBRA", "点目标", "RGB · 局部点目标", rgb=True, ticks=1,

@@ -44,20 +44,24 @@ bash tools/visual/run.sh --unreal-legacy
 
 UE5「写实」显示街景、实际帧率和画面延迟。默认使用任务的环境和画面风格。更换仿真环境后，默认画面会随新环境调整。也可在「画面风格」手动指定外观，操控和传感器参数仍由所选环境决定。点「开始任务」后，仿真按 20 Hz 推进，首帧还在加载时也可以驾驶。地图显示剩余转弯和过街次数，过街距离量到横道入口。「事件与社会指标」可展开查看详细记录。
 
-## Episode 统计
+## Episode 统计与 v5 场景理解基准（测试集 500 · 总计 2,800 Episode）
 
-任务选择器提供 **116 个场景、2,753 个基准 Episode**，任务库覆盖 8 种仿真环境和 10 种画面风格。每个场景支持的环境以界面选项为准，雪天任务使用合成 UE 布局。
+基准清单已升级至 **`citynav-urban-v5-understanding`**，面向真实城市导航算法训练与泛化评测，严格按物理街区划分 **2,800 个无地理场景泄漏的分层 Episode**（**训练集 `2,000` / 验证集 `300` / 测试集 `500`**），覆盖 **16 类城市街区布局**（14 类合成街区含新增「夜市与小吃街 `nightmarket`」「枢纽商业广场 `plaza`」+ `bistro` 手工街区 + `native` CARLA 原生城市街区）、**10 种写实画面风格**、**8 种物理天气域**、**4 档任务难度**、**3 档导航引导精度** 与 **22 种动态社交/理解场景**。原生街区与合成街区均已支持 **UE5 像素对齐米制 Depth（`144×256`）**。
 
-| 划分 | 场景 | 标准路线 | 长距离路线 | 极限挑战 | 社会导航 | Episode 合计 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 训练 | 72 | 1,440 | 0 | 22 | 83 | 1,545 |
-| 验证 | 12 | 240 | 0 | 9 | 51 | 300 |
-| 测试 | 32 | 640 | 56 | 38 | 174 | 908 |
-| **合计** | **116** | **2,320** | **56** | **69** | **308** | **2,753** |
+| 划分 | 原生写实 (CARLA) | 合成街区 (UE5) | 精准引导 | 粗略导航 | 稀疏意图 | 简单 / 中等 / 困难 / 极限 | Episode 合计 |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
+| 训练集 (`train`) | 152 | 1,848 | 222 | 991 | 787 | 204 / 722 / 678 / 396 | **2,000** |
+| 验证集 (`validation`) | 49 | 251 | 57 | 137 | 106 | 31 / 112 / 112 / 45 | **300** |
+| 测试集 (`test`) | 134 | 366 | 86 | 233 | 181 | 51 / 187 / 181 / 81 | **500** |
+| **合计** | **335** | **2,465** | **365** | **1,361** | **1,074** | **286 / 1,021 / 971 / 522** | **2,800** |
 
-同一场景的全部任务属于同一划分。基准场景包含 108 个合成城市布局、1 个餐馆街区、7 个 CARLA 原生街区。原生街区来自 Town10HD_Opt、嘉定 Town_C 和巴塞罗那大学校园 Town15，提供 **325 个测试 Episode**。各街区的 `e21`–`e28` 归入「长距离路线」，路线长约 81–280 米，导航时需按顺序通过 2–4 个必经点。可直接打开 [中心街坊长路线](http://127.0.0.1:8771/?episode=native-01-e21)。
+核心真实性与判别力升级（详见 [CityNav v5 仿真器与 500-Episode 基准设计](docs/citynav_benchmark_v5.md)）：
+- **三级导航引导精度（`guidanceLevel`）**：约 81% 的任务采用真实手机导航水准的 **`coarse`（粗略导航，剥离斑马线贴合点并施加 2.2–3.9 m 偏移）** 或 **`waypoint-only`（稀疏终点意图，仅给起点/大方向锚点/终点）**，防止无 RGB 模型靠“微米级斑马线折线”作弊过街。
+- **真实人行道局部占道 + 动态复合障碍**：在直道单侧合理侵入布置施工锥桶、外摆餐桌、摊位、花箱、共享单车架与配电箱（同时保证另一侧 `≥ 1.65 m` 合法绕行净宽，绝不封死通道），并在中/高/极限非社交任务中也自动注入沿路动态行人/群体/骑行者。
+- **Web Studio 三分集 + 多维子筛选 + 街区 BEV 导航小地图**：场景分组仅保留 **训练集 / 验证集 / 测试集**，每个分集内置 **布局/后端、难度/引导、风格/天气、规则/任务** 四个实时细分子下拉框；实时俯视图右下角新增仿手机地图的 **街区 BEV 导航小地图**（实时显示街区建筑/道路/人行道/斑马线、宽幅导航走廊、终点与机器人位置/朝向视锥，支持全景/跟随与放大展开）。
+- **CoaP v11（20 项纯代码技能库）**：经 300-Episode 验证集 5 轮并行迭代升级至 **20 项 AST 沙箱验证技能**，详见 [CoaP 架构文档](docs/coap_architecture.md) 与 [评测与验证集演进报告](docs/coap_benchmark_report.md)。
 
-任务清单记录 ID、划分、随机种子、路线点、时限、横道类型、环境和画面风格。长距离任务还记录 `routeTier`、转弯数和必经点。可用 `node tools/benchmark-manifest.mjs benchmark/episodes.json` 重新导出。[Episode 清单](benchmark/episodes.json) · [场景覆盖与验收](task/06-scene-and-episode-coverage.md)
+可用 `node tools/benchmark-manifest.mjs benchmark/episodes.json` 重新导出。[Episode 清单](benchmark/episodes.json) · [v5 基准设计文档](docs/citynav_benchmark_v5.md) · [20 项导航基线参考](docs/citynav_navigation_baselines.md)
 
 ## UnrealZoo 素材预览
 
@@ -108,19 +112,35 @@ try {
 - [CoaP 架构与光滑轨迹簇技术方案](docs/coap_architecture.md)
 - [UE5 实景渲染闭环评测报告](docs/coap_benchmark_report.md)
 
-### 1. 启动服务
+### 1. 一键启停全部服务（推荐）
 
-在项目根目录启动 UE5 渲染和网页测试台。CoaP 的 `CODE + RARE-VLM` 和离线技能进化使用 CoaP 的 vLLM 服务。NavHarness、VLM 航点和 ROAM 使用共享权重启动的 [基线 VLM 服务](docs/citynav_navigation_baselines.md#coap-studio-交互测试)。
+使用统一总控脚本 [scripts/studio_ctl.sh](scripts/studio_ctl.sh) 即可一条命令启停全部 3 项服务（UE5/CARLA 原生渲染 GPU 0 `8771` + 共享 Qwen2.5-VL-7B vLLM GPU 1 `8878` + CoaP Web Studio `8790` [外置基线 GPU 2 · Grounding-DINO GPU 3]），自动管理 PID、健康探针与 GPU 显存隔离，并彻底清理残留子进程：
 
 ```bash
-# 终端 1：启动 UE5 写实街景渲染服务（默认端口 8771，指定 GPU 0）
+# 一键启动全部服务（自动等待各端口健康就绪，支持追加 --no-vllm 跳过 vLLM）
+bash scripts/studio_ctl.sh start
+
+# 一键全部停止 / 强清残留进程（stop 与 kill 等效；也可单独指定 render / vllm / web）
+bash scripts/studio_ctl.sh stop
+bash scripts/studio_ctl.sh kill
+
+# 一键重启（全部或单个服务，如仅重启 web）
+bash scripts/studio_ctl.sh restart
+bash scripts/studio_ctl.sh restart web
+
+# 查看三项服务在线状态、PID、日志路径与 GPU 显存占用
+bash scripts/studio_ctl.sh status
+
+# 查看服务日志（render / vllm / web / all）
+bash scripts/studio_ctl.sh logs web 50
+```
+
+如需分终端手动启动单个服务，仍可使用独立脚本：
+
+```bash
 bash tools/visual/run.sh --native --photo-gpu 0 --port 8771
-
-# 终端 2（可选）：启动本地开源 vLLM（默认 GPU 3、端口 8000，加载 Qwen-3.6-35B-A3B-FP8）
-# 也可用 --fast-7b 切换至 Qwen2.5-VL-7B-Instruct，或 --fast-9b 切换至 Qwen3.5-9B
-bash scripts/serve_vllm.sh --gpu 3 --port 8000
-
-# 终端 3：启动 CoaP 交互式网页测试台（默认监听 0.0.0.0:8790）
+bash scripts/serve_vllm.sh --gpu 1 --port 8878 --name gpt-roam-qwen \
+  --model /inspire/hdd/global_public/public_models/Qwen/Qwen2.5-VL-7B-Instruct --max-len 8192 --gpu-util 0.45
 bash scripts/run_web_studio.sh --port 8790
 ```
 
@@ -136,12 +156,13 @@ bash scripts/run_web_studio.sh --port 8790
 
 ### 3. 测试台操作说明
 
-1. 确认页面右上角状态灯：`UE5 在线`（端口 `8771`）、`WS 在线`，启用 `Rare-VLM` 时需同时看到 `vLLM 在线`（端口 `8000`）。
-2. 在右侧控制栏选择场景分组（推荐「UE5 原生写实 · 社交导航」，如 `native-01-s01` / `native-01-s07`）、机型（`go2` / `b2` / `g1`），保持渲染模式为「UE5 实时渲染」。
-3. 在「导航方法」按输入和控制方式选择策略。CoaP 提供两种模式：
-   - **`100% CODE-ONLY`**：纯 Python 高频闭环（0 VLM 介入、单步约 8–10 ms）。
+1. 确认页面右上角状态灯：`UE5 在线`（端口 `8771`）、`WS 在线`，使用 `Rare-VLM` / `NavHarness` / `VLM 航点` / `ROAM` 时需同时看到 `vLLM 在线`（共享端口 `8878`，悬停可查看各服务地址与基线设备）。
+2. 在右侧控制栏选择场景分组（推荐「UE5 原生写实 · 社交导航」，如 `native-01-s01` / `native-01-s06`）、机型（`go2` / `b2` / `g1`），保持渲染模式为「UE5 实时渲染」。
+3. 在「导航方法」按输入和控制方式选择策略（共 20 项，涵盖 CoaP、经典控制、2025–2026 点目标/图像目标/VLA/工具代理基线与 ROAM 语义检查）。CoaP 提供两种模式：
+   - **`100% CODE-ONLY`**：纯 Python 高频闭环（0 VLM 介入、单步约 8–10 ms），内建 v7 两阶段智能倒车与绕障脱困（`BACKUP -> BYPASS`）。
    - **`CODE + RARE-VLM`**：快回路保持纯代码，仅在路口歧义/未知围挡/长时间卡滞时低频异步调用本地 vLLM（< 2% 帧）。
 4. 点击 **「▶ 加载并运行」**（也可用「⏭ 单步推进」逐帧观察）：
+   - **实时加载与推理反馈**：加载大权重模型（如 SocialNav / NavGPT-3 VLA / X-NavDP / ROAM）时主视口会显示磨砂进度遮罩、精确阶段提示（启动进程 → 连接场景 → 加载权重 → 渲染首帧）与实时已耗时计时器；慢推理单步或连续推理超过 `0.7s` 时会在顶部弹出非遮挡推理浮标；若后端或参数出错，右侧反馈卡片会保留完整报错与子进程异常原因（不会被后续帧冲掉）。
    - **左上视口**：实时查看 UE5 第一视角街景、**Grounding-DINO 开放词汇 2D+3D 检测框叠加（行人/车辆/红绿灯判色/锥桶围挡及米制测距）**、`Depth 画中画`、逐向导航转向提示与安全护盾 HUD。
    - **右上视口**：实时查看 2D LiDAR 点云、导航骨干流形、**光滑候选轨迹簇（Smooth Trajectory Lattice）与最优高亮弧线**、240° 抗闪烁多模态动态跟踪（白圈标识视觉确认目标）与涌现社交群组凸包。
    - **底部工作台**：可实时查看当前激活的纯代码技能源码与下发参数；切到 **「技能库浏览与 AST 热编辑」** 可直接修改技能代码并经 AST 安全白名单校验后热加载生效。

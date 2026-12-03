@@ -7,6 +7,157 @@ window.StudioDiagnostics = function ($, send) {
   const toolNames = {get_map: '查看地图', observe: '查看画面', step: '运动', mark: '记录地标',
     close_task: '结束请求', list_files: '查看文件', read_file: '读取记忆', write_file: '写入记忆'};
   let activeFrame, auxiliaryOnline = false, busy = false, recordKey = '', factKey = '';
+  let busyKind = '', busyStart = 0, busyMsg = '', busyTick = null, feedbackLevel = '', inferStart = 0, inferMsg = '';
+
+  function renderFeedback(level, text) {
+    const box = $('run-message');
+    if (!box) return;
+    feedbackLevel = text ? level : '';
+    box.className = 'run-message' + (text && level ? ' ' + level : '');
+    box.replaceChildren();
+    if (!text) return;
+    if (level === 'busy') {
+      const sp = document.createElement('span');
+      sp.className = 'mini-spin';
+      box.append(sp);
+    } else {
+      const ico = document.createElement('span');
+      ico.textContent = level === 'ok' ? '✓' : level === 'error' ? '✖' : '▲';
+      ico.style.fontWeight = '700';
+      box.append(ico);
+    }
+    const span = document.createElement('span');
+    span.className = 'rm-text';
+    span.textContent = text;
+    box.append(span);
+    if (level === 'error' || level === 'warn') {
+      const close = document.createElement('button');
+      close.className = 'rm-close';
+      close.type = 'button';
+      close.title = '关闭提示';
+      close.textContent = '×';
+      close.onclick = () => renderFeedback('', '');
+      box.append(close);
+    }
+  }
+
+  function stopTicker() {
+    if (busyTick) {
+      clearInterval(busyTick);
+      busyTick = null;
+    }
+  }
+
+  function tickElapsed() {
+    const now = performance.now();
+    if (busy && busyStart > 0) {
+      const s = ((now - busyStart) / 1000).toFixed(1);
+      if (busyKind === 'step') {
+        const pill = $('cam-infer-pill');
+        if (pill) {
+          pill.hidden = false;
+          $('infer-pill-text').textContent = `${busyMsg || '单步推理中…'} · ${s}s`;
+        }
+        renderFeedback('busy', `${busyMsg || '单步推理中…'} (${s}s)`);
+        const rsp = $('run-status-pill');
+        if (rsp) { rsp.textContent = `STEP ${s}s`; rsp.className = 'pill violet'; }
+      } else {
+        const ov = $('cam-busy-overlay');
+        if (ov) {
+          ov.hidden = false;
+          $('busy-stage-text').textContent = busyMsg || '后端处理中…';
+          $('busy-timer').textContent = `已耗时 ${s} s · 后端正常运行中，请稍候`;
+        }
+        renderFeedback('busy', `${busyMsg || '正在加载…'} (${s}s)`);
+        const rsp = $('run-status-pill');
+        if (rsp) { rsp.textContent = `${busyKind === 'inspect' ? 'ANALYZING' : 'LOADING'} ${s}s`; rsp.className = 'pill cyan'; }
+      }
+    } else if (inferStart > 0) {
+      const s = ((now - inferStart) / 1000).toFixed(1);
+      const pill = $('cam-infer-pill');
+      if (pill) {
+        pill.hidden = false;
+        $('infer-pill-text').textContent = `${inferMsg || '策略推理中…'} · ${s}s`;
+      }
+      const rsp = $('run-status-pill');
+      if (rsp) { rsp.textContent = `INFERRING ${s}s`; rsp.className = 'pill violet'; }
+    } else {
+      stopTicker();
+    }
+  }
+
+  function ensureTicker() {
+    if (!busyTick) busyTick = setInterval(tickElapsed, 100);
+  }
+
+  function clearInferring() {
+    inferStart = 0;
+    inferMsg = '';
+    if (!busy) {
+      const pill = $('cam-infer-pill');
+      if (pill) pill.hidden = true;
+      stopTicker();
+    }
+  }
+
+  function setBusy(value, text = '', kind = 'loading') {
+    busy = !!value;
+    if (busy) {
+      inferStart = 0;
+      inferMsg = '';
+      if (!busyStart || busyKind !== kind) busyStart = performance.now();
+      busyKind = kind || 'loading';
+      busyMsg = text || '正在加载场景与策略…';
+      if (busyKind === 'step') {
+        if ($('cam-busy-overlay')) $('cam-busy-overlay').hidden = true;
+      } else {
+        if ($('cam-infer-pill')) $('cam-infer-pill').hidden = true;
+      }
+      tickElapsed();
+      ensureTicker();
+    } else {
+      busyKind = '';
+      busyStart = 0;
+      busyMsg = '';
+      if ($('cam-busy-overlay')) $('cam-busy-overlay').hidden = true;
+      if (!inferStart && $('cam-infer-pill')) $('cam-infer-pill').hidden = true;
+      if (!inferStart) stopTicker();
+      if (text) {
+        renderFeedback('warn', text);
+      } else if (feedbackLevel === 'busy') {
+        renderFeedback('', '');
+      }
+    }
+    controls();
+  }
+
+  function setFeedback(level, text) {
+    renderFeedback(level, text);
+  }
+
+  function clearErrorIfOffline() {
+    if (feedbackLevel === 'error' && $('run-message')?.textContent?.includes('WebSocket')) {
+      renderFeedback('ok', 'WebSocket 已重新连接。');
+    }
+  }
+
+  function onProgress(msg) {
+    const phase = msg.phase || 'loading';
+    const text = msg.message || '后端处理中…';
+    if (phase === 'inferring') {
+      if (busy) return;
+      if (!inferStart) inferStart = performance.now();
+      inferMsg = text;
+      tickElapsed();
+      ensureTicker();
+    } else if (phase === 'step') {
+      setBusy(true, text, 'step');
+    } else if (phase === 'inspect' || phase === 'vlm' || phase === 'san') {
+      setBusy(true, text, 'inspect');
+    } else {
+      setBusy(true, text, 'loading');
+    }
+  }
 
   function catalog(rows) {
     const input = $('sel-method');
@@ -30,12 +181,6 @@ window.StudioDiagnostics = function ($, send) {
 
   function selected() {
     return methods.get($('sel-method').value);
-  }
-
-  function setBusy(value, text = '') {
-    busy = value;
-    $('run-message').textContent = text;
-    controls();
   }
 
   function status(value) {
@@ -157,7 +302,30 @@ window.StudioDiagnostics = function ($, send) {
     if (frame.type === 'frame') activeFrame = frame;
     const method = methods.get(frame.mode);
     if (!method) return;
-    if (frame.type === 'frame' && frame.mode === selected()?.id) setBusy(false);
+    if (frame.type === 'frame') {
+      const wasLoading = busy && busyKind !== 'step';
+      clearInferring();
+      if (frame.mode === selected()?.id) {
+        setBusy(false);
+        if (frame.load_ms != null) {
+          const clkTag = frame.clock_mode === 'realtime' ? '真实同步时钟' : '等待决策时钟';
+          const poseTag = frame.exact_pose === false ? '噪声GPS' : 'RTK精确位姿';
+          renderFeedback('ok', `已加载 ${method.name} · ${frame.episode_id}（${clkTag} · ${poseTag} · ${(frame.load_ms / 1000).toFixed(1)}s）`);
+        } else if (frame.semantic && wasLoading) {
+          renderFeedback('ok', `ROAM 语义分析完成（耗时 ${(frame.semantic.compute_ms / 1000).toFixed(1)}s，可切换上方图层查看）`);
+        } else if (frame.done) {
+          const okDone = frame.eval?.status === 'success';
+          const critDetail = frame.eval?.critical_detail;
+          const boundaryHint = critDetail && critDetail.includes('场景边界')
+            ? '（已触碰仿真器隐形人行道/可通行区边界，RGB 画面中不一定有实体障碍）'
+            : '';
+          const endReason = critDetail || frame.eval?.reason || frame.eval?.status || '已终止';
+          renderFeedback(okDone ? 'ok' : 'warn', okDone
+            ? `任务完成！到达终点（得分 ${(frame.eval?.score ?? 100).toFixed(1)}）`
+            : `任务结束：${endReason}${boundaryHint}（得分 ${(frame.eval?.score ?? 0).toFixed(1)}）`);
+        }
+      }
+    }
     if (frame.mode !== selected()?.id) return;
     surface(frame.mode);
     $('hud-mode-pill').textContent = method.name;
@@ -204,8 +372,11 @@ window.StudioDiagnostics = function ($, send) {
       const rawText = Object.keys(raw).length ? JSON.stringify(raw, null, 2) : '';
       $('decision-raw-row').hidden = !rawText;
       if ($('decision-raw').textContent !== rawText) $('decision-raw').textContent = rawText;
+      const clkText = frame.clock_mode === 'realtime'
+        ? ` · 真实时钟(延迟+${timings?.delay_ticks_total ?? 0}t)`
+        : ' · 等待时钟';
       $('decision-timing').textContent = s ? `语义检查 ${format(s.compute_ms / 1000)} s` : timings && method.kind === 'drive'
-        ? `策略 ${format(timings.policy_ms)} ms · 环境 ${format(timings.env_ms)} ms · ${format(timings.sim_rate)}× 仿真` : '';
+        ? `策略 ${format(timings.policy_ms)} ms · 环境 ${format(timings.env_ms)} ms · ${format(timings.sim_rate)}× 仿真${clkText}` : '';
       const lines = (d.recent || []).map(item =>
         `${format(item.sim_time)} s\u2002${toolNames[item.tool] || item.tool || ''} ${item.summary || ''}`);
       const flow = $('decision-flow');
@@ -324,5 +495,8 @@ window.StudioDiagnostics = function ($, send) {
 
   $('semantic-layer').onchange = () => semanticOverlay(activeFrame);
   $('chk-fast').onchange = () => send({cmd: 'set_view_opts', fast: $('chk-fast').checked});
-  return {catalog, selected, selection, render, drawCamera, drawDecision, status, images, setBusy};
+  return {
+    catalog, selected, selection, render, drawCamera, drawDecision, status, images,
+    setBusy, setFeedback, onProgress, clearInferring, clearErrorIfOffline,
+  };
 };

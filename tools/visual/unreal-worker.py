@@ -232,13 +232,19 @@ def capture(connection, stream, message):
     connection.sendall(struct.pack("<I", len(content)) + content)
     result = receive(stream, 65536)
     if result.get("error") or result.get("invalid"):
-        return result, None
+        return result, None, None
     if result["bytes"] != WIDTH * HEIGHT * 4:
         raise RuntimeError("Unreal capture returned an unexpected pixel format")
     raw = stream.read(result["bytes"])
     if len(raw) != result["bytes"]:
         raise RuntimeError("Unreal capture ended before the full frame arrived")
-    return result, raw
+    depth_raw = None
+    depth_bytes = int(result.get("depthBytes") or 0)
+    if depth_bytes > 0:
+        depth_raw = stream.read(depth_bytes)
+        if len(depth_raw) != depth_bytes:
+            raise RuntimeError("Unreal capture ended before the depth buffer arrived")
+    return result, raw, depth_raw
 
 
 def scene_options(target, bundle, style, state, district_looks):
@@ -343,14 +349,14 @@ def main():
                         preflight = target.with_name("preflight.usdc")
                         os.link(target, preflight)
                         probe = {**message, "open": {**options, "stage": str(preflight)}}
-                        warm, _ = capture(connection, stream, probe)
+                        warm, _, _ = capture(connection, stream, probe)
                         if warm.get("error") or warm.get("invalid"):
                             pending.cleanup()
                             context = None
                             reply({k: v for k, v in warm.items() if k in ("error", "invalid")} | {"id": job["id"]})
                             continue
                         district_warmed = True
-                    result, raw = capture(connection, stream, message)
+                    result, raw, depth_raw = capture(connection, stream, message)
                     if result.get("error") or result.get("invalid"):
                         if pending:
                             pending.cleanup()
@@ -372,8 +378,22 @@ def main():
                     end = time.perf_counter()
                     timings = {"scene": round((composed-start)*1000, 2), "state": round(result["state"], 2),
                                "renderReadback": round(result["renderReadback"], 2), image_format: round((end-mapped)*1000, 2)}
-                    reply({"id": job["id"], "ms": (end-start)*1000, "timings": timings, "bytes": len(png),
-                           "contentType": "image/jpeg" if image_format == "jpeg" else "image/png"}, png)
+                    meta = {"id": job["id"], "ms": (end-start)*1000, "timings": timings, "bytes": len(png),
+                            "contentType": "image/jpeg" if image_format == "jpeg" else "image/png"}
+                    if depth_raw is not None:
+                        dw = int(result.get("depthWidth") or 256)
+                        dh = int(result.get("depthHeight") or 144)
+                        meters = np.frombuffer(depth_raw, dtype=np.float32)
+                        if meters.size == dw * dh:
+                            meta["nativeSensors"] = {
+                                "sampleTick": state["tick"],
+                                "width": dw,
+                                "height": dh,
+                                "depthMeters": np.round(meters.astype(np.float64), 4).tolist(),
+                                "synchronous": True,
+                                "depthEncoding": "meters-ue-scenedepth",
+                            }
+                    reply(meta, png)
             finally:
                 if current:
                     current.cleanup()

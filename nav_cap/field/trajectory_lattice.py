@@ -43,6 +43,7 @@ class SmoothTrajectoryLatticePlanner:
         self._prev_kappa = 0.0
         self._prev_v_cmd = 0.0
         self._prev_turn_cmd = 0.0
+        self._smooth_shift_r = 0.0
         self._lat_integral = 0.0
         self._escape_phase = "NONE"  # "NONE" | "BACKUP" | "BYPASS"
         self._escape_timer = 0.0
@@ -52,33 +53,48 @@ class SmoothTrajectoryLatticePlanner:
         self._escape_attempts = 0
         self._last_escape_end_t = -99.0
         self._last_escape_s = -99.0
+        self._last_agent_near_t = -99.0
         self._last_best_arc: list[tuple[float, float]] = []
         self._last_candidate_arcs: list[dict[str, Any]] = []
 
     @staticmethod
     def _rear_clear_m(world: WorldState) -> float:
-        """Check rear-corridor LiDAR + rear agents so backup is strictly collision-safe
-        (ignores parallel side walls outside the rear chassis width!)."""
-        min_c = 3.0
-        r_ego = world.ego.robot_radius
+        """True clearance behind rear bumper using rolling static SDF (covers 120-deg rear LiDAR blind spot!) + agents."""
+        min_c = 2.5
+        ego = world.ego
+        r_ego = ego.robot_radius
+        fx, fz = math.sin(ego.yaw), -math.cos(ego.yaw)
+        # 1. Query rolling static EDT-SDF strictly behind the robot (remembers walls/trees/poles we just passed!)
+        if world.sdf_grid is not None and world.sdf_grid.size > 0:
+            h, w = world.sdf_grid.shape
+            res = max(0.05, float(world.sdf_res_m))
+            for d_back in (0.45, 0.75, 1.05, 1.35):
+                wx = ego.x - fx * d_back
+                wz = ego.z - fz * d_back
+                gx = int(math.floor((wx - world.sdf_origin_x) / res))
+                gz = int(math.floor((wz - world.sdf_origin_z) / res))
+                if 0 <= gx < w and 0 <= gz < h:
+                    if float(world.sdf_grid[gz, gx]) < r_ego + 0.16:
+                        min_c = min(min_c, max(0.0, d_back - r_ego))
+                        break
+        # 2. Check side-rear LiDAR rays (102..120 deg) subtracting +0.35m front LiDAR mount offset
         if world.raw_lidar_valid and world.raw_lidar_ranges is not None and len(world.raw_lidar_ranges) > 0:
             ranges = world.raw_lidar_ranges
             n = len(ranges)
             angles = world.raw_lidar_angle_min + np.arange(n, dtype=np.float32) * world.raw_lidar_angle_step
-            ok = (np.abs(angles) >= math.radians(108.0)) & np.isfinite(ranges) & (ranges > 0.12)
+            ok = (np.abs(angles) >= math.radians(102.0)) & np.isfinite(ranges) & (ranges > 0.12)
             if np.any(ok):
                 rr = ranges[ok]
                 aa = angles[ok]
                 lat_rear = np.abs(rr * np.sin(aa))
-                back_dist = -(rr * np.cos(aa))
-                # Only rays actually inside the rear chassis width block reversing (not parallel flank walls at ±108 deg!)
-                in_rear_tube = (lat_rear <= r_ego * 0.88) & (back_dist > 0.14)
+                back_center = -(rr * np.cos(aa)) - 0.35
+                in_rear_tube = (lat_rear <= r_ego + 0.18) & (back_center > 0.05)
                 if np.any(in_rear_tube):
-                    min_c = min(min_c, float(np.min(rr[in_rear_tube])))
+                    min_c = min(min_c, float(np.min(back_center[in_rear_tube])) - r_ego)
         for ag in world.agents:
-            if ag.rel_forward < -0.05 and abs(ag.rel_left) < r_ego + ag.radius + 0.35:
-                min_c = min(min_c, float(ag.surface_dist_m))
-        return min_c
+            if ag.rel_forward < 0.25 and abs(ag.rel_left) < r_ego + ag.radius + 0.75:
+                min_c = min(min_c, float(ag.surface_dist_m) - 0.55)
+        return max(0.0, min_c)
 
     def _choose_escape_side(self, world: WorldState, obs_fr: np.ndarray, obs_pad: np.ndarray) -> float:
         """Choose LEFT (+1.0) or RIGHT (-1.0) using real sensor free-space & obstacle asymmetry."""
@@ -114,11 +130,24 @@ class SmoothTrajectoryLatticePlanner:
         # Score both sides: prioritize actual free clearance & fewer nearby obstacles
         left_score = 1.6 * left_free - 0.08 * min(left_cnt, 15) + 0.12 * min(world.road.left_clear_m, 3.5)
         right_score = 1.6 * right_free - 0.08 * min(right_cnt, 15) + 0.12 * min(world.road.right_clear_m, 3.5)
-        # Gentle tie-breaker toward reference route centerline when already shifted far off-center
-        if world.road.center_offset_m > 0.95:
-            right_score += 0.45
-        elif world.road.center_offset_m < -0.95:
-            left_score += 0.45
+        # Never escape toward an observed motor-vehicle roadway!
+        if world.road.veh_lane_side == 1:
+            left_score -= 1.8
+        elif world.road.veh_lane_side == -1:
+            right_score -= 1.8
+        # On coarse/waypoint-only corridors with asymmetric facade vs roadway, prefer staying on the facade (sidewalk) side
+        if world.road.mission_corridor_width_m > 2.4:
+            lw, rw = world.road.left_wall_dist_m, world.road.right_wall_dist_m
+            if lw < 4.5 and rw > 6.0 and lw > 1.0:
+                left_score += 0.55
+            elif rw < 4.5 and lw > 6.0 and rw > 1.0:
+                right_score += 0.55
+        # Gentle tie-breaker toward reference route centerline when already shifted far off-center on precise routes
+        if world.road.mission_corridor_width_m <= 2.4:
+            if world.road.center_offset_m > 0.95:
+                right_score += 0.45
+            elif world.road.center_offset_m < -0.95:
+                left_score += 0.45
         return 1.0 if left_score >= right_score else -1.0
 
     @staticmethod
@@ -159,11 +188,16 @@ class SmoothTrajectoryLatticePlanner:
         for ag in world.agents:
             if (ag.agent_type == "STATIC_TEMP" and not ag.visual_confirmed) or ag.dist_m > 6.5 or ag.rel_forward < -0.15:
                 continue
-            # When crawling out of a prolonged pedestrian yield deadlock (>2.8s), tighten future-prediction padding
-            # slightly so the robot can find a polite sidewalk arc past a standing/slow crowd (fixes school-08-s03!)
-            crawl_bypass = (ego.stuck_duration_s >= 2.8 and ag.agent_type == "PED")
-            extra = (0.20 if crawl_bypass else 0.36) if ag.agent_type == "PED" else (0.46 if ag.agent_type == "BIKE" else 0.60)
-            horizons = (0.0, 0.35) if crawl_bypass else (0.0, 0.45, 0.95)
+            # Only relax padding slightly for a STATIONARY FLANKING pedestrian when stalled (>2.8s);
+            # NEVER shrink padding for moving pedestrians or anyone directly in front of the bumper!
+            crawl_bypass = (
+                ego.stuck_duration_s >= 2.8
+                and ag.agent_type == "PED"
+                and ag.speed < 0.22
+                and (abs(ag.rel_left) > 0.52 or ag.rel_forward < 0.35)
+            )
+            extra = (0.28 if crawl_bypass else 0.40) if ag.agent_type == "PED" else (0.58 if ag.agent_type == "BIKE" else 0.72)
+            horizons = (0.0, 0.35) if crawl_bypass else ((0.0, 0.35, 0.75, 1.20) if ag.agent_type == "BIKE" else (0.0, 0.45, 0.95))
             for t_pred in horizons:
                 px = ag.x + ag.vx * t_pred - ego.x
                 pz = ag.z + ag.vz * t_pred - ego.z
@@ -173,18 +207,18 @@ class SmoothTrajectoryLatticePlanner:
                     dyn_pts.append([lf, lr])
                     dyn_pads.append(extra)
 
-        # 3b. Emergent Social Group Hull capsules (prevents cutting between chatting/co-moving pairs!)
+        # 3b. Emergent Social Group Hull capsules (5 dense samples + 0.52m padding prevents cutting between pairs!)
         for grp in world.groups:
-            if grp.dist_m > 6.5:
+            if grp.dist_m > 7.0:
                 continue
-            for frac in (0.0, 0.5, 1.0):
+            for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
                 gx = grp.ax + frac * (grp.bx - grp.ax) - ego.x
                 gz = grp.az + frac * (grp.bz - grp.az) - ego.z
                 lf = gx * fx + gz * fz
                 lr = gx * rx + gz * rz
-                if 0.0 < lf < 6.0 and abs(lr) < 3.5:
+                if -0.1 < lf < 6.5 and abs(lr) < 3.8:
                     dyn_pts.append([lf, lr])
-                    dyn_pads.append(0.42)
+                    dyn_pads.append(0.52)
 
         # 3c. Visually detected 3D work-zone cones/barriers (from Grounding-DINO + 3D Depth)
         for vd in world.visual_detections:
@@ -252,6 +286,10 @@ class SmoothTrajectoryLatticePlanner:
         fx, fz = math.sin(ego.yaw), -math.cos(ego.yaw)
         rx, rz = math.cos(ego.yaw), math.sin(ego.yaw)
 
+        # Track recent nearby humans so we NEVER reverse blindly into the 120-deg rear LiDAR blind spot!
+        if any(a.agent_type in ("PED", "BIKE") and a.dist_m < 4.5 for a in world.agents):
+            self._last_agent_near_t = world.sim_time
+
         # 1. Explicit traffic/yield hold (crisp smooth ramp down to stop cleanly before pedestrians/lines)
         if params.full_stop_hold or params.yield_wait or params.v_max < 0.04:
             self._prev_v_cmd = max(0.0, self._prev_v_cmd - 2.35 * dt)
@@ -283,19 +321,23 @@ class SmoothTrajectoryLatticePlanner:
         if (
             self._escape_phase == "NONE"
             and not at_final_goal
-            and (params.reverse_escape or ego.stuck_duration_s >= 2.2)
-            and ((world.sim_time - self._last_escape_end_t) >= 0.9 or ego.stuck_duration_s >= 2.4)
+            and (params.reverse_escape or params.mode_tag == "ANTI_FREEZE_RECOVERY")
+            and ((world.sim_time - self._last_escape_end_t) >= 1.2 or ego.stuck_duration_s >= 3.2)
         ):
             self._escape_side = self._choose_escape_side(world, obs_fr_all, obs_pad_all)
             self._escape_start_pos = (ego.x, ego.z)
             self._escape_start_s = world.road.s
             self._escape_attempts += 1
-            # Only reverse when nose is genuinely tight (<0.85m) or repeat stall; otherwise glide straight into BYPASS!
+            # ONLY reverse into the 120-deg rear LiDAR blind spot when:
+            #   1) ZERO pedestrians/bikes were seen within 4.5m in the last 4.5 seconds,
+            #   2) Rolling SDF confirms > 0.85m clear behind rear bumper, AND
+            #   3) Front static clutter is genuinely tight (< 0.82m)!
             front_tight = self._front_corridor_clearance(obs_fr_all, obs_pad_all, max(0.32, ego.robot_radius * 0.82))
-            need_backup = (front_tight < 0.95) or (self._escape_attempts >= 2) or (ego.stuck_duration_s >= 2.8)
-            if need_backup and self._rear_clear_m(world) > 0.55:
+            human_recent = (world.sim_time - self._last_agent_near_t) < 4.5
+            need_backup = params.reverse_escape and (not human_recent) and (front_tight < 0.82)
+            if need_backup and self._rear_clear_m(world) > 0.85:
                 self._escape_phase = "BACKUP"
-                self._escape_timer = 0.85 if self._escape_attempts == 1 else 1.15
+                self._escape_timer = 0.65
             else:
                 self._escape_phase = "BYPASS"
                 self._escape_timer = 2.80
@@ -305,10 +347,13 @@ class SmoothTrajectoryLatticePlanner:
             backed = math.hypot(ego.x - self._escape_start_pos[0], ego.z - self._escape_start_pos[1])
             rear_c = self._rear_clear_m(world)
             front_c = self._front_corridor_clearance(obs_fr_all, obs_pad_all, max(0.30, ego.robot_radius * 0.78))
+            human_recent = (world.sim_time - self._last_agent_near_t) < 4.5
             if (
-                rear_c < 0.48
+                human_recent
+                or rear_c < 0.60
                 or self._escape_timer <= 0.0
-                or (backed >= 0.48 and front_c >= 1.05 and self._escape_timer <= 0.35)
+                or backed >= 0.42
+                or (backed >= 0.30 and front_c >= 0.98)
             ):
                 self._escape_phase = "BYPASS"
                 self._escape_timer = 2.80
@@ -376,28 +421,33 @@ class SmoothTrajectoryLatticePlanner:
             elif lc < 1.08 and rc > 2.25:
                 wall_cushion_r = min(0.18, (1.08 - lc) * 0.50)
 
-        # Allow gentle sidewalk-safe social/work-zone lateral glide (capped at ±0.35m)
+        # Honor skill lateral_bias + corridor_slack_m + coarse BEV mission corridor width!
+        is_coarse = world.road.mission_corridor_width_m > 2.4
+        slack = max(0.0, float(getattr(params, "corridor_slack_m", 0.0)))
+        max_skill_shift = min(2.45, 0.45 + slack) if is_coarse else min(0.75, 0.35 + slack)
         social_shift_r = 0.0
-        if (
-            not at_final_goal
-            and params.mode_tag in ("FRONT_SOCIAL_COURTESY", "FRONT_CLUSTER_DETOUR", "WORK_ZONE_BYPASS")
-            and abs(params.lateral_bias) > 0.03
-        ):
+        if not at_final_goal and abs(params.lateral_bias) > 0.03:
             # lateral_bias is +LEFT, so right-frame shift is -lateral_bias
-            cand_r = float(np.clip(-params.lateral_bias, -0.35, 0.35))
-            # Never glide into a tight wall (<1.05m)
-            if cand_r < 0.0 and lc > 1.05:
+            cand_r = float(np.clip(-params.lateral_bias, -max_skill_shift, max_skill_shift))
+            wall_guard = 0.85 if is_coarse else 1.00
+            if cand_r < 0.0 and lc > wall_guard:
                 social_shift_r = cand_r
-            elif cand_r > 0.0 and rc > 1.05:
+            elif cand_r > 0.0 and rc > wall_guard:
                 social_shift_r = cand_r
 
-        total_shift_r = float(np.clip(wall_cushion_r + social_shift_r, -0.44, 0.44))
-        # Hard-bound combined lateral target within safe sidewalk envelope (never push past ±0.48m from route!)
+        max_total_shift = max(0.44, max_skill_shift)
+        raw_total_shift_r = float(np.clip(wall_cushion_r + social_shift_r, -max_total_shift, max_total_shift))
+        # Rate-limit lateral shift so skill transitions NEVER create step jumps or pivot-spin oscillations!
+        max_dshift = (1.35 if params.mode_tag == "FAST_CYCLIST_EVADE" else 0.85) * dt
+        self._smooth_shift_r += float(np.clip(raw_total_shift_r - self._smooth_shift_r, -max_dshift, max_dshift))
+        total_shift_r = self._smooth_shift_r
+        # Bound combined lateral target within safe sidewalk envelope (scales up on coarse/waypoint-only corridors!)
         cur_signed_d = world.road.center_offset_m  # +LEFT, -RIGHT; right-frame offset is -cur_signed_d
-        if cur_signed_d > 0.38 and total_shift_r < 0.0:
-            total_shift_r = 0.0  # already left of route, don't shift further left
-        elif cur_signed_d < -0.38 and total_shift_r > 0.0:
-            total_shift_r = 0.0  # already right of route, don't shift further right
+        lat_cap = max(0.42, min(1.85, abs(social_shift_r) + 0.30)) if is_coarse else max(0.38, min(0.85, 0.38 + slack * 0.6))
+        if cur_signed_d > lat_cap and total_shift_r < 0.0:
+            total_shift_r = 0.0  # already left of target envelope, don't shift further left
+        elif cur_signed_d < -lat_cap and total_shift_r > 0.0:
+            total_shift_r = 0.0  # already right of target envelope, don't shift further right
 
         if at_final_goal:
             la_r_adj = la_r
@@ -412,10 +462,11 @@ class SmoothTrajectoryLatticePlanner:
             if proj_along < 1.6:
                 wx_la = ego.x + 1.8 * world.road.tangent_x
                 wz_la = ego.z + 1.8 * world.road.tangent_z
+            bp_max = min(2.2, 0.5 * world.road.mission_corridor_width_m) if is_coarse else 1.42
             if self._escape_side > 0.0:
-                bypass_lat = float(np.clip(max(0.85, world.road.center_offset_m + 0.55), 0.70, 1.38))
+                bypass_lat = float(np.clip(max(0.85, world.road.center_offset_m + 0.55), 0.70, bp_max))
             else:
-                bypass_lat = float(np.clip(min(-0.85, world.road.center_offset_m - 0.55), -1.38, -0.70))
+                bypass_lat = float(np.clip(min(-0.85, world.road.center_offset_m - 0.55), -bp_max, -0.70))
             wx_bp = wx_la + bypass_lat * world.road.left_nx
             wz_bp = wz_la + bypass_lat * world.road.left_nz
             la_f = (wx_bp - ego.x) * fx + (wz_bp - ego.z) * fz
@@ -423,17 +474,18 @@ class SmoothTrajectoryLatticePlanner:
             # Align lattice corridor tracking shift with bypass_lat (+LEFT -> -RIGHT in route_loc!)
             lattice_shift_r = -bypass_lat
         elif params.mode_tag == "ANTI_FREEZE_RECOVERY":
-            la_r_adj = la_r + float(np.clip(-params.lateral_bias, -0.60, 0.60))
-            lattice_shift_r = float(np.clip(-params.lateral_bias, -0.60, 0.60))
+            la_r_adj = la_r + float(np.clip(-params.lateral_bias, -0.80, 0.80))
+            lattice_shift_r = float(np.clip(-params.lateral_bias, -0.80, 0.80))
         else:
             la_r_adj = la_r + total_shift_r
             lattice_shift_r = total_shift_r
 
         bearing_la = math.atan2(la_r_adj, la_f)
-        # Smooth pivot ONLY when sharply misaligned with active segment (relaxed during bypass & near final goal)
-        pivot_thresh = 1.35 if in_bypass else (1.05 if at_final_goal else (0.60 if seg_dist < 1.2 else 0.90))
-        if abs(bearing_la) > pivot_thresh or (la_f < 0.05 and seg_dist > 0.35 and not at_final_goal and not in_bypass):
-            target_turn = float(np.clip(bearing_la * 1.15, -0.78, 0.78))
+        # Pivot ONLY when the UNSHIFTED route heading itself is sharply misaligned (prevents lateral bias spin-locks!)
+        bearing_raw = math.atan2(la_r, la_f)
+        pivot_thresh = 1.35 if in_bypass else (1.05 if at_final_goal else (0.72 if seg_dist < 1.2 else 1.02))
+        if abs(bearing_raw) > pivot_thresh or (la_f < 0.05 and seg_dist > 0.45 and not at_final_goal and not in_bypass):
+            target_turn = float(np.clip(bearing_raw * 1.15, -0.78, 0.78))
             self._prev_turn_cmd += float(np.clip(target_turn - self._prev_turn_cmd, -2.2 * dt, 2.2 * dt))
             self._prev_v_cmd = max(0.0, self._prev_v_cmd - 1.35 * dt)
             stop_now = self._prev_v_cmd < 0.05 and abs(ego.speed) < 0.16
@@ -442,13 +494,16 @@ class SmoothTrajectoryLatticePlanner:
             self._last_candidate_arcs = []
             return ActionCommand(throttle=thr, turn=self._prev_turn_cmd, brake=stop_now), self._last_best_arc
 
-        # Pure-pursuit + Stanley + Anti-windup Integral Trim (cancels domain.yawBias & cross-wind steady-state drift!)
+        # Pure-pursuit + Stanley + Anti-windup Integral Trim (softer on coarse corridors so robot stays on sidewalk!)
         target_lat_err = world.road.center_offset_m + total_shift_r
-        if abs(ego.speed) > 0.20 and abs(target_lat_err) < 0.9 and not in_bypass:
+        if abs(ego.speed) > 0.20 and abs(target_lat_err) < 0.9 and not in_bypass and not is_coarse:
             self._lat_integral = float(np.clip(self._lat_integral + target_lat_err * dt, -0.45, 0.45))
+        elif is_coarse:
+            self._lat_integral *= 0.85
         l2 = la_f * la_f + la_r_adj * la_r_adj
-        stanley_corr = 0.0 if in_bypass else math.atan2(1.35 * target_lat_err + 0.45 * self._lat_integral, max(0.42, abs(ego.speed) + 0.32))
-        kappa_pp = float(np.clip(2.0 * la_r_adj / max(0.22, l2) + 0.78 * stanley_corr, -1.6, 1.6))
+        stanley_gain = 0.48 if is_coarse else 1.35
+        stanley_corr = 0.0 if in_bypass else math.atan2(stanley_gain * target_lat_err + 0.45 * self._lat_integral, max(0.42, abs(ego.speed) + 0.32))
+        kappa_pp = float(np.clip(2.0 * la_r_adj / max(0.22, l2) + (0.42 if is_coarse else 0.78) * stanley_corr, -1.6, 1.6))
 
         # 4. Evaluate smooth curvature lattice against fused 2D LiDAR + 3D Metric Depth
         obs_fr, obs_pad = obs_fr_all, obs_pad_all
@@ -460,9 +515,9 @@ class SmoothTrajectoryLatticePlanner:
         obs_d0 = np.hypot(obs_fr[:, 0], obs_fr[:, 1]) - obs_pad if len(obs_fr) > 0 else np.zeros(0, dtype=np.float64)
 
         r_ego = ego.robot_radius
-        # Match CityNav's physical collision circle (r_ego + 0.14m = 0.60m for go2) in normal cruise;
-        # during slow committed bypass creep, permit r_ego + 0.08m (0.54m) to glide past tight bollards/peds cleanly!
-        hard_clear = r_ego + (0.08 if in_bypass else 0.14)
+        # Keep full physical clearance (r_ego + 0.16m) whenever any pedestrian/bike is nearby — NEVER shave margin near humans!
+        human_near = any(a.agent_type in ("PED", "BIKE") and a.dist_m < 2.0 for a in world.agents)
+        hard_clear = r_ego + (0.16 if human_near else (0.09 if in_bypass else 0.14))
         comfort_clear = r_ego + float(np.clip(params.social_radius * 0.42, 0.36, 0.68))
 
         horizon = min(self.horizon_m, max(0.95, seg_dist + 0.25))
@@ -495,29 +550,42 @@ class SmoothTrajectoryLatticePlanner:
         best_moving_away = False
         arc_records: list[dict[str, Any]] = []
 
-        # Hard Traversable Corridor Constraint (NO outward ratcheting!):
-        # Candidate arcs that leave the verified sidewalk corridor (hard_corridor_m) are marked INFEASIBLE
-        # so the robot cannot wander off into roadways, canals, or scene boundaries when LiDAR sees open space!
+        # Hard Traversable Corridor Constraint:
+        # Honors mission_corridor_width_m & skill corridor_slack_m so coarse/waypoint-only corridors
+        # let skills stay on real sidewalks while precise corridors still prevent wandering into roadways/canals!
         blocked_center = (
             (pp_min_d < hard_clear + 0.12)
-            or (params.mode_tag == "ANTI_FREEZE_RECOVERY")
+            or (params.mode_tag in ("ANTI_FREEZE_RECOVERY", "SIDEWALK_CLUTTER_SLALOM", "WORK_ZONE_BYPASS"))
             or in_bypass
         )
-        corridor_w = 60.0 if route_clear else (6.0 if in_bypass else (10.0 if blocked_center else 30.0))
         cur_abs_lat = abs(world.road.center_offset_m)
         crawl_detour = in_bypass or (ego.stuck_duration_s >= 2.2) or (params.mode_tag == "ANTI_FREEZE_RECOVERY")
         water_near = bool(world.diagnostics.get("water_hazard_ahead"))
-        if in_bypass and not water_near:
-            hard_corridor_m = 1.50
+        mission_half_w = max(0.72, 0.5 * world.road.mission_corridor_width_m)
+        if is_coarse and not water_near:
+            corridor_w = 10.0 if route_clear else (4.0 if in_bypass else (5.5 if blocked_center else 8.0))
+            hard_corridor_m = min(mission_half_w + 0.5, max(1.65, 1.40 + slack, abs(total_shift_r) + 0.65))
+            if in_bypass:
+                hard_corridor_m = min(mission_half_w + 0.75, max(hard_corridor_m, 2.40))
+            lat_allow = min(hard_corridor_m - 0.15, max(0.85, abs(total_shift_r) + 0.45))
+            off_pen_w = 22.0 if in_bypass else (35.0 if blocked_center else 55.0)
+        elif in_bypass and not water_near:
+            corridor_w = 6.0
+            hard_corridor_m = max(1.50, 1.15 + slack)
             lat_allow = 1.15
+            off_pen_w = 60.0
         elif crawl_detour and not water_near:
-            hard_corridor_m = 1.20
-            lat_allow = 0.85
+            corridor_w = 10.0
+            hard_corridor_m = max(1.25, 0.95 + slack)
+            lat_allow = 0.90
+            off_pen_w = 90.0
         else:
-            hard_corridor_m = 0.92 if (blocked_center or params.mode_tag == "WORK_ZONE_BYPASS") else 0.72
-            lat_allow = 0.56 if blocked_center else max(0.18, abs(total_shift_r) + 0.12)
-        off_pen_w = 60.0 if in_bypass else (120.0 if blocked_center else 260.0)
-        dk_pp_w = 5.5 if route_clear else (0.5 if blocked_center else 2.0)
+            corridor_w = 60.0 if route_clear else (10.0 if blocked_center else 30.0)
+            base_hard = 1.08 if blocked_center else 0.78
+            hard_corridor_m = min(1.55, base_hard + slack) if not water_near else 0.72
+            lat_allow = min(hard_corridor_m - 0.12, max(0.22, abs(total_shift_r) + 0.16, (0.68 if blocked_center else 0.22) + slack * 0.5))
+            off_pen_w = 105.0 if blocked_center else 220.0
+        dk_pp_w = 4.2 if (route_clear and not is_coarse) else (0.5 if blocked_center else 1.8)
 
         grazing_mask = obs_d0 < hard_clear + 0.14 if len(obs_fr) > 0 else np.zeros(0, dtype=bool)
         min_d0 = float(np.min(obs_d0)) if len(obs_d0) > 0 else 6.0
@@ -657,7 +725,8 @@ class SmoothTrajectoryLatticePlanner:
             in_nose = (obs_fr[:, 0] > 0.28) & (np.abs(obs_fr[:, 1]) <= max(0.28, r_ego * 0.70))
             if np.any(in_nose):
                 narrow_nose_clear = float(np.min(obs_fr[in_nose, 0]))
-        if narrow_nose_clear < r_ego + 0.24 and not best_moving_away:
+        nose_stop_thresh = (r_ego + 0.14) if best_feasible else (r_ego + 0.22)
+        if narrow_nose_clear < nose_stop_thresh and not best_moving_away:
             v_target = 0.0
         elif not best_feasible:
             if best_moving_away and best_clear >= 0.30:
@@ -669,6 +738,14 @@ class SmoothTrajectoryLatticePlanner:
             v_target = min(v_target, params.v_max * clear_frac)
         if in_bypass and v_target > 0.05:
             v_target = max(v_target, 0.38)
+
+        # If blocked nose-first by static clutter (no close moving human) with v_target == 0,
+        # pivot smoothly in place toward the wider front cone so the robot unsticks WITHOUT blind reversing!
+        if v_target < 0.04 and narrow_nose_clear < r_ego + 0.42 and not human_near:
+            turn_sign = -0.58 if world.road.front_left_clear_m >= world.road.front_right_clear_m else 0.58
+            self._prev_turn_cmd += float(np.clip(turn_sign - self._prev_turn_cmd, -2.2 * dt, 2.2 * dt))
+            self._prev_v_cmd = max(0.0, self._prev_v_cmd - 2.0 * dt)
+            return ActionCommand(throttle=0.0, turn=self._prev_turn_cmd, brake=False), self._last_best_arc
 
         # Smooth acceleration up, crisp responsive deceleration down (prevents late braking!)
         if abs(v_target - self._prev_v_cmd) < 0.06 and v_target > 0.15:

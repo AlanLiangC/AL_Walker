@@ -44,6 +44,10 @@ export class CityEngine {
     this.robot = robots[robotId];
     this.robotId = robotId;
     this.route = makeRoute(task.points);
+    this.guidanceLevel = world.episode?.guidanceLevel ?? 'precise';
+    this.corridorWidthM = task.corridorWidthM ?? 1.8;
+    this.policyRoute = task.policyPoints ?? task.points;
+    this.guidanceHint = task.guidanceHint ?? null;
     this.checkpoints = (task.checkpoints??[]).map(checkpoint=>({...checkpoint,y:world.surfaceAt(...checkpoint.point)}));
     this.checkpointsPassed = 0;
     this.goalElevation = this.checkpoints.length ? world.surfaceAt(...task.points.at(-1)) : null;
@@ -185,6 +189,9 @@ export class CityEngine {
     return {
       taskId:this.task.id, robotId:this.robotId, seed:this.seed, domain:this.domain.id,
       ...(this.world.episode ? {episodeId:this.world.episode.id,sceneId:this.world.episode.sceneId,split:this.world.episode.split,
+        guidanceLevel:this.guidanceLevel,corridorWidthM:this.corridorWidthM,guidanceHint:this.guidanceHint,
+        difficulty:this.world.episode.difficulty??'medium',
+        clutterLevel:this.world.episode.clutterLevel??'moderate',
         sceneDesignVersion:this.world.layout.designVersion??(this.world.layout.authored?'authored-street-v1':'citynav-scatter-v1')}:{}),
       player:clone(this.player), actors:clone(this.actors), sensors:clone(this.sensors),
       time:this.time, remainingTime:Math.max(0,this.task.limit-this.time), traveled:this.traveled,
@@ -205,9 +212,12 @@ export class CityEngine {
   }
 
   observePolicy(render,sensors=this.sensors) {
-    const { id,points }=this.task;
+    const { id }=this.task;
+    const routePoints = this.policyRoute ?? this.task.points;
     return {
-      time:this.time,status:this.status,mission:{ taskId:id,route:structuredClone(points),
+      time:this.time,status:this.status,mission:{ taskId:id,route:structuredClone(routePoints),
+        guidanceLevel:this.guidanceLevel,corridorWidthM:this.corridorWidthM,
+        ...(this.guidanceHint?{guidanceHint:this.guidanceHint}:{}),
         ...(this.checkpoints.length?{checkpoints:this.checkpoints.map(c=>c.point.slice()),nextCheckpoint:this.checkpointsPassed}:{}),
         ...(this.world.episode?{episodeId:this.world.episode.id,sceneId:this.world.episode.sceneId}:{}) },
       sensors:this.sampleSensors(sensors,render).map(({ pose,...measurement }) => measurement),

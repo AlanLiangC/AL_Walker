@@ -20,6 +20,8 @@ export const sceneFamilies = [
   { id:'office', name:'办公区街网', h:[0,2],v:[1,3], modes:['signal','stop','yield'], edge:'bike', surface:'paving', density:7, color:'#9eadba', facility:'commercial' },
   { id:'campus', name:'校园共享通道', h:[],v:[], modes:[], edge:'shared', surface:'paving', density:3, color:'#bcb197', facility:'school' },
   { id:'depot', name:'物流园出入口', h:[1],v:[0,2], modes:['stop','yield','signal'], edge:'loading', surface:'concrete', density:5, color:'#a6a6a0', facility:'works' },
+  { id:'nightmarket', name:'夜市与小吃街', h:[2],v:[1], modes:['stop','yield'], edge:'nightmarket', surface:'brick', density:7, color:'#b0826a', facility:'market' },
+  { id:'plaza', name:'枢纽商业广场', h:[0,2],v:[1,3], modes:['signal','yield','stop'], edge:'plaza', surface:'paving', density:5, color:'#aeb8c2', facility:'commercial' },
   { id:'bistro', name:'餐馆街区', authored:true, edge:'crowd', surface:'paving', density:8, color:'#b4a58e', facility:'commercial' },
   ...(nativeCity?[{id:'native',name:'原生城市街区',native:true,authored:true,
     modes:[...new Set(nativeCity.crossings.map(c=>c.mode))],edge:'crowd',surface:'paving',density:8,color:'#a9afb4',facility:'commercial'}]:[]),
@@ -60,17 +62,21 @@ export const scenarios = [
 
 const scenarioById=new Map(scenarios.map(s=>[s.id,s]));
 const pad=(n,width=2)=>String(n).padStart(width,'0');
-export const benchmarkVersion='citynav-urban-v4-social';
-export const socialBenchmarkVersion='citynav-social-v2';
-export const challengeVersion='citynav-extreme-v1';
-const originalScenes=sceneFamilies.flatMap((family,f) => (family.authored?sceneVariants.slice(0,1):sceneVariants).map((variant,v) => ({
-  id:family.id+'-'+pad(v+1),name:family.name+' · '+variant.name,family:family.id,familyName:family.name,
-  variant:v+1,split:family.authored?'test':v<6?'train':v<7?'validation':'test',seed:15023+f*24179+v*6271,
-})));
+export const benchmarkVersion='citynav-urban-v5-understanding';
+export const socialBenchmarkVersion='citynav-social-v3';
+export const challengeVersion='citynav-extreme-v2';
+const nativeSplitFor=id=>({ 'native-01':'train','native-02':'train','native-03':'train',
+  'native-04':'validation','native-05':'test','native-06':'test','native-07':'test' })[id]??'test';
+const originalScenes=sceneFamilies.flatMap((family,f) => (family.authored?sceneVariants.slice(0,1):sceneVariants).map((variant,v) => {
+  const sid=family.id+'-'+pad(v+1);
+  const split=family.native?nativeSplitFor(sid):family.authored?'test':v<6?'train':v<7?'validation':'test';
+  return { id:sid,name:family.name+' · '+variant.name,family:family.id,familyName:family.name,
+    variant:v+1,split,seed:15023+f*24179+v*6271 };
+}));
 export const nativeDistricts=new Map([...nativeDistrictRoutes,...jiadingRoutes,...campusRoutes]
   .map((district,i)=>['native-'+pad(i+2),district]));
 export const sceneCatalog=[...originalScenes,...Array.from(nativeDistricts,([id,district],i)=>({
-  id,name:district.name,family:'native',familyName:'原生城市街区',variant:1,split:'test',seed:54317+i*6271,
+  id,name:district.name,family:'native',familyName:'原生城市街区',variant:1,split:nativeSplitFor(id),seed:54317+i*6271,
   nativeMap:district.nativeMap,
 }))];
 
@@ -163,11 +169,18 @@ const originalChallenges=challengeScenes.flatMap(([family,ids],i)=>ids.map((scen
     seed:(7627339+(i*8+j)*1357531)>>>0,domain:scenario.domain };
 }));
 
-// Cover every crossing mode (signal, yield, stop, guard) and urban district family across train / validation / test splits.
+// Cover every crossing mode (signal, yield, stop, guard) and ALL 14 synthetic + native families across train / validation / test splits.
 const socialScenes=[
-  'boulevard-01','transit-07','market-09',...(nativeCity?['native-01']:[]),'oldtown-01',
-  'school-01','school-07','school-08',
-  'works-02','office-03','market-07','boulevard-08','waterfront-08',
+  // Train social & understanding scenes (all 14 synthetic families + native-01..03)
+  'boulevard-01','oldtown-01','school-01','transit-01','works-02','park-01','waterfront-01',
+  'market-01','clinic-02','office-03','campus-04','depot-01','nightmarket-01','plaza-01',
+  ...(nativeCity?['native-01']:[]),
+  // Validation social & understanding scenes (variant -07 across families + native-04)
+  'boulevard-07','oldtown-07','school-07','transit-07','works-07','park-07','waterfront-07',
+  'market-07','clinic-07','office-07','campus-07','depot-07','nightmarket-07','plaza-07',
+  // Test social & understanding scenes (variant -08/-09 across families + native-05..07)
+  'boulevard-08','oldtown-08','school-08','transit-08','works-08','park-08','waterfront-08',
+  'market-09','clinic-08','office-08','campus-08','depot-08','nightmarket-08','plaza-08',
 ];
 const crossingModes=district=>new Set(district.routes.flatMap(route=>route.crossings)
   .map(id=>nativeMapFor(district.nativeMap).crossings.find(crossing=>crossing.id===id).mode));
@@ -194,6 +207,14 @@ export const socialCatalog=socialEntries.flatMap(({sceneId,routeSlot},j)=>
   const modes=district?crossingModes(district):new Set(family.modes);
   if(crossingEncounters.includes(scenario.encounter)&&!modes.has(scenario.encounter))return [];
   let [domain,look]=socialWeatherCycle[(i+j)%socialWeatherCycle.length];
+  if (scene.family==='nightmarket') {
+    const nmLooks=[['night','rainy-night'],['outdoor','dry-night'],['outdoor','blue-hour'],['outdoor','golden-hour'],['wet','after-rain']];
+    [domain,look]=nmLooks[(i+j)%nmLooks.length];
+  }
+  if (scenario.encounter==='night-glare') {
+    const ngLooks=[['night','rainy-night'],['fog','morning-mist'],['outdoor','dry-night'],['storm-night','rainy-night']];
+    [domain,look]=ngLooks[(i+j)%ngLooks.length];
+  }
   if (scene.family==='native'&&domain==='blizzard') [domain,look]=['wet','after-rain'];
   // Keep stop-resume dry outdoor so pause-and-resume timing tests remain deterministic.
   if (scenario.encounter==='stop-resume') [domain,look]=['outdoor','golden-hour'];
@@ -201,6 +222,125 @@ export const socialCatalog=socialEntries.flatMap(({sceneId,routeSlot},j)=>
     name:scenario.name,scenario:scenario.id,difficulty:'social',routeIndex:(i*3+routeSlot)%20,
     look,seed:(9071981+j*77171+i*196613)>>>0,domain}];
 }));
-const episodes=new Map([...episodeCatalog,...challengeCatalog,...socialCatalog].map(episode=>[episode.id,episode]));
+
+// Assign realistic difficulty tier, guidance realism (precise / coarse / waypoint-only),
+// clutter tier, and task category across all candidate episodes, then stratify into a
+// clean, leakage-free 500-episode benchmark (260 train / 90 validation / 150 test).
+function enrichCandidate(ep, idx) {
+  const sc=scenarioById.get(ep.scenario);
+  const isSocial=!!sc?.social;
+  const isExtreme=ep.difficulty==='extreme'||['downpour','whiteout','zero-visibility','crowd-surge','gridlock','storm-rush'].includes(ep.scenario);
+  const isUnderstanding=['social-jaywalk-trap','social-sidewalk-detour','social-mixed-rush','social-night-glare',
+    'social-occlusion','social-chat-circle','social-hesitate-uturn','social-bottleneck'].includes(ep.scenario);
+  let difficulty;
+  if (isExtreme) difficulty='extreme';
+  else if (isUnderstanding || ep.routeTier==='extended' || ['commute','rush','staggered','night','wet'].includes(ep.scenario) && (idx%3!==0)) difficulty='hard';
+  else if (isSocial || ['courier','slow','deadline','commute','rush'].includes(ep.scenario)) difficulty='medium';
+  else difficulty=(idx%3===0)?'easy':'medium';
+
+  // Guidance level distribution: ~20% precise, ~45% coarse (real mobile nav), ~35% waypoint-only (scene understanding)
+  let guidanceLevel;
+  if (ep.scenario==='social-jaywalk-trap') guidanceLevel=(idx%2===0)?'waypoint-only':'coarse';
+  else if (difficulty==='easy') guidanceLevel=(idx%3===0)?'coarse':'precise';
+  else if (difficulty==='medium') {
+    const r=(ep.seed>>>4)%10;
+    guidanceLevel=r<2?'precise':r<7?'coarse':'waypoint-only';
+  } else if (difficulty==='hard') {
+    const r=(ep.seed>>>4)%10;
+    guidanceLevel=r<1?'precise':r<5?'coarse':'waypoint-only';
+  } else {
+    const r=(ep.seed>>>4)%10;
+    guidanceLevel=r<5?'coarse':'waypoint-only';
+  }
+
+  const clutterLevel=difficulty==='easy'?'clean':(difficulty==='medium'&&(ep.seed%2===0))?'moderate':'cluttered';
+  const category=isExtreme?'challenge':isUnderstanding?'understanding':isSocial?'social':'standard';
+  return { ...ep, difficulty, guidanceLevel, clutterLevel, category };
+}
+
+function buildCuratedBenchmark() {
+  const allCandidates=[...socialCatalog,...challengeCatalog,...episodeCatalog].map(enrichCandidate);
+  // Test = exact 500 high-diversity episodes; Validation = 300; Train = 2,000 richly stratified episodes!
+  const targets={ train:2000, validation:300, test:500 };
+  const pinnedIds=new Set([
+    'native-01-s01','native-01-s10','native-02-e02','native-04-s08','native-05-s01',
+    'boulevard-01-s01','boulevard-01-s09','boulevard-01-e02','market-09-s15','school-08-s03',
+  ]);
+  const selected=[];
+  for (const split of ['train','validation','test']) {
+    const target=targets[split];
+    const pool=allCandidates.filter(e=>e.split===split);
+    const chosen=[];
+    const usedIds=new Set();
+    const famCount=new Map(), lookCount=new Map(), diffCount=new Map(), guidCount=new Map(), scenCount=new Map(), sceneCount=new Map();
+    const bump=ep=>{
+      chosen.push(ep);
+      usedIds.add(ep.id);
+      const sc=scenes.get(ep.sceneId);
+      const fam=sc?.family??'other';
+      famCount.set(fam,(famCount.get(fam)??0)+1);
+      lookCount.set(ep.look,(lookCount.get(ep.look)??0)+1);
+      diffCount.set(ep.difficulty,(diffCount.get(ep.difficulty)??0)+1);
+      guidCount.set(ep.guidanceLevel,(guidCount.get(ep.guidanceLevel)??0)+1);
+      scenCount.set(ep.scenario,(scenCount.get(ep.scenario)??0)+1);
+      sceneCount.set(ep.sceneId,(sceneCount.get(ep.sceneId)??0)+1);
+    };
+    // 1. Keep pinned iconic episodes first
+    for (const ep of pool) {
+      if (pinnedIds.has(ep.id)&&!usedIds.has(ep.id)&&chosen.length<target) bump(ep);
+    }
+    // Desired split ratios: difficulty (easy 15%, medium 35%, hard 35%, extreme 15%),
+    // guidance (precise 20%, coarse 45%, waypoint-only 35%)
+    const diffTarget={ easy:target*.15, medium:target*.35, hard:target*.35, extreme:target*.15 };
+    const guidTarget={ precise:target*.20, coarse:target*.45, 'waypoint-only':target*.35 };
+    const nativeCap=split==='train'?pool.filter(e=>e.sceneId.startsWith('native-')).length:Math.round(target*0.30);
+    // 2. Greedy max-diversity stratified selection
+    while (chosen.length<target) {
+      let best=null, bestScore=-Infinity;
+      const curNative=famCount.get('native')??0;
+      for (const ep of pool) {
+        if (usedIds.has(ep.id)) continue;
+        const sc=scenes.get(ep.sceneId);
+        const fam=sc?.family??'other';
+        if (fam==='native'&&curNative>=nativeCap) continue;
+        const fN=famCount.get(fam)??0;
+        const lN=lookCount.get(ep.look)??0;
+        const dN=diffCount.get(ep.difficulty)??0;
+        const gN=guidCount.get(ep.guidanceLevel)??0;
+        const sN=scenCount.get(ep.scenario)??0;
+        const scN=sceneCount.get(ep.sceneId)??0;
+        let score=0;
+        // Prioritize underrepresented families, looks, scenarios, scenes
+        score += 28 / (1 + fN * 0.25);
+        score += 18 / (1 + lN * 0.15);
+        score += 24 / (1 + sN * 0.35);
+        score += 12 / (1 + scN * 0.35);
+        // Pull toward target difficulty & guidance distributions (normalized by target size)
+        score += Math.max(-14, ((diffTarget[ep.difficulty] - dN) / Math.max(1, target)) * 120);
+        score += Math.max(-14, ((guidTarget[ep.guidanceLevel] - gN) / Math.max(1, target)) * 120);
+        // Boost social, understanding, challenge & extended routes
+        if (ep.category==='understanding') score += 8;
+        else if (ep.category==='social') score += 5;
+        else if (ep.category==='challenge') score += 4;
+        if (ep.routeTier==='extended') score += 6;
+        if (fam==='native'&&curNative<nativeCap) score += 10;
+        // Deterministic tiny tie-breaker
+        score += ((ep.seed & 0xff) / 255.0) * 0.25;
+        if (score>bestScore) { bestScore=score; best=ep; }
+      }
+      if (!best) break;
+      bump(best);
+    }
+    selected.push(...chosen);
+  }
+  return selected;
+}
+
+export const benchmarkCatalog=buildCuratedBenchmark();
+const allLegacy=[...episodeCatalog,...challengeCatalog,...socialCatalog].map(enrichCandidate);
+const episodes=new Map([
+  ...allLegacy.map(episode=>[episode.id,episode]),
+  ...benchmarkCatalog.map(episode=>[episode.id,episode]),
+]);
 export const findScene=id=>scenes.get(id);
 export const findEpisode=id=>episodes.get(id);

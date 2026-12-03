@@ -45,6 +45,8 @@ namespace
 {
 constexpr int32 Width = 960;
 constexpr int32 Height = 540;
+constexpr int32 DepthWidth = 256;
+constexpr int32 DepthHeight = 144;
 constexpr uint32 MaxControlBytes = 2 * 1024 * 1024;
 constexpr double WeatherTileMeters = 26.0;
 constexpr double WeatherHeightMeters = 8.0;
@@ -136,17 +138,26 @@ public:
     }
 
 private:
-    bool Send(const TSharedRef<FJsonObject>& Reply, TArray<FColor>* Pixels = nullptr) const
+    bool Send(const TSharedRef<FJsonObject>& Reply, TArray<FColor>* Pixels = nullptr,
+              TArray<float>* DepthMeters = nullptr) const
     {
         const int32 Bytes = Pixels ? Pixels->Num() * sizeof(FColor) : 0;
+        const int32 DepthBytes = DepthMeters ? DepthMeters->Num() * sizeof(float) : 0;
         Reply->SetNumberField(TEXT("bytes"), Bytes);
+        if (DepthBytes > 0)
+        {
+            Reply->SetNumberField(TEXT("depthBytes"), DepthBytes);
+            Reply->SetNumberField(TEXT("depthWidth"), DepthWidth);
+            Reply->SetNumberField(TEXT("depthHeight"), DepthHeight);
+        }
         FString Message;
         FJsonSerializer::Serialize(Reply, TJsonWriterFactory<>::Create(&Message));
         FTCHARToUTF8 Text(*Message);
         uint32 Size = Text.Length();
         return Transfer(Socket, &Size, sizeof(Size), true)
             && Transfer(Socket, const_cast<ANSICHAR*>(Text.Get()), Size, true)
-            && (!Bytes || Transfer(Socket, Pixels->GetData(), Bytes, true));
+            && (!Bytes || Transfer(Socket, Pixels->GetData(), Bytes, true))
+            && (!DepthBytes || Transfer(Socket, DepthMeters->GetData(), DepthBytes, true));
     }
 
     USceneComponent* Component(const FString& Path) const
@@ -779,6 +790,14 @@ private:
         Capture->SetActorLocationAndRotation(Eye, Rotation);
         Sensor->FOVAngle = Camera.GetNumberField(TEXT("fov"));
         Sensor->MaxViewDistanceOverride = Camera.GetNumberField(TEXT("far")) * 100;
+        if (DepthCapture)
+        {
+            auto* DepthCam = DepthCapture->GetCaptureComponent2D();
+            DepthCam->bCameraCutThisFrame = Sensor->bCameraCutThisFrame;
+            DepthCapture->SetActorLocationAndRotation(Eye, Rotation);
+            DepthCam->FOVAngle = Sensor->FOVAngle;
+            DepthCam->MaxViewDistanceOverride = Sensor->MaxViewDistanceOverride;
+        }
         if (SkyDome)
         {
             SkyDome->SetActorLocation(Eye);
@@ -918,6 +937,27 @@ private:
         Post.bOverride_DepthOfFieldFstop = true;
         Post.bOverride_MotionBlurAmount = true;
         Post.MotionBlurAmount = 0.0f;
+
+        DepthCapture = World->SpawnActor<ASceneCapture2D>();
+        auto* DepthCam = DepthCapture->GetCaptureComponent2D();
+        DepthCam->bCaptureEveryFrame = false;
+        DepthCam->bCaptureOnMovement = false;
+        DepthCam->bAlwaysPersistRenderingState = false;
+        DepthCam->CaptureSource = SCS_SceneDepth;
+        DepthCam->PostProcessBlendWeight = 0.0f;
+        DepthCam->ShowFlags.SetAtmosphere(false);
+        DepthCam->ShowFlags.SetFog(false);
+        DepthCam->ShowFlags.SetEyeAdaptation(false);
+        DepthCam->ShowFlags.SetTemporalAA(false);
+        DepthCam->ShowFlags.SetMotionBlur(false);
+        DepthCam->ShowFlags.SetBloom(false);
+        DepthCam->ShowFlags.SetDepthOfField(false);
+        DepthCam->ShowFlags.SetDynamicShadows(false);
+        DepthCam->bOverride_CustomNearClippingPlane = true;
+        DepthCam->CustomNearClippingPlane = 5.5f;
+        DepthCam->TextureTarget = NewObject<UTextureRenderTarget2D>(DepthCapture);
+        DepthCam->TextureTarget->InitCustomFormat(DepthWidth, DepthHeight, PF_FloatRGBA, true);
+        DepthCam->TextureTarget->UpdateResourceImmediate();
     }
 
     bool Tick(float)
@@ -978,14 +1018,21 @@ private:
         }
         auto Reply = MakeShared<FJsonObject>();
         TArray<FColor> Pixels;
+        TArray<float> DepthMeters;
         const double Start = FPlatformTime::Seconds();
         const TSharedPtr<FJsonObject>* Scene = nullptr;
         const bool bSceneChanged = Job->TryGetObjectField(TEXT("open"), Scene);
+        const auto StateObj = Job->GetObjectField(TEXT("state"));
+        bool bWantDepth = false;
+        if (StateObj)
+        {
+            StateObj->TryGetBoolField(TEXT("nativeSensors"), bWantDepth);
+        }
         if (bSceneChanged && !Open(World, **Scene))
         {
             Reply->SetStringField(TEXT("error"), TEXT("Unreal USD importer did not bind all CityNav prims"));
         }
-        else if (!Update(*Job->GetObjectField(TEXT("state"))))
+        else if (!Update(*StateObj))
         {
             Reply->SetBoolField(TEXT("invalid"), true);
         }
@@ -1033,13 +1080,43 @@ private:
                 Pixels.Reset();
                 Reply->SetStringField(TEXT("error"), TEXT("Unreal scene capture did not return RGB"));
             }
+            else if (bWantDepth && DepthCapture)
+            {
+                auto* DepthCam = DepthCapture->GetCaptureComponent2D();
+                DepthCam->HiddenActors.Reset();
+                if (SkyDome)
+                {
+                    DepthCam->HiddenActors.Add(SkyDome);
+                }
+                DepthCam->HiddenComponents.Reset();
+                if (Precipitation)
+                {
+                    DepthCam->HideComponent(Precipitation);
+                }
+                DepthCam->CaptureScene();
+                TArray<FFloat16Color> DepthRaw;
+                if (DepthCam->TextureTarget->GameThread_GetRenderTargetResource()->ReadFloat16Pixels(
+                        DepthRaw, FReadSurfaceDataFlags(RCM_MinMax))
+                    && DepthRaw.Num() == DepthWidth * DepthHeight)
+                {
+                    const float FarM = static_cast<float>(DepthCam->MaxViewDistanceOverride / 100.0f);
+                    const float MaxM = (FarM > 1.0f && FarM < 1000.0f) ? FarM : 160.0f;
+                    DepthMeters.SetNumUninitialized(DepthRaw.Num());
+                    for (int32 i = 0; i < DepthRaw.Num(); ++i)
+                    {
+                        const float Cm = DepthRaw[i].R.GetFloat();
+                        const float Meters = (FMath::IsFinite(Cm) && Cm > 1.0f) ? (Cm * 0.01f) : MaxM;
+                        DepthMeters[i] = FMath::Clamp(Meters, 0.05f, MaxM);
+                    }
+                }
+            }
             Reply->SetNumberField(TEXT("state"), (Updated - Start) * 1000);
             Reply->SetNumberField(TEXT("renderReadback"), (FPlatformTime::Seconds() - Updated) * 1000);
             Reply->SetNumberField(TEXT("actors"), Actors.Num());
             Reply->SetNumberField(TEXT("signals"), Signals.Num());
         }
         LastCaptureTime = FPlatformTime::Seconds();
-        return Send(Reply, &Pixels);
+        return Send(Reply, &Pixels, DepthMeters.Num() ? &DepthMeters : nullptr);
     }
 
     int32 Socket = -1;
@@ -1049,6 +1126,7 @@ private:
     FTSTicker::FDelegateHandle Ticker;
     AUsdStageActor* Stage = nullptr;
     ASceneCapture2D* Capture = nullptr;
+    ASceneCapture2D* DepthCapture = nullptr;
     FCityNavMaterials Materials;
     AExponentialHeightFog* Fog = nullptr;
     ASkyAtmosphere* Sky = nullptr;

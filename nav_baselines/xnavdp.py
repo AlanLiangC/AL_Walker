@@ -41,6 +41,9 @@ class XNavDP:
         # The parameters move to the requested device, but the tensor factories use these fields.
         self.agent.navi_former.device = device
         self.agent.navi_former.rgbd_encoder.device = device
+        # Disable upstream CPU matplotlib debug-panel rendering (~400ms/step wasted on unused trajectory_mask)
+        self.agent.project_trajectory_2d = lambda images, *_a, **_kw: np.zeros((len(images), 1, 1, 3), dtype=np.uint8)
+        self.agent._trajectory_debug_panel = lambda *_a, **_kw: np.zeros((1, 1, 1, 3), dtype=np.uint8)
         self.metadata = {
             "checkpoint": str(checkpoint),
             "device": device,

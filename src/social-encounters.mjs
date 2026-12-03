@@ -162,6 +162,39 @@ export function encounterTracks(layout,route,scenario) {
       }
       break;
     }
+    case 'jaywalk-trap': {
+      // Pedestrians walking legally toward/along the sidewalk + oncoming passerby near crossing
+      if(!add('legal-guide',[p(-2.5,.45),p(3.5,.45)],.92)) add('legal-guide',[p(-2,.2),p(3,.2)],.92);
+      add('curb-opposing',[p(3.2,-.42),p(-2.8,-.42)],1.05,-1,'attentive',undefined,{keepRight:true});
+      break;
+    }
+    case 'sidewalk-detour': {
+      // Distracted slow pedestrian + oncoming walker creating dynamic pinch around sidewalk clutter
+      add('detour-slow',[p(-2.0,.22),p(3.6,.22)],.50,-1,'distracted');
+      if(!add('detour-opp',[p(3.4,-.48),p(-2.6,-.48)],1.08,-1,'attentive',undefined,{keepRight:true})) {
+        add('detour-opp',[p(3.0,-.25),p(-2.2,-.25)],1.08,-1,'attentive',undefined,{keepRight:true});
+      }
+      break;
+    }
+    case 'mixed-rush': {
+      // High-complexity mixed traffic: oncoming pair + shared-path cyclist
+      add('rush-a',[p(3.0,-.44),p(-3.2,-.44)],1.06,6,'attentive',undefined,{keepRight:true});
+      add('rush-b',[p(3.0,.44),p(-3.2,.44)],1.02,6,'attentive',undefined,{keepRight:true});
+      for (const side of [.78,-.78,.52,-.52]) {
+        if (add('rush-bike',[p(-2.8,side),p(3.4,side)],2.35,-1,'attentive',undefined,{kind:'bike'})) break;
+      }
+      break;
+    }
+    case 'night-glare': {
+      // Low-visibility stationary conversation duo + opposing distracted walker
+      const c=p(.5,.45);
+      if (!add('night-chat-0',[p(.1,.22),p(.2,.22)],.02,7,'attentive',undefined,{stationary:true,facePoint:c})) {
+        add('night-chat-0',[p(.1,.1),p(.2,.1)],.02,7,'attentive',undefined,{stationary:true,facePoint:c});
+      }
+      add('night-chat-1',[p(.9,.22),p(.8,.22)],.02,7,'attentive',undefined,{stationary:true,facePoint:c});
+      add('night-opp',[p(3.2,-.35),p(-3.0,-.35)],1.12,-1,'distracted');
+      break;
+    }
   }
   return {tracks:result,placement:{status:result.length?'placed':'unavailable',
     segment:selectedSegment,participants:result.length,kind:scenario.encounter,

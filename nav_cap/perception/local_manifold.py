@@ -11,6 +11,7 @@ Builds:
 """
 from __future__ import annotations
 
+from collections import deque
 import math
 from typing import Any
 
@@ -18,7 +19,7 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt
 
 from nav_cap.perception.state_estimator import heading_xz, wrap_angle
-from nav_cap.types import EgoState, NavGoal, RawSensorBundle, RoadGeometry
+from nav_cap.types import EgoState, NavGoal, RawSensorBundle, RoadGeometry, TrackedAgent
 
 
 def build_corner_safe_manifold(route: np.ndarray, fillet_radius: float = 0.28, step_m: float = 0.30) -> np.ndarray:
@@ -138,6 +139,8 @@ class LocalManifoldSkill:
         self._sdf_grid = np.full((self.grid_n, self.grid_n), 5.0, dtype=np.float32)
         self._sdf_gx = np.zeros((self.grid_n, self.grid_n), dtype=np.float32)
         self._sdf_gz = np.zeros((self.grid_n, self.grid_n), dtype=np.float32)
+        # Pure-sensor memory of observed moving motor-vehicle lane positions (x, z, vx, vz, sim_time)
+        self._veh_pts: deque[tuple[float, float, float, float, float]] = deque(maxlen=96)
 
     def _ensure_manifold(self, route: np.ndarray, checkpoints: np.ndarray) -> np.ndarray:
         sig = (len(route), float(route[0, 0]), float(route[-1, 1])) if len(route) else (0, 0.0, 0.0)
@@ -272,6 +275,56 @@ class LocalManifoldSkill:
             d += step
         return max_dist
 
+    def record_vehicle_observations(self, sim_time: float, agents: list[TrackedAgent]) -> None:
+        """Pure-sensor rolling memory of moving motor-vehicle positions & headings."""
+        for ag in agents:
+            if ag.agent_type == "VEH" and ag.speed > 1.40 and ag.dist_m < 18.0:
+                self._veh_pts.append((float(ag.x), float(ag.z), float(ag.vx), float(ag.vz), float(sim_time)))
+        # Prune stale observations (> 24s old)
+        while self._veh_pts and (sim_time - self._veh_pts[0][4]) > 24.0:
+            self._veh_pts.popleft()
+
+    def query_vehicle_lane(self, ego: EgoState, road: RoadGeometry) -> tuple[float, int]:
+        """Returns (veh_lane_ahead_m, veh_lane_side: +1 left, -1 right, 0 none — strictly PARALLEL lanes!)."""
+        if not self._veh_pts:
+            return 99.0, 0
+        min_ahead = 99.0
+        left_votes = 0
+        right_votes = 0
+        tx, tz = road.tangent_x, road.tangent_z
+        lnx, lnz = road.left_nx, road.left_nz
+        for vx, vz, vvx, vvz, _ in self._veh_pts:
+            dx = vx - ego.x
+            dz = vz - ego.z
+            along = dx * tx + dz * tz
+            lat = dx * lnx + dz * lnz
+            if -2.5 <= along <= 10.5 and abs(lat) <= 7.0:
+                if along >= 0.0 and abs(lat) <= 1.85:
+                    min_ahead = min(min_ahead, along)
+                # Only vote for parallel motor-vehicle lane side (reject perpendicular intersection traffic!)
+                v_par = abs(vvx * tx + vvz * tz)
+                v_perp = abs(vvx * lnx + vvz * lnz)
+                if v_par > v_perp * 1.6 and v_par > 1.2:
+                    if lat > 0.85:
+                        left_votes += 1
+                    elif lat < -0.85:
+                        right_votes += 1
+        side = 0
+        if left_votes >= 3 and left_votes >= right_votes + 3:
+            side = 1
+        elif right_votes >= 3 and right_votes >= left_votes + 3:
+            side = -1
+        return min_ahead, side
+
+    def _facade_wall_dist(self, x0: float, z0: float, tx: float, tz: float, nx: float, nz: float) -> float:
+        """3-point along-tangent median wall distance (rejects single poles/doorways/peds)."""
+        samples = [
+            self._ray_clear_in_sdf(x0 + tx * ds, z0 + tz * ds, nx, nz, max_dist=10.5, min_clear=0.18)
+            for ds in (-0.75, 0.0, 0.75)
+        ]
+        samples.sort()
+        return float(samples[1])
+
     def _detect_occlusion_edge(self, ego: EgoState, obs: RawSensorBundle) -> tuple[bool, float]:
         """Detect sharp LiDAR range discontinuities (blind corners / parked vans)."""
         if not obs.lidar_valid or len(obs.lidar_ranges) < 10:
@@ -360,11 +413,28 @@ class LocalManifoldSkill:
         front_clear = self._ray_clear_in_sdf(
             ego.x, ego.z, tx, tz, max_dist=9.0, min_clear=min(ego.robot_radius * 0.56, 0.26)
         )
+        # 3-point continuous building-facade probe (up to 10.5m) + front-left/front-right slalom cones
+        left_wall_dist = self._facade_wall_dist(ego.x, ego.z, tx, tz, lnx, lnz)
+        right_wall_dist = self._facade_wall_dist(ego.x, ego.z, tx, tz, -lnx, -lnz)
+        c28, s28 = 0.8829, 0.4695
+        fl_clear = self._ray_clear_in_sdf(
+            ego.x, ego.z, tx * c28 + lnx * s28, tz * c28 + lnz * s28,
+            max_dist=6.0, min_clear=min(ego.robot_radius * 0.56, 0.26),
+        )
+        fr_clear = self._ray_clear_in_sdf(
+            ego.x, ego.z, tx * c28 - lnx * s28, tz * c28 - lnz * s28,
+            max_dist=6.0, min_clear=min(ego.robot_radius * 0.56, 0.26),
+        )
         corridor_w = min(8.0, left_clear + right_clear + 0.32)
 
         occ_edge, occ_dist = self._detect_occlusion_edge(ego, obs)
 
-        # Track exact active raw route segment vertex (advances on proximity OR passing vertex plane!)
+        # Track active raw route segment vertex (advance radius scales with mission corridor width so
+        # coarse/waypoint-only sidewalk detours never get dragged back to road-centerline anchors!)
+        mission_cw = max(1.8, float(getattr(obs, "corridor_width_m", 1.8) or 1.8))
+        guidance_lvl = str(getattr(obs, "guidance_level", "precise") or "precise")
+        reach_r = 0.32 if mission_cw <= 2.2 else min(2.4, mission_cw * 0.32)
+        pass_r = 1.80 if mission_cw <= 2.2 else min(7.5, mission_cw * 0.85)
         seg_end_x = float(obs.route[-1, 0])
         seg_end_z = float(obs.route[-1, 1])
         seg_rem = 99.0
@@ -378,9 +448,9 @@ class LocalManifoldSkill:
                 seg_dx = wx_t - wx_p
                 seg_dz = wz_t - wz_p
                 seg_l = math.hypot(seg_dx, seg_dz) + 1e-6
-                # Check if robot already passed the waypoint plane while detouring around an obstacle
+                # Check if robot already passed the waypoint plane while staying on sidewalk / detouring
                 past_along = ((ego.x - wx_t) * seg_dx + (ego.z - wz_t) * seg_dz) / seg_l
-                if dist_wp < 0.32 or (past_along > 0.12 and dist_wp < 1.8):
+                if dist_wp < reach_r or (past_along > 0.12 and dist_wp < pass_r):
                     self._active_wp_idx += 1
                 else:
                     break
@@ -410,6 +480,12 @@ class LocalManifoldSkill:
             active_seg_end_x=seg_end_x,
             active_seg_end_z=seg_end_z,
             active_seg_rem_m=seg_rem,
+            guidance_level=guidance_lvl,
+            mission_corridor_width_m=mission_cw,
+            left_wall_dist_m=left_wall_dist,
+            right_wall_dist_m=right_wall_dist,
+            front_left_clear_m=fl_clear,
+            front_right_clear_m=fr_clear,
         )
 
         # Navigation goal (next checkpoint if active, else final goal)

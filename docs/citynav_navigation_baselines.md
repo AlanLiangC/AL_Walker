@@ -1,198 +1,233 @@
-# CityNav 导航基线
+# CityNav 导航基线与全策略技术参考
 
-基线从 `CityNavPhysicalAdapter` 读取传感器，输出仿真器的 `throttle`、`turn` 和 `brake`。Runner 使用普通 GPS/IMU、清单中的 Episode 种子、Go2 和 10 Hz 策略控制。内部事件与安全分只进入评测记录。指定 `--endpoint` 可使用写实后端，原生街区提供同帧 RGB、Depth 和 LiDAR，合成街区提供 UE5 RGB 与模拟 LiDAR。
+本文档说明 AL_Walker / CityNav 测评平台已接入的 **20 项导航方法**（2 项 CoaP + 16 项外部闭环基线 + 1 项语义检查组件 + 1 项待发布研究跟踪），覆盖每个策略的**精确输入、输出、导航原理**、**仿真时钟模式**、**评测加速机制**、**CLI / Web Studio 运行方式**与**实测验收记录**。
 
-## 2025–2026 年点目标基线
+---
 
-以下方法使用公开权重，在 CityNav 上直接推理。它们接收前视 RGB，以及由普通 GPS/IMU 估计位姿和清单路线生成的局部点目标。FlowPilot 沿路线前视 20 m，其余模型前视 3 m 并在转角处截断。模型航点使用统一的跟踪器转换为速度和角速度，评测默认关闭护盾。
+## 一、统一评测协议与核心设置
 
-| CLI 名称 | 公开版本 | 可用来评估的行为 |
-| --- | --- | --- |
-| `flowpilot` | CoRL 2026，公开的 20 Hz streaming point-goal 权重 | 人行道边界、迎面会车、行人避让。使用标准版 CityNav 前视相机和点目标，关闭可选路线栅格。[项目](https://vail.cs.ucla.edu/FlowPilot/) · [目标距离约定](https://github.com/VAIL-UCLA/FlowPilot/blob/b2085801f34eb55c66f141ecbc46f93483aa172e/README.md) · [权重](https://huggingface.co/UCLA-VAIL/Navigation-Model-Zoo-Public/tree/af52d30827b32f694c08e6232abd7ca7c75a5969/FlowPilot_Official) |
-| `s2e-bc` | ICLR 2026 工作的公开 `S2EBC-PG-Web100` 行为克隆检查点 | 基于视觉历史的局部多模态航点。CityNav 以 5 Hz 采样 11 帧。[项目](https://metadriverse.github.io/s2e/) |
-| `citywalker` | CVPR 2025，公开的 CityWalker 点目标模型 | 城市局部路线跟踪。按上游训练输入格式拼接 5 个估计历史位姿和当前局部目标。公开推理示例会填随机目标，此处修正为路线目标。其 ONNX 极坐标嵌入对零向量输出 NaN，适配器传入沿正横轴偏移 1 µm 的坐标以保持零角度。[项目](https://ai4ce.github.io/CityWalker/) · [训练输入源码](https://github.com/ai4ce/CityWalker/blob/ab0ef60b17dc4d1d16c7d95dd143e6dac91abed1/data/teleop_dataset.py) |
-| `mbra` | 2025，公开的 MBRA 点目标模型 | 小尺寸视觉历史能否迁移到 CityNav 的遮挡与绕行场景。[论文](https://arxiv.org/abs/2505.05592) |
-| `x-navdp` | CoRL 2026，公开的 RL 后训练权重 | 使用同步的 RGB-D、局部点目标和普通位姿估计，对比边界避让和遇障恢复。提供 Go2 和 G1 模式，本机验收使用 Go2。 [代码](https://github.com/InternRobotics/NavDP/tree/master/baselines/x-navdp) · [权重](https://huggingface.co/InternRobotics/X-NavDP) |
+所有闭环基线均通过 `CityNavPhysicalAdapter` 读取纯物理传感器观测，并输出仿真器标准控制指令 `(throttle ∈ [-1, 1], turn ∈ [-1, 1], brake ∈ {True, False})`。内部违规事件与安全分只进入评测记录，绝不泄露给任何策略。
 
-### 部署与运行
+### 1. 仿真时钟模式（`step-locked` vs `realtime`）
 
-在一个终端启动原生渲染服务，再在另一个终端安装权重并运行整套基线。
+测评平台提供两种严格区分的仿真时钟模式（Web Studio 下拉框「仿真时钟模式」及 CLI 参数 `--clock-mode`）：
+
+| 时钟模式 | 参数值 | 运行机理 | 适用场景 |
+| --- | --- | --- | --- |
+| **等待决策时钟（默认）** | `step-locked` | 仿真器在每一步暂停等待策略完成推理，再推进固定仿真步长（`ticks × 0.05 s`）。推理耗时不影响仿真物理时间。 | **算法公平横向对比**（剥离不同硬件/模型大小带来的推理延迟差异，纯看决策质量） |
+| **真实同步时钟** | `realtime` | 模拟真实世界时间流逝：若策略单步推理耗时 `compute_s` 超过当前控制步长 `step_dt`，仿真器先沿用**上一帧控制指令**推进 `delay_ticks = round((compute_s - step_dt) / 0.05)` 个物理 tick，再执行新决策。 | **部署可行性与实时性评测**（暴露慢速 VLM / VLA 在动态人流与急弯中因延迟引发的过冲与碰撞风险） |
+
+> 界面反馈：在 `realtime` 模式下，状态徽章显示 `RUNNING · RT`，遥测条与决策面板实时展示单步延迟 `(+Nt)` 及累计延迟 `delay_ticks_total`。实测 `code-only`（12 ms/步）在真实时钟下延迟为 `0 tick`，而 `navgpt3-vla`（~120–154 ms/步，50 ms 控制周期）7 步即产生 `15 tick`（0.75 s）世界推进延迟。
+
+### 2. 位姿精度对齐（`exact_pose` / RTK）
+
+- **Web Studio 默认开启「精确位姿 (RTK)」**（`exact_pose=True`），CLI 可通过 `--exact-pose` 开启。
+- 开启后，所有外部基线与 CoaP 使用完全一致的无漂移 GPS/IMU 定位，避免因城市峡谷普通 GPS 噪声（±1.8 m 偏移）掩盖策略本身的规划能力。
+- 取消勾选（或 CLI 省略 `--exact-pose`）即可切换为带城市遮挡噪声的普通 GPS/IMU，专门评估策略对定位误差的鲁棒性。
+
+### 3. 严规即停与违规原因显性化（`terminate_on_critical`）
+
+- 仿真器会对静态碰撞、行人碰撞、越界驶入机动车道、闯红灯等严重违规标记 `critical: true`。其中 `collision-static` 的 `detail: "场景边界"` 表示机器人触碰了仿真器内置的**隐形可通行区 / 人行道 NavMesh 边界**（第一视角 RGB 画面中不一定存在可见实体障碍物）。
+- **Web Studio 默认关闭「严规即停」**（`terminate_on_critical=False`），与 CoaP 保持一致：发生违规会记录扣分与完整事件详情（例如 `撞到障碍物 · 场景边界`），但不会不明不白直接中断运行，便于观察策略后续行为。
+- 勾选「严规即停」后，一旦触发严重违规立即终止任务，并在顶部状态胶囊与右侧提示条直接显示完整原因（如 `ENDED: 撞到障碍物（场景边界）`），同时对 `场景边界` 给出隐形边界说明。CLI 批量评测仍默认 `terminate_on_critical=True` 以严格计算安全完成率与 SPL。
+
+### 4. 30+ Hz 渲染与测评提速机制
+
+针对原生写实后端（CARLA `city-native`），平台已实施四项零精度损失优化：
+1. **纯 RGB 策略按需精简传感器**：`flowpilot`、`citywalker`、`mbra`、`s2e-bc`、`socialnav`、`navgpt3-vla`、`gnm`、`vint`、`nomad` 在未开启 Depth 画中画与 CoaP 护盾时，自动关闭 CARLA 冗余 Depth 与 3D LiDAR 采集及二次 JSON 传输，单帧渲染从 **`68.7 ms`（14.6 Hz）** 提速至 **`29.0 ms`（34.4 Hz）**。
+2. **低频策略非采样帧跳过渲染**：对 1 Hz（`socialnav`）、4 Hz（`gnm`/`vint`/`nomad`）、5 Hz（`citywalker`/`mbra`/`s2e-bc`）策略，在复用了上一次控制指令的非采样 tick 上以 `render=False` 进行纯物理推进（~1.2 ms/tick），仅在下次采样前或前端预览帧触发渲染。
+3. **轻量感知快路径与高频 WS 推送**：仅需位姿与局部路线的外部策略跳过完整动态目标跟踪/视觉检测管线（感知耗时从 ~15 ms 降至 ~0.5 ms）；WebSocket 正常预览推送周期放宽至 `35 ms`（最高 ~28.5 FPS），「快速评测」批处理步数提升至 `batch=12`。
+4. **移除上游冗余可视化阻塞**：屏蔽 `X-NavDP` 上游每步自动调用但未被使用的两次 CPU `matplotlib` 轨迹图绘制，单步策略耗时从 **`~1,797 ms`** 降至 **`~114 ms`**（提速 >10×，输出轨迹 100% 比特一致）。
+
+### 5. 策略实力保真审计修复（2026-12-02）
+
+逐行核对 `.eden/baselines/src/` 上游官方推理源码后，修复了以下会影响策略发挥真实实力的问题：
+- **`NavGPT-3 VLA`（`nav_baselines/navgpt3.py`）**：上游 `navgpt/vla/navigation.py` 已将预测点按 `[x_forward, y_left]` 组织（映射到 Habitat `[-y, 0, -x]`），此前适配器多做了一次 `y` 取反导致**左右转向完全颠倒**；现已修正为直接读取 `trajectory[:, :2]`，并启用上游默认 `frame_cache="precompute"` 加速推理。
+- **`FlowPilot`（`nav_baselines/pointgoal.py`）**：此前 20 m 直线前视在城市 90° 街角不截断，导致目标点穿过建筑物直接指向墙体/场景边界，且忽略了模型学习到的速度输出头；现已启用转角截断（直道保持 20 m 前视、遇转角锚定街角）、启用 FlowPilot 原生速度头 `best_plan[23, 3]` 实现行人/弯道自然减速停车，并在 Web 端展示 Top-3 多模态候选轨迹。
+- **`X-NavDP`（`nav_baselines/xnavdp.py`）**：禁用上游未使用的 CPU `matplotlib` 调试绘图，消除 ~400 ms/步无效开销。
+- **全基线定位对齐**：Web Studio 默认统一使用 RTK 精确位姿，消除此前“CoaP 用精确位姿、外部基线用噪声 GPS”的不公平配置。
+
+---
+
+## 二、全量 20 项策略：输入、输出与导航原理
+
+> **坐标系约定**：除特别说明外，适配器统一将局部航点/目标表示为机器人自车坐标系 `[x_forward (m), y_left (m)]`（前为正、左为正），并通过统一运动学跟踪器 `track_waypoint`（前视纯追踪 + 原地转向阈值 `|angle| > 0.65 rad`）或速度映射 `command(v, yaw_left)` 转为仿真器 `(throttle, turn, brake)`。
+
+### 1. CoaP 框架（2 项）
+
+| 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
+| --- | --- | --- | --- |
+| **CoaP (`code-only`)** | 前视 RGB (`86°` FoV)、同步 Metric Depth (`144×256`)、240° 2D LiDAR (`361` 射线 / `35 m`)、GPS/IMU、任务导航折线与必经点（默认 10 Hz / `ticks=2`） | 连续控制量 `(throttle, turn, brake)`；内部输出光滑候选轨迹簇、最优轨迹、激活技能代码及矢量场参数总线 | **纯传感器感知 + 纯代码技能库 + 连续矢量场与光滑轨迹簇 (Smooth Lattice) + 安全护盾**：Grounding-DINO 异步开放检测 + 深度反投影 + LiDAR 动态追踪与群体包络 → 优先级纯代码技能树调制矢量场参数（含双阶段防卡死 `BACKUP → BYPASS`、红绿灯/停牌停线控制、水域与人行道边界硬约束）→ 轨迹簇评分 + 硬刹安全护盾。**0 次 VLM 调用**，纯高频闭环（~12 ms/步）。 |
+| **CoaP + Rare-VLM (`code+rare-vlm`)** | 同 `code-only`，外加在低置信度/复杂交通语义歧义时按需发送当前前视 RGB 至本地 VLM | 同 `code-only`，外加结构化语义事实 `SemanticFact`（信号灯、施工区、人群形态、建议通行侧与置信度） | 在 `code-only` 基础上增加**稀疏 VLM 语义门控**：仅在规则/CV 检测不确定时异步请求本地 Qwen-VL 返回结构化场景事实（绝不直接输出底层控制动作），将语义事实注入技能树辅助决策，VLM 调用率通常 `< 3%`。 |
+
+### 2. 经典机器人控制基线（4 项）
+
+| 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
+| --- | --- | --- | --- |
+| **Pure Pursuit (`pure-pursuit`)** | 估计自车位姿 `(x, z, yaw)`、导航折线（前视 `1.8 m`，转角截断）；**不使用** RGB / LiDAR / 障碍感知 | 局部目标点 `goal_m` → 纯追踪圆弧曲率 `κ = 2y / d²` → `(v ≤ 0.8 m/s, ω)` → `(throttle, turn, brake)` | **纯几何路径跟踪下限**：仅根据前视点几何曲率计算角速度，无任何避障或社交礼让能力，用于衡量纯路线跟踪在无障/转弯/终点收敛上的基准表现。 |
+| **DWA (`dwa`)** | 估计位姿与速度 `(v, ω)`、导航折线（前视 `1.8 m`）、2D LiDAR（`≤ 7 m`）及可用 Metric Depth 障碍点云 | 速度窗口搜索得到的最优速度指令 `(v ∈ [0, 0.8], ω ∈ [-1.65, 1.65])` 及 `1.6 s` 预测弧线 `path_m` | **动态窗口法（PythonRobotics 上游实现）**：受加速度约束采样可行 `(v, ω)` 网格，前向模拟 `1.6 s` 轨迹，按目标朝向、速度与最近障碍距离加权打分；若全部轨迹碰撞则原地刹停。 |
+| **ORCA (`orca`)** | 估计位姿与速度、导航折线（前视 `1.8 m`）、`6 m` 内 LiDAR 跟踪的动态参与者位置/速度/半径、`5 m` 内静态障碍点 | 最优无碰速度向量 `(vx, vy)` → 转换为前进速度与角速度 `(throttle, turn, brake)` | **最优互惠避碰（Python-RVO2 上游实现）**：对每个邻近移动行人构建半平面速度障碍约束，在速度空间线性规划求解距离首选速度最近的安全速度，检验单边互惠假设在真实非合作人群中的表现。 |
+| **MPPI (`mppi`)** | 估计位姿、导航折线（前视 `1.8 m`）、2D LiDAR / Depth 障碍点云 | 滚动优化得到的首步控制 `(v ∈ [0, 0.8], ω ∈ [-1.65, 1.65])` → `(throttle, turn, brake)` | **模型预测路径积分（`pytorch_mppi` 上游实现）**：基于独轮车运动学并行采样 `128` 条 `14` 步随机扰动控制序列，对目标误差、转向平滑度与障碍穿透惩罚进行指数加权求期望，实现采样式 MPC 局部规划。 |
+
+### 3. 点目标学习型导航基线（6 项）
+
+| 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
+| --- | --- | --- | --- |
+| **FlowPilot (`flowpilot`)** | 单帧前视 RGB（`384×216`，20 Hz，通过内部 `19×2048` 流式特征缓存 `feat_buffer` 维护时序）、路线局部点目标（直道前视 `20 m`，转角截断，`[dist, cos θ, sin θ]`）、自车运动状态 `(v, -ω)` | 多模态轨迹集合 `modes` + 概率 `probs`（含学习速度头 `plan[23, 3]`）→ 选最高概率模态取 `≥ 0.9 m` 航点 + 原生速度上限 → `track_waypoint` | **CoRL 2026 流式 ViT-B/14 点目标策略**：利用循环特征缓存实现 20 Hz 低延迟视觉流推理，预测多条候选路径与速度曲线。*注：上游权重在鱼眼相机数据上训练，且本测评关闭 `route_patch` 栅格，存在针孔相机 FoV 域差。* |
+| **CityWalker (`citywalker`)** | 连续 `5` 帧前视 RGB（`630×350`，5 Hz，ImageNet 归一化）、`5` 个历史相对位姿 + 当前 `3 m` 局部路线目标（转换为 `[right, forward]` 极坐标序列） | 未来局部航点序列 `wp_pred` → 转换回 `[forward, left]` 并取首个 `≥ 0.9 m` 航点 → `track_waypoint` | **CVPR 2025 城市步行导航基础模型**：在大规模真实城市第一视角步行视频上训练，通过视觉历史与极坐标轨迹嵌入直接预测人类风格的人行道行走航点。 |
+| **MBRA (`mbra`)** | 连续 `6` 帧前视 RGB（`96×96` 拼接为 `18` 通道，5 Hz，ImageNet 归一化）、缩放后的 `3 m` 局部点目标 `[fwd/0.8, left/0.8, cos θ, sin θ]` | 归一化未来航点序列 `waypoints × 0.8 m` → 取 `≥ 0.9 m` 航点 → `track_waypoint` | **2025 轻量多视角/行为克隆点目标模型**：以极低分辨率（`96×96`）与短时视觉历史端到端回归局部路径，计算轻量、对 CityNav 针孔相机泛化表现稳健。 |
+| **S2E-BC (`s2e-bc`)** | 连续 `11` 帧前视 RGB（`256×256`，5 Hz，`[0, 1]` 归一化）、归一化点目标 `[clip(dist, 0.1, 200)/200, cos θ, sin θ]` | 未来局部航点序列 `wp_pred × 0.25 m` → 取 `≥ 0.9 m` 航点 → `track_waypoint` | **ICLR 2026 S2E 行为克隆检查点（`S2EBC-PG-Web100`）**：利用长达 2.2 s（11 帧）的视觉历史建模动态场景与遮挡，端到端预测多模态局部航点。 |
+| **X-NavDP (`x-navdp`)** | 同步 RGB-D（原生街区 CARLA 与合成街区 UE5 均支持全分辨率 RGB + `144×256` 像素对齐米制 Depth + 相机内参）、`3 m` 局部点目标、自车位姿与四元数朝向（5 Hz；支持 `go2` / `g1` 具身标识） | 扩散/引导生成的候选轨迹集 `candidates`、评分 `scores` 及最优轨迹 `trajectory` → 取 `≥ 0.9 m` 航点 → `track_waypoint` | **CoRL 2026 RGB-D 扩散导航策略（RL 后训练权重）**：将 RGB-D 投影编码为 3D 空间特征并结合具身先验，生成多条候选 3D 轨迹后由价值/引导函数打分择优，兼顾几何避障与遇障恢复。 |
+| **SocialNav (`socialnav`)** | 连续 `5` 帧前视 RGB（`630×350`，1 Hz）、英文社交安全导航提示词、`5` 个历史相对位姿 + `3 m` 局部路线目标（步长 `0.8 m` 单位） | Flow Expert 解码的未来航点序列 `coordinates × 0.8 m` → 取 `≥ 0.9 m` 航点 → `track_waypoint` | **CVPR 2026 社交安全 VLM+Flow 策略（`Qwen2.5-VL-SAFE-GRPO`）**：通过多模态大模型理解行人意图与社交规则，结合 GRPO 安全强化学习微调与流匹配动作专家生成礼让轨迹。 |
+
+### 4. 图像目标导航基线（3 项）
+
+| 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
+| --- | --- | --- | --- |
+| **GNM (`gnm`)** | 连续前视 RGB 观测历史（4 Hz，按 `gnm.yaml` 缩放到 `85×64`）、按路线排序的拓扑参考目标图序列（最多 8 张） | 对窗口内候选参考图预测拓扑距离 `distances` 与航点路径 `paths` → 选最近/下一目标图的第 3 个航点 → `track_waypoint` | **General Navigation Model（跨具身通用视觉导航）**：纯视觉目标条件网络，通过估计当前画面到各参考图的步数距离实现子目标自动切换，无需 GPS/路线坐标即可沿参考图序列导航。 |
+| **ViNT (`vint`)** | 连续前视 RGB 观测历史（4 Hz，`vint.yaml` 规格）+ 有序拓扑参考目标图序列 | 候选参考图距离分数 + Transformer 预测的未来航点路径 → `track_waypoint` | **Visual Navigation Transformer**：以 EfficientNet 编码图像上下文与目标图 token，通过多头自注意力跨帧融合实现更强的跨视角匹配与多转弯拓扑视觉导航。 |
+| **NoMaD (`nomad`)** | 连续前视 RGB 观测历史（4 Hz，`nomad.yaml` 规格）+ 有序拓扑参考目标图序列（含 `input_goal_mask`） | DDPM 条件 1D-UNet 扩散去噪生成的增量动作 `delta` 累和路径 `path` + 距离分数 → `track_waypoint` | **Goal-Masked Diffusion Policy**：在 ViNT 视觉编码基础上引入扩散策略头，能表达分叉路口、绕行行人等多模态动作分布，避免传统回归在障碍物前取均值撞障。 |
+
+### 5. 语言指令与多模态工具智能体基线（3 项）
+
+| 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
+| --- | --- | --- | --- |
+| **NavGPT-3 VLA (`navgpt3-vla`)** | 前视 RGB 序列（按 `frame_cache="precompute"` 缓存视觉特征，10 Hz / `ticks=1`）+ 英文路线导航指令（可自定义，默认由路线自动生成转向与距离说明） | 4B VLA 模型直接预测的自车局部航点序列 `[x_forward, y_left]` → 取 `≥ 0.9 m` 航点 → `track_waypoint` | **NavGPT-3 官方 4B 视觉-语言-动作模型**：端到端将自然语言路线描述与第一视角视频流映射为连续空间航点（当前接入范围为官方 4B VLA，论文三线程异步 Planner 待另行接入）。 |
+| **VLM 航点 (`vlm-waypoints`)** | 每 `0.8 s` 一帧标注了候选编号圆点的第一视角 RGB、2D LiDAR/Depth 障碍点云（筛选 `-32°..+32°` 可行前向射线）、路线相对方位角 `bearing` | 本地 Qwen-VL 返回结构化 JSON `{"action": id, "summary": ...}` → 选择原地等待/左转/右转或走向对应投影航点 → `track_waypoint` | **VLMnav 式视觉提示选点（Set-of-Mark）**：先用测距过滤无碰候选落脚点并投影编号到 RGB 画面，再让通用 VLM 结合交通规则与路线方向直接“看图选号”，验证零样本交通语义理解能力。 |
+| **NavHarness (`navharness`)** | 英文路线指令、按需通过工具获取的前视 RGB、局部 LiDAR+路线俯视图（`get_map`）、持久化地标文件记忆（`read_file`/`write_file`） | 本地 Qwen 工具调用流（`observe` / `get_map` / `mark` / `step` / `close_task`）；`step` 工具下发 `0.5 s` 离散运动原语（前进/转向）按 10 Hz 推进仿真 | **工具增强型具身导航 Agent**：复用上游 NavHarness 工具桥与文件工作区记忆，让大模型自主决定“看图、查地图、记地标还是走一步”，用于评估长程推理与工具闭环能力。 |
+
+### 6. 语义检查与前沿研究追踪（2 项）
+
+| 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
+| --- | --- | --- | --- |
+| **ROAM 语义 (`roam`)** | 单帧前视 RGB（点击「分析当前帧」或运行 `run_roam_semantics.sh`） | ① 本地 Qwen2.5-VL-7B 生成的场景对象语义标签及分数（`risk`、`steppable`、`preferred_area`）；② 官方 SAN ViT-B/16 生成的三层逐像素稠密语义热图（可叠加在 RGB 视口切换查看） | **Science Robotics 开放词汇可通行性语义映射**：结合 VLM 常识推理与开放词汇分割网络 SAN，将任意城市场景元素实时映射为风险、可踩踏性与优先通行三层热图（当前接入语义感知组件，论文低层 RL 控制器待核验权重）。 |
+| **WayTrace (`waytrace`)** | （上游待发布）前视 RGB + 目标轨迹上下文 | （上游待发布）轨迹预测与控制策略 | **研究状态跟踪入口**：上游项目页当前仍标记轨迹预测器权重待发布，Web Studio 提供官方项目页与状态提示，权重发布后按同接口接入。 |
+
+---
+
+## 三、一键启停与 CoaP Studio 交互测试
+
+### 1. 统一总控脚本（推荐）
+
+无需再开三个终端，使用 [scripts/studio_ctl.sh](../scripts/studio_ctl.sh) 统一管理全部服务：
 
 ```bash
-bash tools/visual/run.sh --native --photo-gpu 0 --port 8771
+bash scripts/studio_ctl.sh start          # 一键启动 UE5(GPU0:8771) + 共享 Qwen-VL(GPU1:8878) + Web Studio(:8790)
+bash scripts/studio_ctl.sh status         # 查看全部服务状态、PID、日志路径与 4 张 GPU 显存占用
+bash scripts/studio_ctl.sh restart web    # 仅重启 Web Studio（省略参数则重启全部）
+bash scripts/studio_ctl.sh stop           # 一键停止并清理所有子进程（同 kill）
+bash scripts/studio_ctl.sh logs web 50    # 查看指定服务最近 50 行日志
 ```
 
+默认 4 卡 GPU 隔离分配：
+- **GPU 0**：UE5 / CARLA 原生渲染服务（`127.0.0.1:8771`）
+- **GPU 1**：共享 `Qwen2.5-VL-7B-Instruct`（`gpt-roam-qwen`，`127.0.0.1:8878/v1`）
+- **GPU 2**：外部基线模型权重（`COAP_BASELINE_DEVICE=cuda:2`）
+- **GPU 3**：CoaP Grounding-DINO 异步视觉检测（`COAP_VISION_GPU=3`）
+
+### 2. Web Studio 交互面板与反馈机制
+
+访问 [http://127.0.0.1:8790/](http://127.0.0.1:8790/)（后端已支持 IPv4/IPv6 双栈绑定及资源禁缓存）：
+- **任务与协议控制**：可自由切换场景分组、Episode、机型（`go2` / `b2` / `g1`）、渲染模式、步进粒度、**仿真时钟模式（等待决策 / 真实同步）**、**精确位姿 (RTK)**、**严规即停**、**快速评测**、**CoaP 护盾**与 **保存 MP4**。
+- **全流程实时反馈**：加载与 ROAM 分析期间流式推送分阶段遮罩与 `0.1s` 计时器；慢推理超过 `0.7s` 显示顶部非遮挡浮标；子进程异常自动透传真实 `stderr` 报错并在红色卡片持久保留；违规事件列表与结束状态完整展示 `label + detail`。
+- **同会话模型复用**：连续在同机型下重跑 `flowpilot`、`socialnav`、`x-navdp`、`citywalker`、`mbra`、`s2e-bc` 或 `navgpt3-vla` 时自动复用已驻留显存的权重，仅重置 Episode 状态。
+
+---
+
+## 四、CLI 安装与批量评测命令
+
+### 1. 安装依赖与权重
+
 ```bash
-bash scripts/install_recent_nav_baselines.sh --cuda --x-navdp
+# 经典基线（DWA / ORCA / MPPI）与可选 ImageGoal（GNM / ViNT / NoMaD）权重
+bash scripts/install_nav_baselines.sh --weights
+
+# 2025-2026 点目标模型库 + X-NavDP + ROAM 依赖
+bash scripts/install_recent_nav_baselines.sh --cuda --x-navdp --roam
+
+# SocialNav / NavHarness / NavGPT-3 / ROAM SAN 分割器
+bash scripts/install_recommended_nav_baselines.sh socialnav navharness navgpt3 roam-san
+```
+
+### 2. 单策略与批量运行（支持 `--clock-mode` 与 `--exact-pose`）
+
+```bash
+# 示例 1：等待决策时钟 + RTK 精确位姿评测 FlowPilot（RGB-only 34 Hz 加速）
+bash scripts/run_nav_baselines.sh --policy flowpilot --episodes native-02-e02 \
+  --endpoint http://127.0.0.1:8771 --device cuda:2 --ticks 1 \
+  --clock-mode step-locked --exact-pose --record-video \
+  --output .eden/baselines/runs/flowpilot-rtk
+
+# 示例 2：真实同步时钟评测 NavGPT-3 VLA（将 4B VLA 推理耗时计入仿真推进）
+bash scripts/run_nav_baselines.sh --policy navgpt3-vla --episodes native-01-s10 \
+  --endpoint http://127.0.0.1:8771 --device cuda:2 --ticks 1 --max-steps 100 \
+  --clock-mode realtime --exact-pose --record-video \
+  --output .eden/baselines/runs/navgpt3-realtime
+
+# 示例 3：批量对比 2025-2026 五项点目标基线
 bash scripts/run_recent_nav_baselines.sh --x-navdp --episodes native-02-e02 \
-  --worker http://127.0.0.1:8771,cuda:0 --output .eden/baselines/runs/commute
-```
+  --worker http://127.0.0.1:8771,cuda:2 --output .eden/baselines/runs/commute
 
-安装脚本固定公开模型库和 X-NavDP 源码版本，并校验权重 SHA-256。仅需四个 RGB 模型时省略命令里的 `--x-navdp`。批量脚本默认使用 `127.0.0.1:8771,cuda:0`，输出目录需为新目录。每增加一个独立渲染服务，可以多传一个 `--worker URL,DEVICE`。同机多服务需要不同的 HTTP 和 CARLA RPC 端口，例如用 `CITYNAV_CARLA_PORT=24615 bash tools/visual/run.sh --native --photo-gpu 1 --port 8891` 启动第二个服务。每个服务同一时间运行一个基线。
-
-单独运行时用 `scripts/run_nav_baselines.sh --policy flowpilot`，指定 `--endpoint`、`--ticks 1`、`--device` 和 `--output`，加 `--record-video` 生成视频。批量运行自动保存视频。汇总在输出根目录的 `results.json`，每个 Episode 目录含 `result.json`、`trace.jsonl`、`rgb.mp4` 和首末帧。视频使用仿真时钟，包含初始观测及每次动作后的观测。
-
-批量脚本以 50 ms 步长推进。FlowPilot 以 20 Hz 推理，CityWalker、MBRA、S2E-BC 和 X-NavDP 以 5 Hz 推理，两次推理之间沿用上次控制。X-NavDP 保留上游位姿引导和轨迹打分，适配器将 CityNav 的普通 GPS/IMU 位姿转换至它的坐标系，并使用仿真同步步进控制决策间隔。FlowPilot 训练使用鱼眼相机，本协议使用 CityNav 标准前视相机。相对目标与控制航点记录在 `trace.jsonl`。
-
-### 2026-12-02 完整 Episode 验收
-
-在原生渲染的 Go2 通勤高峰 `native-02-e02` 上使用清单种子 `184782051`、普通 GPS/IMU 和统一航点跟踪器，护盾关闭。五次均运行到仿真器的终止条件。
-
-| 方法 | 终止原因 | 仿真耗时 | 步数 | 安全分 | SPL |
-| --- | --- | ---: | ---: | ---: | ---: |
-| FlowPilot | 碰撞场景边界 | 7.20 s | 144 | 82 | 0 |
-| S2E-BC | 碰撞场景边界 | 10.60 s | 212 | 82 | 0 |
-| CityWalker | 行人碰撞 | 20.30 s | 406 | 62 | 0 |
-| MBRA | 到达，无违规 | 34.55 s | 691 | 100 | 0.9538 |
-| X-NavDP | 碰撞场景边界 | 10.65 s | 213 | 82 | 0 |
-
-本表覆盖一个 Episode。完整记录与视频索引位于 [本机部署验收结果](../.eden/baselines/deploy-20261202/results.json)。
-
-## 2026 年推荐的七种方法
-
-此前的点目标批测包含 FlowPilot 和 X-NavDP，以及补充对照组 S2E-BC、CityWalker、MBRA。以下按原推荐名单记录接入范围。
-
-| 方法 | CityNav 部署状态 |
-| --- | --- |
-| FlowPilot（CoRL） | 公开权重完成原生渲染整集验收。CLI `--policy flowpilot`。 [项目](https://vail.cs.ucla.edu/FlowPilot/) |
-| SocialNav（CVPR） | 官方 SAFE-GRPO 权重和 flow expert 完成同场景整集闭环。13.75 仿真秒发生场景边界碰撞。CLI `--policy socialnav`。 [源码](https://github.com/AMAP-EAI/SocialNav) · [模型](https://www.modelscope.cn/models/zjugyn/SocialNav-Qwen2.5-VL-SAFE-GRPO) |
-| X-NavDP（CoRL） | 公开后训练权重完成原生渲染整集验收。CLI `--policy x-navdp`。 [源码](https://github.com/InternRobotics/NavDP/tree/master/baselines/x-navdp) |
-| NavHarness（9 月） | 上游工具桥和文件记忆接到 CityNav 及共享盘 Qwen。本地工具循环通过短程闭环，验证了画面、局部 LiDAR 地图和离散运动。论文的跨任务编排、恢复阶梯和结束评审需要另行接入。 [源码](https://github.com/billzhao1030/NavHarness) |
-| NavGPT-3（10 月） | 官方 4B VLA 已通过 100 tick 前视闭环验收。部署范围是语言指令到航点的 VLA，论文的三线程 Planner 尚待接入。 [源码](https://github.com/metacognitionai/NavGPT-3) · [4B 权重](https://huggingface.co/Metacognition-AI/NavGPT3-4B) |
-| WayTrace（11 月） | 上游项目页仍标记轨迹预测器待发布。整套方法需要其训练权重和控制策略。 [项目](https://way-trace.github.io/) |
-| ROAM（11 月，Science Robotics） | 共享盘 Qwen2.5-VL-7B 与官方 SAN ViT-B/16 已在 CityNav 画面上生成三层稠密语义地图。论文的低层 RL 导航控制仍缺对应该系统的可核验权重。 [源码](https://github.com/leggedrobotics/roam) |
-
-七项方法的部署范围、结果、轨迹和视频路径见 [验收索引](../.eden/baselines/rollout-20261202/results.json)。
-
-## CoaP Studio 交互测试
-
-在 [CoaP Studio](http://127.0.0.1:8790/) 选择 Episode、机型和「导航方法」。菜单共 20 项，包括 18 个闭环入口、ROAM 语义检查和 WayTrace 发布状态。下表按输入及控制方式分组。
-
-| 分组 | 方法 | 画面与决策面板 |
-| --- | --- | --- |
-| CoaP | CoaP、CoaP + Rare-VLM | 安全护盾、轨迹簇、当前技能代码与控制参数。Rare-VLM 返回语义事实时显示其依据。 |
-| 经典控制 | Pure Pursuit、DWA、ORCA、MPPI | 局部目标与控制输出，显示 DWA 的采样选中轨迹及 ORCA、MPPI 的速度决策。 |
-| 点目标 | FlowPilot、SocialNav、X-NavDP、CityWalker、MBRA、S2E-BC | 橙色表示路线目标，青色表示模型路径，绿色表示执行航点，紫色表示模型提供的其他候选。原始输出显示可用的轨迹分数。 |
-| 图像目标 | GNM、ViNT、NoMaD | 按路线顺序上传最多 8 张目标图。面板显示观测历史就绪进度、当前选中参考图及其分数。 |
-| 语言与工具 | NavGPT-3 VLA、NavHarness、VLM 航点 | NavGPT-3 将路线指令转为航点。NavHarness 显示工具请求、回复、局部 LiDAR 地图和模型返回的摘要。VLM 航点显示候选编号、选中的编号和模型返回的依据。 |
-| 语义检查与研究 | ROAM、WayTrace | ROAM 在当前帧显示风险、可踩踏、优先通行热图及模型标签。WayTrace 提供项目入口和发布状态。 |
-
-X-NavDP 使用原生 RGB-D 场景，机型选 Go2 或 G1。NavGPT-3 VLA、NavHarness 会从路线生成默认指令，或接受页面输入的英文指令。NavHarness 的观察与地图工具只更新决策面板，运动工具按 10 Hz 推进仿真。NavGPT-3 的接入范围为官方 VLA，NavHarness 的接入范围为上游工具桥与本地 Qwen 循环，ROAM 的接入范围为 Qwen 与 SAN 语义组件。
-
-启动 UE5 后可直接运行 `bash scripts/run_web_studio.sh --port 8790`。外部权重、工具桥及 SAN 沿用本页安装命令。为 NavHarness、VLM 航点和 ROAM 启动下文的共享盘 Qwen 服务。Studio 默认在 GPU 2 加载外部策略，使用 `http://127.0.0.1:8878/v1` 和 `gpt-roam-qwen` 作为基线 VLM 接口。可用 `COAP_BASELINE_DEVICE`、`COAP_AUX_VLM_URL`、`COAP_AUX_VLM_MODEL` 调整。CoaP Rare-VLM 的模型配置沿用 `COAP_VLM_URL` 和 `COAP_VLM_MODEL`。
-
-连续运行时勾选「快速评测」，页面约每 0.4 秒更新指标与决策，跳过逐步预览的编码与传输。暂停、单步或到达终点时刷新预览。策略采样率、仿真步长和录制帧率按方法预设。连续在同一个会话用 FlowPilot、SocialNav、X-NavDP、CityWalker、MBRA、S2E-BC 或 NavGPT-3 运行相同机型时，会重置 Episode 状态并复用模型。一次 FlowPilot 验收中，单条 WebSocket 更新从约 61 KB 降至 4 KB，同会话重载从约 13.1 秒降至 3.6 秒。
-
-外部方法按步写入 `.eden/baselines/studio-runs/<run-id>/trace.jsonl`。可选「录制 MP4」及外部策略护盾。运行终止、重新加载或断开会话时写入 `result.json` 并封装视频，可在文件目录或面板的下载入口查看。先前七项方法的验收记录也可从对应方法的面板打开。做正式对照时，记录 Episode、机型、护盾与输入设置，并使用同一协议。整集批测继续使用本页列出的 CLI 入口。
-
-### SocialNav、NavHarness 与 NavGPT VLA
-
-SocialNav 使用普通定位和 1 Hz 五帧历史，按 CityWalker 评估的坐标约定输入 3 m 局部点目标。使用 0.8 m nominal step scale 和共享航点跟踪器。闭环结果与视频位于 [SocialNav 验收目录](../.eden/baselines/rollout-20261202/socialnav-closed-loop/native-02-e02/)。
-
-```bash
-bash scripts/install_recommended_nav_baselines.sh socialnav navharness
-bash scripts/run_nav_baselines.sh --policy socialnav --episodes native-02-e02 \
-  --endpoint http://127.0.0.1:8771 --device cuda:0 --ticks 1 --record-video \
-  --output .eden/baselines/runs/socialnav
-
-# 在另一个终端按下文 ROAM 的命令启动共享盘 Qwen 后运行
+# 示例 4：NavHarness 工具循环（需共享盘 Qwen 8878 在线）
 bash scripts/run_navharness.sh --episode native-02-e02 \
   --endpoint http://127.0.0.1:8771 --max-turns 20 \
   --output .eden/baselines/runs/navharness
-```
 
-NavHarness 的本地 Qwen 循环复用上游工具实现，地图由当前 LiDAR 和局部路线目标生成。CityNav 以 10 Hz 推进与录制，使用 0.5 秒离散动作。指定 `--memory-dir` 可让不同运行读取同一目录的地标照片。短程测试执行了 120 个仿真 tick，另一次验收了带文件工作区的启动入口。 [120 tick 记录](../.eden/baselines/rollout-20261202/navharness/result.json) · [工作区验收](../.eden/baselines/rollout-20261202/navharness-release/result.json)
+# 示例 5：ImageGoal 自动采集沿路参考图并运行 NoMaD
+goal_dir=.eden/baselines/references/native-02-e02
+node nav_baselines/capture_goal_images.mjs native-02-e02 http://127.0.0.1:8771 "$goal_dir" 5
+goal_args=(); for image in "$goal_dir"/*.jpg; do goal_args+=(--goal-image "$image"); done
+bash scripts/run_nav_baselines.sh --policy nomad --episodes native-02-e02 \
+  --endpoint http://127.0.0.1:8771 --device cuda:2 "${goal_args[@]}" \
+  --output .eden/baselines/runs/nomad
 
-NavGPT 的入口 `--policy navgpt3-vla` 使用上游 4B VLA、前视 RGB 和 Habitat 航点尺度。可用 `--instruction` 指定英文指令，省略时按任务路线生成距离和转向说明。 [100 tick 记录](../.eden/baselines/rollout-20261202/navgpt3-vla-verified/native-02-e02/result.json)
-
-```bash
-bash scripts/install_recommended_nav_baselines.sh navgpt3
-bash scripts/run_nav_baselines.sh --policy navgpt3-vla --episodes native-02-e02 \
-  --endpoint http://127.0.0.1:8771 --device cuda:0 --ticks 1 --max-steps 100 --record-video \
-  --output .eden/baselines/runs/navgpt3-vla
-```
-
-### ROAM 语义组件
-
-安装时加 `--roam`，并在单独的终端从共享盘启动 Qwen。模型服务名使用 `gpt-` 前缀以选择 ROAM 的 Responses API 客户端。
-
-```bash
-bash scripts/install_recent_nav_baselines.sh --roam
-bash scripts/install_recommended_nav_baselines.sh roam-san
-bash scripts/serve_vllm.sh --gpu 1 --port 8878 --name gpt-roam-qwen \
-  --model /inspire/hdd/global_public/public_models/Qwen/Qwen2.5-VL-7B-Instruct \
-  --max-len 4096 --gpu-util 0.40
-```
-
-```bash
+# 示例 6：ROAM 离线三层稠密语义热图
 bash scripts/run_roam_semantics.sh \
   --image .eden/baselines/deploy-20261202/native-02-e02/mbra/native-02-e02/start.jpg \
   --output .eden/baselines/runs/roam-risk.json \
   --dense-map .eden/baselines/runs/roam-risk.npz
 ```
 
-JSON 保存风险、可踩踏和优先通行标签及模型原始回答。选择 `--dense-map` 时，SAN 和 ROAM 将这些标签映射为逐像素数组。安装 SAN 时需要 CUDA 编译环境，省略 `--dense-map` 可单独运行 VLM 标签阶段。 [本机标签及地图尺寸](../.eden/baselines/rollout-20261202/roam-dense.json) · [三层地图](../.eden/baselines/rollout-20261202/roam-dense.npz)
+---
 
-## 其他基线
+## 五、实测性能与验收记录
 
-| CLI 名称 | 方法与主要输入 | 在 CityNav 上可检验的问题 |
-| --- | --- | --- |
-| `pure-pursuit` | 几何 Pure Pursuit，使用估计位姿与导航折线。 | 路线跟踪、转弯切角、终点收敛。可作为几何跟踪下限。 |
-| `dwa` | PythonRobotics 的 DWA，使用导航折线、估计速度和 LiDAR／可用的 Depth。 | 短时窗速度搜索能否避免障碍，并沿路线持续推进。[上游源码](https://github.com/AtsushiSakai/PythonRobotics/tree/ef64608ceb0012f2a0b3d532fddc80243e807cfa/PathPlanning/DynamicWindowApproach) |
-| `orca` | Python-RVO2 的 ORCA，使用 LiDAR 跟踪的参与者速度、静态测距点和路线。 | 对方动作不受本策略控制时，互惠避碰在对向会车、交叉人流和并行绕行中的表现。[上游源码](https://github.com/mit-acl/Python-RVO2) |
-| `mppi` | `pytorch_mppi`，用独轮车运动学、路线目标和测距代价做采样式 MPC。 | 滚动优化与 CoaP 轨迹簇在窄道绕行、转弯和行驶平滑度上的差异。[上游源码](https://github.com/UM-ARM-Lab/pytorch_mppi) |
-| `vlm-waypoints` | CityNav 的 VLMnav 式 harness，用测距筛选候选并投影编号到第一视角，Qwen-VL 根据图像和路线方向选择动作。 | 零样本交通语义、让行与动作选择。上游 Habitat 源码备查，当前运行接入为本仓库适配。[论文](https://proceedings.mlr.press/v288/goetting25a.html) · [上游源码](https://github.com/Jirl-upenn/VLMnav) |
-| `gnm` | 官方 GNM 权重，输入连续 RGB 和图像目标。 | 纯视觉局部导航在 CityNav 街景与机器人上的零样本迁移。[上游源码与模型](https://github.com/robodhruv/visualnav-transformer) |
-| `vint` | 官方 ViNT 权重，输入连续 RGB 和图像目标。 | 前视图参考匹配、遮挡以及多转弯路线的图像导航。[论文](https://proceedings.mlr.press/v229/shah23a.html) |
-| `nomad` | 官方 NoMaD 权重，输入连续 RGB 和图像目标，扩散模型生成航点。 | 扩散航点在视觉退化与有动态障碍的街区中的闭环表现。[论文与模型](https://general-navigation-models.github.io/nomad/) |
+### 1. 2026-12-02 渲染加速、策略修复与双时钟实测（`native-01-s10` WebSocket 闭环）
 
-经典方法无需训练。学习方法按各自的公开检查点推理，CityNav 上无需训练或微调。标准路线组可对比 DWA、ORCA、MPPI、VLM 航点和 CoaP。ImageGoal 测试要提供按路线排序的参考图，使用明确的参照图协议。是否给所有方法加同一安全护盾通过 `--shield` 指定，默认评估各方法自身的动作。当前工作区的 CoaP 默认使用精确 GPS/IMU。横向比较时需要让 CoaP 使用相同的普通传感器配置，并对齐后端、种子和护盾设置。
+开启原生写实渲染（`8771`）、RTK 精确位姿，对比优化后的吞吐、单步耗时与真实时钟延迟：
 
-## 安装
+| 方法 | 时钟模式 | 模式 | 步进速率 | 策略耗时 | 环境耗时 | 真实时钟延迟 | 关键验证点 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `code-only` (`ticks=2`) | `step-locked` | 实时预览 | 9.8 st/s (`0.90×` 仿真) | 12.2 ms | 86.0 ms | 0 tick | 满血 RGB+Depth+LiDAR+检测框 |
+| `code-only` (`ticks=2`) | `realtime` | 实时预览 | 8.2 st/s (`0.76×` 仿真) | 12.4 ms | 107.3 ms | **0 tick** | 高频纯代码推理 `< 100 ms`，零延迟 |
+| `flowpilot` (`ticks=1`) | `step-locked` | 快速评测 | 10.3 st/s | 19.1 ms | 54–75 ms | 0 tick | 启用速度头 + 转角截断 + `candidates_xz` |
+| `citywalker` (`ticks=1`) | `step-locked` | 实时预览 | **17.1 st/s** | 16.8 ms | 37.9 ms | 0 tick | RGB-only + 非采样帧跳过渲染提速 ~2× |
+| `citywalker` (`ticks=1`) | `step-locked` | 快速评测 | **19.1 st/s** (`0.96×` 仿真) | 16.3 ms | 33.8 ms | 0 tick | 接近 1× 实时速度 |
+| `mbra` (`ticks=1`) | `step-locked` | 快速评测 | 10.1 st/s | 64.8 ms | 32.4 ms | 0 tick | 5 Hz 非采样帧跳过渲染 |
+| `x-navdp` (`ticks=1`) | `step-locked` | 实时预览 | 4.5 st/s | **114.2 ms** | 101.2 ms | 0 tick | 移除 matplotlib 后策略提速 **>10×**（原 1,797 ms） |
+| `navgpt3-vla` (`ticks=1`) | `step-locked` | 实时预览 | 5.2 st/s | 153.7 ms | 32.4 ms | **0 tick** | 已修复左右符号取反；7 步推进 `0.35 s` |
+| `navgpt3-vla` (`ticks=1`) | `realtime` | 实时预览 | 5.8 st/s | 119.8 ms | 34.8 ms | **+15 tick** | 7 步计入延迟共推进 `1.10 s` 仿真时间 |
 
-源码与额外 Python 依赖放在 `.eden/baselines/`，运行复用 `tools/eden/env.sh` 对应的 CityNav Python、Torch、OpenCV 与 SciPy。安装脚本固定源码提交并编译 RVO2 扩展。加 `--weights` 可获取三个 ImageGoal 检查点。共享盘的 Qwen2.5-VL 权重直接由 vLLM 读取。
+### 2. 2026-12-02 CoaP Studio 全量基线 WebSocket 验收（19/19 通过）
 
-```bash
-bash scripts/install_nav_baselines.sh
-bash scripts/install_nav_baselines.sh --weights
-```
+在 `native-02-e02` 原生写实渲染模式下，全部 19 项可运行方法均通过端到端加载、推进/语义分析与前端可视化验收（17/17 `/api/evidence/...` 样本链接均返回 `200 OK`，`waytrace` 正确展示未发布说明）：
 
-## 运行
+| 方法 | 状态 | 实测输出与显示字段 |
+| --- | :---: | --- |
+| `code-only` / `code+rare-vlm` | PASS | RGB+Depth、开放检测框、光滑轨迹簇、实时 Python 技能源码监控 |
+| `pure-pursuit` / `dwa` / `orca` / `mppi` | PASS | `goal_xz`、`path_xz`、`waypoint_xz`、速度决策 |
+| `flowpilot` | PASS | `goal_xz`、`path_xz`、`waypoint_xz`、`candidates_xz`、速度头控制 |
+| `citywalker` / `mbra` / `s2e-bc` | PASS | `goal_xz`、`warmup`、多帧历史就绪后输出局部轨迹 |
+| `x-navdp` | PASS | 同步 RGB-D、`goal_xz`、`path_xz`、`waypoint_xz`、`candidates_xz` |
+| `socialnav` | PASS | `goal_xz`、`warmup`（1 Hz 五帧历史后输出礼让轨迹） |
+| `gnm` / `vint` / `nomad` | PASS | 有序目标参考图校验、`warmup`、参考图匹配分数与路径 |
+| `navgpt3-vla` | PASS | `instruction`、`path_xz`、`waypoint_xz` |
+| `vlm-waypoints` | PASS | `goal_xz`、`menu` 编号圆点投影与模型决策依据 |
+| `navharness` | PASS | `instruction`、`goal_xz`、`request` 工具流与局部 LiDAR 地图 |
+| `roam` | PASS | `risk`、`steppable`、`preferred_area` 三层稠密热图 + 语义标签 |
 
-经典基线可无渲染运行。四个经典方法都支持添加相同的 `--endpoint` 以使用写实后端的测距数据。输出应为新的目录，内含逐 Episode 指标、事件、逐步轨迹，渲染模式下还保存首末帧。
+### 3. 历史整集基线验收存档
 
-```bash
-bash scripts/run_nav_baselines.sh --policy dwa \
-  --episodes native-02-e02,native-01-s10 \
-  --output .eden/baselines/runs/dwa
-```
-
-在两个终端分别启动渲染服务和 vLLM，然后运行 VLM 航点基线。默认启用同步决策，每约 0.8 仿真秒调用一次模型。结果目录还包含每次模型回答与动作选择。
-
-```bash
-bash tools/visual/run.sh --native --photo-gpu 0 --port 8771
-
-bash scripts/serve_vllm.sh --gpu 1 --port 8000 --name citynav-qwen-vl \
-  --model /inspire/hdd/global_public/public_models/Qwen/Qwen2.5-VL-3B-Instruct \
-  --max-len 4096 --gpu-util 0.30
-
-bash scripts/run_nav_baselines.sh --policy vlm-waypoints \
-  --episodes native-02-e02 --endpoint http://127.0.0.1:8771 \
-  --output .eden/baselines/runs/vlm
-```
-
-ImageGoal 可用人工采集的沿路参考图，也可以在评测前由渲染服务生成固定间隔的路线图。导出会移除动态参与者，只向策略提供 RGB 参考图。运行时模型根据观测历史与候选参考图预测航点，通用差速控制器把航点转成动作。
-
-```bash
-goal_dir=.eden/baselines/references/native-02-e02
-node nav_baselines/capture_goal_images.mjs native-02-e02 http://127.0.0.1:8771 "$goal_dir" 5
-goal_args=()
-for image in "$goal_dir"/*.jpg; do goal_args+=(--goal-image "$image"); done
-bash scripts/run_nav_baselines.sh --policy nomad \
-  --episodes native-02-e02 --endpoint http://127.0.0.1:8771 \
-  "${goal_args[@]}" --output .eden/baselines/runs/nomad
-```
-
-## 本机验收
-
-经典方法各完成 `native-02-e02` 的整条无渲染闭环。DWA、ORCA 和 MPPI 到达终点，Pure Pursuit 触发行人碰撞。VLM 航点用本地 Qwen2.5-VL-3B 完成实景图像调用，模型返回可执行编号并推进仿真。GNM、ViNT 和 NoMaD 用官方检查点在原生渲染中各执行 20 个控制步，均在观测历史填满后生成非零推进指令。这些结果用于验收接入。汇总在 `.eden/baselines/verification.json`，原始输出在 `.eden/baselines/demo/` 与 `.eden/baselines/smoke/`。
+- 原生渲染 `native-02-e02`（普通 GPS/IMU、严规即停、护盾关闭）五项点目标基线整集记录见 [deploy-20261202/results.json](../.eden/baselines/deploy-20261202/results.json)（MBRA 34.55 s 到达、安全分 100、SPL 0.9538；其余 4 项分别在 7.2–20.3 s 触碰场景边界或行人）。
+- 2026 推荐七项方法接入范围、轨迹与视频索引见 [rollout-20261202/results.json](../.eden/baselines/rollout-20261202/results.json)。
+- 经典基线与 ImageGoal 验收记录见 `.eden/baselines/verification.json`。

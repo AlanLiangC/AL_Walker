@@ -217,7 +217,7 @@ class StateEstimatorSkill:
         self._ref_cloud: np.ndarray | None = None
         self._pose_history: deque[tuple[float, float, float, float]] = deque(maxlen=40)
         self._gps_track: deque[tuple[float, float, float, float, float]] = deque(maxlen=40)
-        self._pos_window: deque[tuple[float, float, float]] = deque(maxlen=30)
+        self._pos_window: deque[tuple[float, float, float]] = deque(maxlen=64)
         self._cmd_queue: deque[tuple[float, float, bool]] = deque([(0.0, 0.0, False)] * 2, maxlen=6)
         self._last_sim_time = 0.0
 
@@ -535,14 +535,21 @@ class StateEstimatorSkill:
         self._pose_history.append((obs.sim_time, self._x, self._z, self._yaw))
         self._pos_window.append((obs.sim_time, self._x, self._z))
 
-        moved_1s = 0.0
+        moved_1s = 9.0
+        moved_3s = 9.0
+        has_3s = False
         for t_old, ox, oz in self._pos_window:
-            if obs.sim_time - t_old <= 1.2:
+            age = obs.sim_time - t_old
+            if age <= 1.2 and moved_1s == 9.0:
                 moved_1s = math.hypot(self._x - ox, self._z - oz)
-                break
+            if 2.8 <= age <= 3.8 and not has_3s:
+                moved_3s = math.hypot(self._x - ox, self._z - oz)
+                has_3s = True
+        if moved_1s == 9.0:
+            moved_1s = 0.0
         if intentionally_waiting:
             self._stuck_s = max(0.0, self._stuck_s - 2.0 * dt)
-        elif moved_1s < 0.15 and abs(self._speed) < 0.16:
+        elif (moved_1s < 0.14 and abs(self._speed) < 0.14) or (has_3s and moved_3s < 0.22 and abs(self._speed) < 0.28):
             self._stuck_s += dt
         else:
             self._stuck_s = max(0.0, self._stuck_s - 1.5 * dt)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+from collections import deque
 from io import BytesIO
 import json
 import os
@@ -32,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from nav_cap.adapters.citynav_adapter import CityNavPhysicalAdapter
+from nav_cap.adapters.citynav_adapter import CityNavPhysicalAdapter, DEFAULT_SENSOR_SUITE
 from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
 from nav_cap.harness.sandbox import SandboxError
 from nav_cap.perception.open_vocab_vision import OpenVocabVisionSkill
@@ -74,20 +75,52 @@ class BaselineProcess:
         env.update(PYTHONPATH=os.pathsep.join([*paths, env.get("PYTHONPATH", "")]),
                    OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MPLBACKEND="Agg")
         self.mode = mode
+        self._stderr_tail: deque[str] = deque(maxlen=40)
         self.process = subprocess.Popen([sys.executable, "-m", "nav_cap.web.baseline_worker"],
                                         cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE,
                                         env=env, text=True, encoding="utf-8", bufsize=1)
+        self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._stderr_thread.start()
 
-    def call(self, command, **payload):
+    def _drain_stderr(self):
+        try:
+            assert self.process.stderr is not None
+            for raw in self.process.stderr:
+                line = raw.rstrip()
+                if line:
+                    self._stderr_tail.append(line)
+                sys.stderr.write(raw)
+                sys.stderr.flush()
+        except Exception:
+            pass
+
+    def _stderr_hint(self) -> str:
+        for line in reversed(self._stderr_tail):
+            if any(k in line for k in ("Error", "Exception", "CUDA", "OOM", "refused", "RuntimeError", "ValueError", "AssertionError")):
+                return line[:220]
+        return self._stderr_tail[-1][:220] if self._stderr_tail else ""
+
+    def call(self, command, on_progress=None, **payload):
+        if self.process.poll() is not None:
+            hint = self._stderr_hint()
+            raise RuntimeError(f"策略进程已退出 ({self.mode})" + (f"：{hint}" if hint else "，请核对模型环境及显存"))
         self.process.stdin.write(json.dumps({"command": command, **payload}, ensure_ascii=False) + "\n")
         self.process.stdin.flush()
-        line = self.process.stdout.readline()
-        if not line:
-            raise RuntimeError("策略进程已退出，请核对模型环境及显存")
-        frame = json.loads(line)
-        if frame["type"] == "error":
-            raise RuntimeError(frame["message"])
-        return frame
+        while True:
+            line = self.process.stdout.readline()
+            if not line:
+                time.sleep(0.05)
+                hint = self._stderr_hint()
+                raise RuntimeError(f"策略进程异常退出 ({self.mode})" + (f"：{hint}" if hint else "，请核对模型环境及显存"))
+            frame = json.loads(line)
+            if frame.get("type") == "progress":
+                if on_progress is not None:
+                    on_progress(frame)
+                continue
+            if frame["type"] == "error":
+                raise RuntimeError(frame["message"])
+            return frame
 
     def close(self):
         try:
@@ -99,8 +132,12 @@ class BaselineProcess:
             self.process.kill()
             self.process.wait()
         finally:
-            self.process.stdin.close()
-            self.process.stdout.close()
+            for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except Exception:
+                    pass
 
 
 def _encode_rgb_b64(rgb: np.ndarray | None, max_w: int = 720, quality: int = 78) -> str | None:
@@ -179,11 +216,21 @@ class LiveNavSession:
         self.show_depth = True
         self.show_arrows = True
         self.fast = False
+        self.clock_mode = "step-locked"
+        self.exact_pose = True
+        self.terminate_on_critical = False
         self.options: dict[str, Any] = {}
         self.baseline: BaselineProcess | None = None
         self.last_frame: dict[str, Any] | None = None
         self._ema_step_ms = 80.0
         self._last_step_ms = 0.0
+        self._last_action = None
+        self._last_delay_ms = 0.0
+        self._last_delay_ticks = 0
+        self._delay_ticks_total = 0
+        self._wall_start = time.perf_counter()
+        self._policy_total_ms = 0.0
+        self._env_total_ms = 0.0
         self.lock = asyncio.Lock()
 
     @staticmethod
@@ -196,7 +243,7 @@ class LiveNavSession:
             return base64.b64encode(jpeg_bytes).decode("ascii")
         return None
 
-    def _open_env_sync(self) -> dict[str, Any]:
+    def _open_env_sync(self, on_progress=None) -> dict[str, Any]:
         t0 = time.perf_counter()
         self.running = False
         self.last_frame = None
@@ -211,31 +258,49 @@ class LiveNavSession:
                 raise RuntimeError(method.scope or "请先安装此策略的权重")
             if method.rgb and not ep_endpoint:
                 raise ValueError("当前方法需要开启渲染")
-            if method.depth and not self.episode_id.startswith("native-"):
-                raise ValueError("X-NavDP 需要原生街区的同步 RGB-D")
             if self.mode == "x-navdp" and self.robot_id not in {"go2", "g1"}:
                 raise ValueError("X-NavDP 支持 Go2 / G1")
             if self.baseline and (self.baseline.mode != self.mode or self.mode == "navharness"):
                 self.baseline.close()
                 self.baseline = None
             if self.baseline is None:
+                if on_progress:
+                    on_progress({"type": "progress", "phase": "spawn", "message": f"正在启动 {method.name} 独立推理进程 ({BASELINE_DEVICE})…"})
                 self.baseline = BaselineProcess(self.mode)
-            return self._save_frame(self.baseline.call(
-                "load", mode=self.mode, episode_id=self.episode_id, robot_id=self.robot_id, seed=self.seed,
-                ticks=self.ticks, endpoint=ep_endpoint, show_depth=self.show_depth, directory=str(STUDIO_RUNS / uuid4().hex),
-                device=BASELINE_DEVICE, vlm_url=AUX_VLM_URL,
-                vlm_model=AUX_VLM_MODEL, **self.options))
+            try:
+                frame = self.baseline.call(
+                    "load", on_progress=on_progress,
+                    mode=self.mode, episode_id=self.episode_id, robot_id=self.robot_id, seed=self.seed,
+                    ticks=self.ticks, endpoint=ep_endpoint, show_depth=self.show_depth, directory=str(STUDIO_RUNS / uuid4().hex),
+                    device=BASELINE_DEVICE, vlm_url=AUX_VLM_URL,
+                    vlm_model=AUX_VLM_MODEL, **self.options)
+            except Exception:
+                # If worker crashed during load, drop the dead handle so next retry starts clean
+                if self.baseline is not None and self.baseline.process.poll() is not None:
+                    self.baseline.close()
+                    self.baseline = None
+                raise
+            frame["load_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+            return self._save_frame(frame)
         if self.baseline:
             self.baseline.close()
             self.baseline = None
+        if on_progress:
+            on_progress({"type": "progress", "phase": "env", "message": f"正在连接仿真器并加载场景 {self.episode_id} ({self.robot_id})…"})
         method = "city-native" if self.episode_id.startswith("native-") else "city-ue"
+        sensors = [dict(s) for s in DEFAULT_SENSOR_SUITE]
+        if not self.exact_pose:
+            for s in sensors:
+                if s.get("type") in {"gps", "imu"}:
+                    s.pop("exact", None)
         self.env = CityNavPhysicalAdapter(
             episode=self.episode_id,
             robot=self.robot_id,
             endpoint=ep_endpoint,
             method=method,
             ticks=self.ticks,
-            terminate_on_critical=False,  # Keep session alive on web UI so user can inspect events
+            sensors=sensors,
+            terminate_on_critical=self.terminate_on_critical,
         )
         self.agent.reset()
         self.agent.set_mode(self.mode)
@@ -246,6 +311,15 @@ class LiveNavSession:
         self.trail = []
         self._ema_step_ms = 80.0
         self._last_step_ms = 0.0
+        self._last_action = None
+        self._last_delay_ms = 0.0
+        self._last_delay_ticks = 0
+        self._delay_ticks_total = 0
+        self._wall_start = time.perf_counter()
+        self._policy_total_ms = 0.0
+        self._env_total_ms = 0.0
+        if on_progress:
+            on_progress({"type": "progress", "phase": "frame", "message": "场景已就绪，正在执行首帧纯传感器感知…"})
         # Run 1 perception pass at t=0 so initial BEV/RGB displays immediately
         self.agent.act(self.obs, blocking_vlm=False)
         tele = self.agent.telemetry(include_arrows=self.show_arrows)
@@ -256,7 +330,9 @@ class LiveNavSession:
         self.last_depth_b64 = _encode_depth_b64(self.obs.depth) if self.show_depth else None
         self.view_images = (self.env.last_rgb_jpeg, self.obs.rgb, self.obs.depth)
         self._last_step_ms = (time.perf_counter() - t0) * 1000.0
-        return self._save_frame(self._pack_frame(tele))
+        frame = self._pack_frame(tele)
+        frame["load_ms"] = round(self._last_step_ms, 1)
+        return self._save_frame(frame)
 
     def _save_frame(self, frame: dict[str, Any]) -> dict[str, Any]:
         self.done = bool(frame.get("done"))
@@ -283,9 +359,31 @@ class LiveNavSession:
         jpeg_for_frame = self.env.last_rgb_jpeg
         rgb_for_frame = self.obs.rgb
         depth_for_frame = self.obs.depth
+        prev_act = self._last_action
+        t_act = time.perf_counter()
         act = self.agent.act(self.obs, blocking_vlm=False)
+        compute_s = time.perf_counter() - t_act
+        self._policy_total_ms += compute_s * 1000.0
         tele = self.agent.telemetry(include_arrows=self.show_arrows and preview)
-        self.obs, _, term, trunc, self.info = self.env.step(act.throttle, act.turn, act.brake)
+        self._last_delay_ticks = 0
+        self._last_delay_ms = 0.0
+        term = False
+        trunc = False
+        t_env = time.perf_counter()
+        if self.clock_mode == "realtime" and compute_s > self.obs.step_dt:
+            delay_ticks = min(60, max(1, int(round((compute_s - self.obs.step_dt) / 0.05))))
+            self._last_delay_ticks = delay_ticks
+            self._last_delay_ms = round(compute_s * 1000.0, 1)
+            self._delay_ticks_total += delay_ticks
+            p_thr = prev_act.throttle if prev_act is not None else 0.0
+            p_trn = prev_act.turn if prev_act is not None else 0.0
+            p_brk = prev_act.brake if prev_act is not None else True
+            self.obs, _, term, trunc, self.info = self.env.step(
+                p_thr, p_trn, p_brk, render=False, ticks=delay_ticks)
+        if not (term or trunc):
+            self.obs, _, term, trunc, self.info = self.env.step(act.throttle, act.turn, act.brake)
+        self._env_total_ms += (time.perf_counter() - t_env) * 1000.0
+        self._last_action = act
         self.step_idx += 1
         self.done = bool(term or trunc or self.info.get("status") != "running")
         if self.done:
@@ -327,12 +425,31 @@ class LiveNavSession:
     def _pack_frame(self, tele: dict[str, Any]) -> dict[str, Any]:
         events = self.info.get("events", [])
         social = self.info.get("social", {})
+        crit_ev = next((e for e in reversed(events) if e.get("critical")), None)
+        crit_detail = None
+        if crit_ev:
+            lbl = crit_ev.get("label") or crit_ev.get("code") or "严重违规"
+            det = crit_ev.get("detail")
+            crit_detail = f"{lbl}（{det}）" if det else lbl
+        sim_t = float(tele.get("sim_time", 0.0))
+        steps_n = max(1, self.step_idx)
+        ep_meta = self._ep_meta.get(self.episode_id, {}) if hasattr(self, "_ep_meta") else {}
+        g_level = self.info.get("guidanceLevel") or ep_meta.get("guidanceLevel", "precise")
+        c_width = float(self.info.get("corridorWidthM") or ep_meta.get("corridorWidthM") or (9.5 if g_level == "waypoint-only" else 6.5 if g_level == "coarse" else 1.8))
+        g_hint = self.info.get("guidanceHint") or ep_meta.get("guidanceHint")
         return {
             "type": "frame",
             "episode_id": self.episode_id,
             "robot_id": self.robot_id,
             "mode": self.mode,
             "ticks": self.ticks,
+            "clock_mode": self.clock_mode,
+            "exact_pose": self.exact_pose,
+            "terminate_on_critical": self.terminate_on_critical,
+            "guidance_level": g_level,
+            "corridor_width_m": c_width,
+            "guidance_hint": g_hint,
+            **({"district_map": self.env.district_map} if (self.step_idx == 0 and self.env is not None and self.env.district_map) else {}),
             "rendered": self.last_rgb_b64 is not None,
             "running": self.running,
             "done": self.done,
@@ -343,9 +460,18 @@ class LiveNavSession:
             "depth_b64": self.last_depth_b64,
             "trail": self.trail,
             "telemetry": tele,
+            "timings": {
+                "policy_ms": self._policy_total_ms / steps_n,
+                "env_ms": self._env_total_ms / steps_n,
+                "sim_rate": sim_t / max(0.001, time.perf_counter() - self._wall_start),
+                "delay_ms": self._last_delay_ms,
+                "delay_ticks": self._last_delay_ticks,
+                "delay_ticks_total": self._delay_ticks_total,
+            },
             "eval": {
                 "status": self.info.get("status", "running"),
                 "reason": self.info.get("reason"),
+                "critical_detail": crit_detail,
                 "score": round(float(self.info.get("score", 100.0)), 1),
                 "events": events[-12:],
                 "social": social,
@@ -382,62 +508,45 @@ class CoaPWebServer:
         self._seed_by_episode: dict[str, int] = {}
         self._manifest_cache = self._load_episodes()
 
-    def _load_episodes(self) -> dict[str, list[dict[str, Any]]]:
+    def _load_episodes(self) -> dict[str, Any]:
         mpath = ROOT / "benchmark" / "episodes.json"
         if not mpath.exists():
-            return {"native_social": [], "native_extended": [], "synthetic_social": [], "synthetic_standard": []}
+            return {"train": [], "validation": [], "test": [], "meta": {"version": "", "total": 0, "splits": {}}}
         data = json.loads(mpath.read_text(encoding="utf-8"))
-        self._seed_by_episode = {row["id"]: row["seed"] for key in ("episodes", "challenges", "socialEpisodes")
-                                 for row in data.get(key, []) if "seed" in row}
-        social = data.get("socialEpisodes", [])
         eps = data.get("episodes", [])
-        native_social = [
-            {
+        self._seed_by_episode = {row["id"]: row["seed"] for row in eps if "seed" in row}
+        self._ep_meta_by_id = {row["id"]: row for row in eps}
+        out: dict[str, list[dict[str, Any]]] = {"train": [], "validation": [], "test": []}
+        for e in eps:
+            sp = e.get("split", "test")
+            if sp not in out:
+                continue
+            out[sp].append({
                 "id": e["id"],
                 "name": e.get("name", ""),
+                "sceneId": e.get("sceneId", ""),
+                "split": sp,
+                "backend": e.get("backend", "native" if e["id"].startswith("native-") else "synthetic"),
+                "family": e.get("family", ""),
+                "familyName": e.get("familyName", ""),
+                "difficulty": e.get("difficulty", "medium"),
+                "guidanceLevel": e.get("guidanceLevel", "precise"),
+                "clutterLevel": e.get("clutterLevel", "moderate"),
+                "category": e.get("category", "standard"),
                 "domain": e.get("domain", "outdoor"),
-                "look": e.get("look", ""),
-                "kind": e.get("socialEncounter", {}).get("kind", ""),
+                "look": e.get("look", "daylight"),
+                "kind": e.get("socialEncounter", {}).get("kind", e.get("scenario", "")),
                 "crossings": [c.get("mode") for c in e.get("crossings", [])],
+                "ruleTags": e.get("ruleTags", []),
                 "length": round(float(e.get("length", 0.0)), 1),
-            }
-            for e in social
-            if e["id"].startswith("native-")
-        ]
-        native_ext = [
-            {
-                "id": e["id"],
-                "name": e.get("name", ""),
-                "domain": e.get("domain", "outdoor"),
-                "look": e.get("look", ""),
-                "kind": e.get("routeTier", "standard"),
-                "crossings": [c.get("mode") for c in e.get("crossings", [])],
-                "length": round(float(e.get("length", 0.0)), 1),
-            }
-            for e in eps
-            if e["id"].startswith("native-") and e.get("routeTier") == "extended"
-        ][:40]
-        syn_social = [
-            {
-                "id": e["id"],
-                "name": e.get("name", ""),
-                "domain": e.get("domain", "outdoor"),
-                "split": e.get("split", ""),
-                "kind": e.get("socialEncounter", {}).get("kind", ""),
-                "crossings": [c.get("mode") for c in e.get("crossings", [])],
-                "length": round(float(e.get("length", 0.0)), 1),
-            }
-            for e in social
-            if not e["id"].startswith("native-")
-        ][:60]
+            })
         return {
-            "native_social": native_social,
-            "native_extended": native_ext,
-            "native_standard": [{"id": e["id"], "name": e.get("name", ""), "domain": e.get("domain", "outdoor"),
-                                 "length": round(float(e.get("length", 0)), 1), "kind": e.get("scenario", "standard"),
-                                 "crossings": [c.get("mode") for c in e.get("crossings", [])]}
-                                for e in eps if e["id"].startswith("native-") and e.get("routeTier") != "extended"],
-            "synthetic_social": syn_social,
+            **out,
+            "meta": {
+                "version": data.get("version", ""),
+                "total": len(eps),
+                "splits": {k: len(v) for k, v in out.items()},
+            },
         }
 
     def _probe_services(self) -> dict[str, Any]:
@@ -470,12 +579,20 @@ class CoaPWebServer:
             "vlm_url": self.vlm_url,
             "vlm_online": vlm_ok,
             "vlm_models": vlm_models,
+            "aux_vlm_url": AUX_VLM_URL,
+            "aux_vlm_model": AUX_VLM_MODEL,
             "aux_vlm_online": aux_online,
+            "baseline_device": BASELINE_DEVICE,
         }
 
     async def handle_index(self, request: web.Request) -> web.Response:
+        print(f"[CoaP Studio] GET / from {request.remote}", flush=True)
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        return web.Response(text=html, content_type="text/html")
+        return web.Response(
+            text=html,
+            content_type="text/html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
 
     async def handle_episodes(self, request: web.Request) -> web.Response:
         return web.json_response(self._manifest_cache)
@@ -554,12 +671,30 @@ class CoaPWebServer:
             vlm_model=self.vlm_model,
             registry_path=self.registry_path,
         )
+        session._ep_meta = getattr(self, "_ep_meta_by_id", {})
+
+        loop = asyncio.get_running_loop()
 
         async def _send_safe(payload: dict[str, Any]) -> None:
             if not ws.closed:
                 await ws.send_str(
                     json.dumps(payload, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o))
                 )
+
+        def _thread_progress(payload: dict[str, Any]) -> None:
+            if not ws.closed:
+                asyncio.run_coroutine_threadsafe(_send_safe(payload), loop)
+
+        async def _slow_step_notice(mode_id: str, delay_s: float = 0.65) -> None:
+            await asyncio.sleep(delay_s)
+            m = METHODS.get(mode_id)
+            label = m.name if m else mode_id
+            await _send_safe({
+                "type": "progress",
+                "phase": "inferring",
+                "mode": mode_id,
+                "message": f"{label} 正在推理下一步决策…",
+            })
 
         async def _loop_runner() -> None:
             last_publish = 0.0
@@ -569,9 +704,13 @@ class CoaPWebServer:
                         async with session.lock:
                             if not session.running or session.done:
                                 continue
-                            due = time.monotonic() - last_publish >= (0.40 if session.fast else 0.10)
-                            frame = await asyncio.to_thread(
-                                session._step_sync, preview=due and not session.fast, batch=5 if session.fast else 1)
+                            due = time.monotonic() - last_publish >= (0.30 if session.fast else 0.035)
+                            notice = asyncio.create_task(_slow_step_notice(session.mode, 0.70))
+                            try:
+                                frame = await asyncio.to_thread(
+                                    session._step_sync, preview=due and not session.fast, batch=12 if session.fast else 1)
+                            finally:
+                                notice.cancel()
                             if due or frame["done"]:
                                 await _send_safe(frame)
                                 last_publish = time.monotonic()
@@ -596,11 +735,21 @@ class CoaPWebServer:
                 action = cmd.get("cmd")
                 if action == "load":
                     session.running = False
+                    mode_req = str(cmd.get("mode", session.mode))
+                    ep_req = str(cmd.get("episode_id", session.episode_id))
+                    m_meta = METHODS.get(mode_req)
+                    await _send_safe({
+                        "type": "progress",
+                        "phase": "loading",
+                        "mode": mode_req,
+                        "episode_id": ep_req,
+                        "message": f"正在准备加载 {m_meta.name if m_meta else mode_req} · {ep_req}…",
+                    })
                     async with session.lock:
-                        session.episode_id = str(cmd.get("episode_id", session.episode_id))
+                        session.episode_id = ep_req
                         session.robot_id = str(cmd.get("robot_id", session.robot_id))
                         try:
-                            mode = str(cmd.get("mode", session.mode))
+                            mode = mode_req
                             if mode not in METHODS:
                                 raise ValueError("未知导航方法")
                             session.mode = mode
@@ -613,23 +762,30 @@ class CoaPWebServer:
                             session.fast = bool(cmd.get("fast", False))
                             session.show_depth = bool(cmd.get("show_depth", session.show_depth))
                             session.show_arrows = bool(cmd.get("show_arrows", session.show_arrows))
+                            session.clock_mode = "realtime" if cmd.get("clock_mode") == "realtime" else "step-locked"
+                            session.exact_pose = bool(cmd.get("exact_pose", True))
+                            session.terminate_on_critical = bool(cmd.get("terminate_on_critical", False))
                             session.options = {"instruction": str(cmd.get("instruction", ""))[:2000],
                                                "goal_images": cmd.get("goal_images", []),
                                                "shield": bool(cmd.get("shield", False)),
-                                               "video": bool(cmd.get("video", False)) and session.use_render}
-                            frame = await asyncio.to_thread(session._open_env_sync)
+                                               "video": bool(cmd.get("video", False)) and session.use_render,
+                                               "clock_mode": session.clock_mode,
+                                               "exact_pose": session.exact_pose,
+                                               "terminate_on_critical": session.terminate_on_critical}
+                            frame = await asyncio.to_thread(session._open_env_sync, _thread_progress)
                             session.running = bool(cmd.get("auto_start")) and METHODS[mode].kind == "drive"
                             frame["running"] = session.running
                             await _send_safe(frame)
                         except Exception as exc:
-                            await _send_safe({"type": "error", "message": f"Load failed: {exc}"})
+                            await _send_safe({"type": "error", "message": f"加载失败：{exc}"})
                 elif action == "start":
                     async with session.lock:
                         try:
                             if METHODS[session.mode].kind != "drive":
                                 raise ValueError("请选择可运行闭环的导航方法")
                             if session.last_frame is None:
-                                await _send_safe(await asyncio.to_thread(session._open_env_sync))
+                                await _send_safe({"type": "progress", "phase": "loading", "message": "正在初始化场景与策略…"})
+                                await _send_safe(await asyncio.to_thread(session._open_env_sync, _thread_progress))
                             if not session.done:
                                 session.running = True
                                 await _send_safe({"type": "state", "running": True})
@@ -648,12 +804,19 @@ class CoaPWebServer:
                                 await _send_safe({"type": "error", "message": str(exc)})
                 elif action == "step":
                     session.running = False
+                    m_meta = METHODS.get(session.mode)
+                    await _send_safe({
+                        "type": "progress",
+                        "phase": "step",
+                        "mode": session.mode,
+                        "message": f"正在执行单步推理 ({m_meta.name if m_meta else session.mode})…",
+                    })
                     async with session.lock:
                         try:
                             frame = await asyncio.to_thread(session._step_sync)
                             await _send_safe(frame)
                         except Exception as exc:
-                            await _send_safe({"type": "error", "message": str(exc)})
+                            await _send_safe({"type": "error", "message": f"单步推理失败：{exc}"})
                 elif action == "set_mode":
                     mode = cmd.get("mode", "code-only")
                     if mode in COAP_MODES and session.mode in COAP_MODES:
@@ -663,9 +826,16 @@ class CoaPWebServer:
                             await _send_safe({"type": "state", "mode": session.mode})
                 elif action == "inspect":
                     if session.mode == "roam" and session.baseline is not None and session.last_frame:
+                        await _send_safe({
+                            "type": "progress",
+                            "phase": "inspect",
+                            "mode": "roam",
+                            "message": "正在启动 ROAM 语义分析（VLM 标签 + SAN 稠密地图）…",
+                        })
                         async with session.lock:
                             try:
-                                frame = await asyncio.to_thread(session.baseline.call, "inspect")
+                                frame = await asyncio.to_thread(
+                                    session.baseline.call, "inspect", on_progress=_thread_progress)
                                 await _send_safe(session._save_frame(frame))
                             except Exception as exc:
                                 await _send_safe({"type": "error", "message": f"语义检查失败：{exc}"})
@@ -713,7 +883,14 @@ class CoaPWebServer:
         return ws
 
     def build_app(self) -> web.Application:
-        app = web.Application()
+        @web.middleware
+        async def no_cache_assets(request: web.Request, handler):
+            resp = await handler(request)
+            if request.path == "/" or request.path.startswith("/studio-assets/"):
+                resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+            return resp
+
+        app = web.Application(middlewares=[no_cache_assets])
         app.router.add_get("/", self.handle_index)
         app.router.add_static("/studio-assets", STATIC_DIR)
         app.router.add_get("/api/episodes", self.handle_episodes)
@@ -727,8 +904,12 @@ class CoaPWebServer:
         return app
 
     def run(self) -> None:
+        # Bind both IPv4 & IPv6 when host is 0.0.0.0 so localhost / [::1] / SSH / VS Code forwarding all work!
+        bind_host: Any = self.host
+        if self.host == "0.0.0.0":
+            bind_host = ["0.0.0.0", "::"]
         print(
-            f"[CoaP Studio] Serving http://{self.host}:{self.port}/ "
+            f"[CoaP Studio] Serving http://{self.host}:{self.port}/ (dual-stack={isinstance(bind_host, list)}) "
             f"(UE5={self.render_endpoint or 'none'}, vLLM={self.vlm_url})",
             flush=True,
         )
@@ -739,7 +920,11 @@ class CoaPWebServer:
                 daemon=True,
                 name="gdino-warmup",
             ).start()
-        web.run_app(self.build_app(), host=self.host, port=self.port, print=None)
+        try:
+            web.run_app(self.build_app(), host=bind_host, port=self.port, print=None)
+        except OSError:
+            # Fallback to single-stack if IPv6 is disabled on the host kernel
+            web.run_app(self.build_app(), host=self.host, port=self.port, print=None)
 
 
 def main() -> None:

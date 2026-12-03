@@ -80,7 +80,7 @@ class SafetyShield:
             triggered = True
             reason = sector_closing_reason
 
-        # 0b. Rear-bumper safety guard when reversing (prevents backing into rear walls/pedestrians!)
+        # 0b. Rear-bumper safety guard when reversing (properly subtracts front LiDAR +0.35m offset!)
         if throttle < 0.0 and not brake:
             rear_blocked = False
             rear_reason = ""
@@ -88,19 +88,20 @@ class SafetyShield:
                 ranges = world.raw_lidar_ranges
                 n = len(ranges)
                 angles = world.raw_lidar_angle_min + np.arange(n, dtype=np.float32) * world.raw_lidar_angle_step
-                ok = (np.abs(angles) >= math.radians(112.0)) & np.isfinite(ranges) & (ranges > 0.12)
+                ok = (np.abs(angles) >= math.radians(102.0)) & np.isfinite(ranges) & (ranges > 0.12)
                 if np.any(ok):
                     rr = ranges[ok]
                     aa = angles[ok]
-                    in_rear = (np.abs(rr * np.sin(aa)) <= ego.robot_radius + 0.08) & (-(rr * np.cos(aa)) > 0.08)
+                    back_center = -(rr * np.cos(aa)) - 0.35
+                    in_rear = (np.abs(rr * np.sin(aa)) <= ego.robot_radius + 0.18) & (back_center > 0.05)
                     if np.any(in_rear):
-                        r_rear = float(np.min(rr[in_rear]))
-                        if r_rear < 0.42:
+                        r_bumper = float(np.min(back_center[in_rear])) - ego.robot_radius
+                        if r_bumper < 0.48:
                             rear_blocked = True
-                            rear_reason = f"HARD_REAR_LIDAR_STOP(r={r_rear:.2f}m)"
+                            rear_reason = f"HARD_REAR_LIDAR_STOP(clear={r_bumper:.2f}m)"
             if not rear_blocked:
                 for ag in world.agents:
-                    if ag.rel_forward < -0.10 and abs(ag.rel_left) < ego.robot_radius + ag.radius + 0.30 and ag.surface_dist_m < 0.55:
+                    if ag.rel_forward < 0.15 and abs(ag.rel_left) < ego.robot_radius + ag.radius + 0.65 and ag.surface_dist_m < 0.95:
                         rear_blocked = True
                         rear_reason = f"HARD_REAR_AGENT_STOP(id={ag.track_id},d={ag.surface_dist_m:.2f}m)"
                         break
@@ -154,13 +155,23 @@ class SafetyShield:
                     slow_dist = stop_dist + 1.15
                     if min_fwd < stop_dist or (min_dego < ego.robot_radius + 0.16 and min_fwd < 0.32):
                         throttle = 0.0
-                        brake = True
                         triggered = True
                         reason = f"HARD_LIDAR_STOP(f={min_fwd:.2f}m,d={min_dego:.2f}m)"
-                        if world.road.left_clear_m > world.road.right_clear_m + 0.15:
-                            turn = float(np.clip(turn - 0.35, -1.0, 1.0))
-                        elif world.road.right_clear_m > world.road.left_clear_m + 0.15:
-                            turn = float(np.clip(turn + 0.35, -1.0, 1.0))
+                        # When already nearly stopped before a STATIC obstacle (no close human), release wheel lock
+                        # (`brake=False`) and pivot smoothly toward the wider front cone so the robot never freezes!
+                        human_close = any(a.agent_type in ("PED", "BIKE") and a.dist_m < 1.35 for a in world.agents)
+                        if abs(ego.speed) < 0.12 and not human_close:
+                            brake = False
+                            go_left = (world.road.front_left_clear_m + 0.4 * world.road.left_clear_m) >= (
+                                world.road.front_right_clear_m + 0.4 * world.road.right_clear_m
+                            )
+                            turn = -0.68 if go_left else 0.68
+                        else:
+                            brake = True
+                            if world.road.left_clear_m > world.road.right_clear_m + 0.15:
+                                turn = float(np.clip(turn - 0.35, -1.0, 1.0))
+                            elif world.road.right_clear_m > world.road.left_clear_m + 0.15:
+                                turn = float(np.clip(turn + 0.35, -1.0, 1.0))
                     elif min_fwd < slow_dist:
                         frac = max(0.14, (min_fwd - stop_dist) / max(0.1, slow_dist - stop_dist))
                         throttle = min(throttle, throttle * frac)
@@ -182,23 +193,37 @@ class SafetyShield:
                     frac = max(0.12, (min_d_fwd - stop_d) / max(0.1, slow_d - stop_d))
                     throttle = min(throttle, throttle * frac)
 
-        # 2. Imminent dynamic agent TTC emergency brake (earlier margins + cyclist protection!)
+        # 2. Imminent dynamic agent TTC emergency brake (stricter cyclist & vehicle protection + safe bypass!)
         if throttle > 0.0 and not brake:
             for ag in world.agents:
-                is_fast = ag.agent_type in ("BIKE", "VEH")
-                lat_pad = 0.50 if is_fast else 0.42
-                surf_cut = 0.74 if is_fast else 0.62
-                ttc_cut = 1.75 if is_fast else max(self.ttc_brake_s, 1.45)
-                dist_cut = 4.2 if is_fast else 3.4
-                # If stalled >2.6s beside a stationary flank pedestrian (>0.42m surface), allow slow crawl bypass
-                if ego.stuck_duration_s > 2.6 and ag.speed < 0.22 and ag.surface_dist_m > 0.42 and abs(ag.rel_left) > 0.48:
+                if ag.agent_type == "VEH":
+                    lat_pad, surf_cut, ttc_cut, dist_cut = 0.65, 1.05, 2.30, 7.5
+                elif ag.agent_type == "BIKE":
+                    lat_pad, surf_cut, ttc_cut, dist_cut = 0.58, 0.88, 2.15, 6.2
+                else:
+                    lat_pad, surf_cut, ttc_cut, dist_cut = 0.44, 0.66, max(self.ttc_brake_s, 1.50), 3.6
+                # Only allow slow crawl bypass past a strictly STATIONARY FLANKING pedestrian (>0.72m surface, >0.76m lateral);
+                # NEVER bypass for moving pedestrians, bikes, vehicles, or anyone near the bumper!
+                if (
+                    ego.stuck_duration_s > 2.6
+                    and ag.agent_type == "PED"
+                    and ag.speed < 0.12
+                    and ag.surface_dist_m > 0.72
+                    and abs(ag.rel_left) > 0.76
+                ):
                     continue
                 if ag.rel_forward > -0.02 and abs(ag.rel_left) < ego.robot_radius + ag.radius + lat_pad:
+                    # For an oncoming fast BIKE at 1.4..5.5m while we are actively sidestepping away (|turn| > 0.18),
+                    # DO NOT freeze dead still in the cyclist's lane — let the robot finish sidestepping out of its path!
+                    if ag.agent_type == "BIKE" and ag.surface_dist_m > 1.25 and abs(turn) > 0.18:
+                        evading_away = (ag.rel_left >= 0.0 and turn > 0.18) or (ag.rel_left < 0.0 and turn < -0.18)
+                        if evading_away:
+                            continue
                     if ag.surface_dist_m < surf_cut or (ag.ttc_s < ttc_cut and ag.dist_m < dist_cut):
                         throttle = 0.0
                         brake = True
                         triggered = True
-                        reason = f"HARD_TTC_STOP(id={ag.track_id},ttc={ag.ttc_s:.2f}s,d={ag.surface_dist_m:.2f}m)"
+                        reason = f"HARD_TTC_STOP(id={ag.track_id},t={ag.agent_type},ttc={ag.ttc_s:.2f}s,d={ag.surface_dist_m:.2f}m)"
                         break
 
         # 2b. Independent Visual PED/BIKE Near-Field Guard (protects even before Kalman tracker locks!)

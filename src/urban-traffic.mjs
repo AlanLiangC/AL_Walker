@@ -235,6 +235,19 @@ export function urbanTraffic(layout,episode,scenario,seed,phase,route) {
       ...crossingStreams(layout,route,scenario.streams??0,rand)];
   const encounter=encounterTracks(layout,route,scenario);
   tracks.push(...encounter.tracks);
+  // Ensure medium/hard/extreme non-social episodes also have realistic on-route dynamic pedestrians
+  // so policies cannot ace tasks by blindly following an empty sidewalk.
+  if (!scenario.social && ['medium','hard','extreme'].includes(episode.difficulty)) {
+    const ambientKinds=['head-on','overtake','bottleneck','sidewalk-detour','group'];
+    const pickKind=ambientKinds[(seed>>>3)%ambientKinds.length];
+    const ambient=encounterTracks(layout,route,{social:true,encounter:pickKind});
+    const startPt=route.points[0];
+    for (const tr of ambient.tracks) {
+      const p0=tr.segments?.[0]?.from;
+      if (p0 && distance(p0,startPt)<5.5) continue;
+      tracks.push({...tr,id:'ambient-'+tr.id});
+    }
+  }
   const indexes=new Map(tracks.map((track,i)=>[track.id,i]));
   const base={
     ...(scenario.social?{socialEncounter:encounter.placement}:{}),
