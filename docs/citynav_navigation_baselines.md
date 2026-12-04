@@ -1,6 +1,6 @@
 # CityNav 导航基线与全策略技术参考
 
-本文档说明 AL_Walker / CityNav 测评平台已接入的 **20 项导航方法**（2 项 CoaP + 16 项外部闭环基线 + 1 项语义检查组件 + 1 项待发布研究跟踪），覆盖每个策略的**精确输入、输出、导航原理**、**仿真时钟模式**、**评测加速机制**、**CLI / Web Studio 运行方式**与**实测验收记录**。
+本文档说明 AL_Walker / CityNav 测评平台已接入的 **23 项导航方法**（2 项 CoaP + 4 项经典控制 + 6 项点目标神经策略 + 3 项图像目标 + 3 项通用本地 vLLM Agent-as-Policy 范式 + 3 项 VLA/工具智能体 + 1 项语义检查组件 + 1 项待发布研究跟踪），覆盖每个策略的**精确输入、输出、导航原理**、**6 维度评测指标与 CNI 综合指数**、**多卡高效全量评测脚本**与**实测验收记录**。
 
 ---
 
@@ -98,7 +98,21 @@
 | **ViNT (`vint`)** | 连续前视 RGB 观测历史（4 Hz，`vint.yaml` 规格）+ 有序拓扑参考目标图序列 | 候选参考图距离分数 + Transformer 预测的未来航点路径 → `track_waypoint` | **Visual Navigation Transformer**：以 EfficientNet 编码图像上下文与目标图 token，通过多头自注意力跨帧融合实现更强的跨视角匹配与多转弯拓扑视觉导航。 |
 | **NoMaD (`nomad`)** | 连续前视 RGB 观测历史（4 Hz，`nomad.yaml` 规格）+ 有序拓扑参考目标图序列（含 `input_goal_mask`） | DDPM 条件 1D-UNet 扩散去噪生成的增量动作 `delta` 累和路径 `path` + 距离分数 → `track_waypoint` | **Goal-Masked Diffusion Policy**：在 ViNT 视觉编码基础上引入扩散策略头，能表达分叉路口、绕行行人等多模态动作分布，避免传统回归在障碍物前取均值撞障。 |
 
-### 5. 语言指令与多模态工具智能体基线（3 项）
+### 5. 本地 vLLM Agent-as-Policy 统一框架（3 项，`nav_baselines/vlm_agent.py`）
+
+为公平评测任意本地部署的开源多模态大模型（VLM）与纯文本推理大模型（LLM）作为“Agent-as-Policy”在城市社交导航基准上的原生能力（零 GT 泄漏，兼容 `<think>...</think>` 思考模型输出与 `--vlm-model auto` 模型名自动探测），平台实现了三种互补范式（均按 `--vlm-interval 0.8s` 低频决策 + 10 Hz 闭环执行，并记录 `vlm_calls`、`parse_ok_rate`、`total_tokens` 与 P95 延迟）：
+
+| 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与对比意义 |
+| --- | --- | --- | --- |
+| **VLM Direct Agent (`vlm-agent`)** | ① LiDAR+Depth 验证的无碰扇形 Set-of-Mark 前视 RGB（标注 `M1..M7` 落脚点）；② Track B 零真值 `256×256` 公开静态 OSM 风格 BEV 图 `public_map_rgb`；③ 6–14 m 远视缺口、动态行人/交规状态与 4 步情景工作记忆 | JSON `{decision: MARK|STOP|YIELD|TURN_LEFT|TURN_RIGHT|BACKUP, mark_id, speed_mps, reason, memory}` → 跟踪对应无碰航点或安全原语 | **直接多模态 Agent-as-Policy**：检验端到端 VLM 直接看图+读静态地图做选点与交规决策的上限 |
+| **VLM-Skill Agent (`vlm-skill-agent`)** | 与 `vlm-agent` 相同的多模态观测（RGB + `public_map_rgb` + 物理状态 + 工作记忆） | JSON 输出高层连续规划参数 `{v_max, lateral_bias, full_stop_hold, yield_wait, reverse_escape, reason}` → 注入 CoaP 同款 `SmoothTrajectoryLatticePlanner` | **与 CoaP 1:1 严格消融对照组**：共享完全相同的底盘感知、光滑轨迹簇与安全护盾，唯一变量是“大模型实时调制参数 vs 纯代码技能库调制参数” |
+| **Text LLM Agent (`llm-agent`)** | 零真值结构化物理感知文本（自车速度/航向、合法街角方位与距离、7 向无碰扇形深度表、6–14 m LiDAR 缺口、最近动态体、视觉信号灯/停牌置信度、4 步记忆） | 同 `vlm-agent` 的 JSON 决策 → 无碰航点跟踪或原语控制 | **纯文本推理大模型赛道**：无需视觉编码器，支持直接评测 `DeepSeek-V4-Flash` / `DeepSeek-R1` / `Qwen3-32B` / `GLM-5` / `Llama-3.3-70B` 等推理模型 |
+
+支持本地 `/inspire/hdd/global_public/public_models/` 全系列权重（可通过 `scripts/run_full_benchmark.sh --vlm-model <alias|path>` 一键自动拉起多卡 TP vLLM 服务）：
+- **多模态 VLM**：`qwen2.5-vl-3b` / `qwen2.5-vl-7b` / `qwen2.5-vl-32b` / `qwen2.5-vl-72b`、`qwen3.6-35b`（`Qwen-3.6-35B-A3B-FP8`）、`qwen3-vl-235b`（`Qwen3-VL-235B-A22B-Instruct-FP8`）、`gemma-3-27b`、`gemma-4-31b`、`kimi-k2.5` / `kimi-k2.6`。
+- **纯文本 LLM（`llm-agent`）**：`deepseek-v4-flash`、`deepseek-v4-pro`、`deepseek-r1`、`qwen3-8b` / `qwen3-14b` / `qwen3-32b` / `qwen3-30b-a3b`、`glm-4.5-air`、`glm-5`、`llama-3.3-70b`。
+
+### 6. 语言指令与多模态工具智能体基线（3 项）
 
 | 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
 | --- | --- | --- | --- |
@@ -106,7 +120,7 @@
 | **VLM 航点 (`vlm-waypoints`)** | 每 `0.8 s` 一帧标注了候选编号圆点的第一视角 RGB、2D LiDAR/Depth 障碍点云（筛选 `-32°..+32°` 可行前向射线）、路线相对方位角 `bearing` | 本地 Qwen-VL 返回结构化 JSON `{"action": id, "summary": ...}` → 选择原地等待/左转/右转或走向对应投影航点 → `track_waypoint` | **VLMnav 式视觉提示选点（Set-of-Mark）**：先用测距过滤无碰候选落脚点并投影编号到 RGB 画面，再让通用 VLM 结合交通规则与路线方向直接“看图选号”，验证零样本交通语义理解能力。 |
 | **NavHarness (`navharness`)** | 英文路线指令、按需通过工具获取的前视 RGB、局部 LiDAR+路线俯视图（`get_map`）、持久化地标文件记忆（`read_file`/`write_file`） | 本地 Qwen 工具调用流（`observe` / `get_map` / `mark` / `step` / `close_task`）；`step` 工具下发 `0.5 s` 离散运动原语（前进/转向）按 10 Hz 推进仿真 | **工具增强型具身导航 Agent**：复用上游 NavHarness 工具桥与文件工作区记忆，让大模型自主决定“看图、查地图、记地标还是走一步”，用于评估长程推理与工具闭环能力。 |
 
-### 6. 语义检查与前沿研究追踪（2 项）
+### 7. 语义检查与前沿研究追踪（2 项）
 
 | 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
 | --- | --- | --- | --- |
@@ -198,6 +212,49 @@ bash scripts/run_roam_semantics.sh \
   --dense-map .eden/baselines/runs/roam-risk.npz
 ```
 
+### 3. 多卡高效全量评测脚本与 6 维度指标体系（推荐）
+
+面向多卡服务器（4 / 8 / 16 卡）的大规模 500-Episode 测试集与 300-Episode 验证集评测，平台提供统一总控脚本 [scripts/run_full_benchmark.sh](../scripts/run_full_benchmark.sh)、场景亲和调度器 [scripts/benchmark_orchestrator.py](../scripts/benchmark_orchestrator.py) 与论文级指标聚合器 [nav_cap/eval/benchmark_metrics.py](../nav_cap/eval/benchmark_metrics.py)：
+
+- **核心高效特性**：
+  1. **显存与 TP 感知的 0 闲置 GPU 拓扑切分**：点目标/图像目标/CoaP 自动在 N 张卡上 1:1 共置 `Render + Policy` 实现线性 N 倍扩展；多模态 VLM 按模型规模自动计算 `TP`（如 7B `TP=1`、32B `TP=2`、72B `TP=4`）并精确按 `TP` 倍数切分 Render 卡与 vLLM 卡（8 卡全满载、0 卡闲置）；纯文本 `llm-agent` 自动将 N 张卡全部部署为 vLLM 副本，搭配最多 64 并发无渲染物理 worker 跑满吞吐。
+  2. **场景亲和分片（Scene-Coherent Sharding）**：按 `map_id / scene` 对 Episode 排序聚类后再分片，大幅减少 CARLA / UE5 关卡重载耗时。
+  3. **进程内权重常驻 + 原子断点续跑**：每个 worker 在同进程内只加载一次神经网络权重并跨集复用，支持 `.done` 原子级断点续跑与 `trap cleanup` 无残留退出。
+
+常用一键命令（支持 `--dry-run` 预检多卡拓扑）：
+
+```bash
+# 1. 预检 8 卡 GPU 拓扑规划（不启动任何进程）
+bash scripts/run_full_benchmark.sh --gpus 8 --method "vlm-agent,vlm-skill-agent" --vlm-model qwen2.5-vl-32b --split test --dry-run
+
+# 2. 8 卡全量跑核心神经基线 + CoaP（500 test 集，自动生成 leaderboard.md + leaderboard.tex）
+bash scripts/run_full_benchmark.sh --gpus 8 --method "coap,flowpilot,citywalker,mbra,s2e-bc,x-navdp,socialnav" \
+  --split test --output .eden/results/full_test_core
+
+# 3. 8 卡全量跑本地 vLLM Agent-as-Policy（自动按 TP=2 拉起 3 组 Qwen2.5-VL-32B + 2 组 Render）
+bash scripts/run_full_benchmark.sh --gpus 8 --method "vlm-agent,vlm-skill-agent" \
+  --vlm-model qwen2.5-vl-32b --split test --output .eden/results/full_test_qwen32b
+
+# 4. 8 卡纯文本推理大模型（8 组 DeepSeek-V4-Flash TP=1 + 无渲染高并发物理 worker）
+bash scripts/run_full_benchmark.sh --gpus 8 --method "llm-agent" \
+  --vlm-model deepseek-v4-flash --split test --output .eden/results/full_test_deepseek_v4
+
+# 5. 复用已在线的 Render/vLLM 服务做快速小规模验证
+bash scripts/run_full_benchmark.sh --gpus 2 --gpu-ids 2,3 --method "dwa,coap,flowpilot,vlm-agent" \
+  --split validation --ids "native-04-s01,boulevard-07-e03" --max-steps 60 \
+  --render-urls http://127.0.0.1:8771 --vlm-urls http://127.0.0.1:8878/v1 \
+  --output .eden/results/mini_verify
+```
+
+**6 维度评测指标体系与综合指数 `CNI`**（`python -m nav_cap.eval.benchmark_metrics --inputs <dirs...> --out-dir <out>` 自动产出 `benchmark_summary.json`、`leaderboard.md` 与 `leaderboard.tex`）：
+1. **任务完成与效率**：安全成功率 `SR%`、抵达率 `ARR%`、路径效率 `SPL`、平均推进度 `Prog%`、终点剩余距离 `NE (m)`；
+2. **安全与交规合规**：安全总分 `Score`、零严重违规率 `ZCR%`、总碰撞率 `CR%`（细分静态/行人/骑行/车辆）、乱穿马路率 `JWR%`、信号/禁行违规率 `SVR%`、超时率 `TOR%`；
+3. **社交礼仪**：个人空间侵入 `PS (person·s)`、近失碰 `NM`、穿插群体 `GCR`、软违规 `SoftV`、舒适度子分 `Comfort`；
+4. **运动质量与抗振荡**：平均绝对加加速度 `Jerk`、前后倒车反复次数 `Rev`、航向抖动翻转 `YawF`、空间重访率 `Revisit%`；
+5. **计算实时性与 Token 成本**：单步平均/P95 延迟 `StepMs / P95Ms`、真实时钟延迟 `DelayTicks`、每集 `VlmCalls` 与 `VlmTokens`、墙钟耗时 `WallS`；
+6. **分层切片与综合指数**：按 `Track A/B/C`、`Native vs Synthetic`、`Easy/Medium/Hard/Extreme` 自动切片，并以有界 `[0, 100]` 综合指数排名：
+   $$\mathrm{CNI} = \mathrm{clip}\bigl(0.35\,\mathrm{SR} + 0.15\,(100\,\mathrm{SPL}) + 0.25\,\mathrm{Score} + 0.15\,\mathrm{ZCR} + 0.10\,\mathrm{Comfort},\; 0,\; 100\bigr)$$
+
 ---
 
 ## 五、实测性能与验收记录
@@ -256,7 +313,17 @@ bash scripts/run_roam_semantics.sh \
 | `x-navdp` (5 Hz RGB-D) | `A: 82.0 (150步, 边界)` vs `C: 82.0 (508步, 边界)` | `A: 82.0 (155步, 路灯)` vs `C: 82.0 (155步, 路灯)` | **0 次乱穿**，UE5 街区深度推理与 Track A 兼容一致 |
 | **`coap` (10 Hz RGB-D+LiDAR)** | **`A: ✅ 到达 (88.0, 796步, 0严重违规)`** vs **`C: ✅ 到达 (88.0, 886步, 0严重违规)`** | **`A: 100.0 (0严重违规)`** vs **`C: 90.0 (0严重违规)`** | **唯一在实景 Track A/C 均达成零严重违规安全到达的策略**，且 Track A U 型走廊更快 |
 
-### 4. 历史整集基线验收存档
+### 5. 2026-12-03 全量 20 项方法 Smoke Test 与多卡流水线端到端验证
+
+1. **全量 20 项方法对应 Track A / B / C 实景 Smoke Test（`native-04-s01`，统一聚合输出见 [benchmark_smoke_all20_report/leaderboard.md](../.eden/results/benchmark_smoke_all20_report/leaderboard.md)）**：
+   - **Track A（经典 + 点目标 + CoaP，11/11 PASS）**：`pure-pursuit`、`dwa`、`orca`、`mppi`、`flowpilot`、`citywalker`、`mbra`、`s2e-bc`、`x-navdp`、`socialnav`、`coap`；
+   - **Track B（Agent-as-Policy + VLA + 工具代理，6/6 PASS）**：`vlm-agent`（`parse_ok=100%`, `6,035 tok`）、`vlm-skill-agent`（`parse_ok=100%`, `6,233 tok`）、`llm-agent`（`parse_ok=100%`, `4,157 tok`）、`vlm-waypoints`、`navharness`、`navgpt3-vla`；
+   - **Track C（ImageGoal + 自动参考图采集，3/3 PASS）**：`capture_goal_images` → `gnm`、`vint`、`nomad`。
+2. **多卡总控脚本端到端小规模闭环验证（`scripts/run_full_benchmark.sh`）**：
+   - 验证了 8 卡 `--dry-run` 自动拓扑规划（`x-navdp` 8×Render+Policy、`Qwen2.5-VL-7B` 4R+4V、`Qwen2.5-VL-32B` 2R+3×TP2、`Qwen2.5-VL-72B` 4R+1×TP4、`DeepSeek-V4-Flash` 8×TP1+48 CPU workers，0 卡闲置）；
+   - 验证了 5 方法 × 2 集（`dwa`, `coap`, `flowpilot`, `vlm-agent`, `vlm-skill-agent` × `native-04-s01`, `boulevard-07-e03`）真实调度、汇总与 `benchmark_summary.json` / `leaderboard.md` / `leaderboard.tex` 一键产出（`.eden/results/pipeline_e2e_verify/report/`）。
+
+### 6. 历史整集基线验收存档
 
 - 原生渲染 `native-02-e02`（普通 GPS/IMU、严规即停、护盾关闭）五项点目标基线整集记录见 [deploy-20261202/results.json](../.eden/baselines/deploy-20261202/results.json)（MBRA 34.55 s 到达、安全分 100、SPL 0.9538；其余 4 项分别在 7.2–20.3 s 触碰场景边界或行人）。
 - 2026 推荐七项方法接入范围、轨迹与视频索引见 [rollout-20261202/results.json](../.eden/baselines/rollout-20261202/results.json)。

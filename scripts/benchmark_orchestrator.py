@@ -1,0 +1,514 @@
+"""High-Efficiency Multi-GPU / Multi-Worker Benchmark Orchestrator for CityNav v5 (Track A/B/C).
+
+Features:
+  - Supports ALL 19+ methods: CoaP (`coap`, `coap-headless`, `coap-rare-vlm`),
+    Classic (`pure-pursuit`, `dwa`, `orca`, `mppi`),
+    Point-Goal (`flowpilot`, `citywalker`, `mbra`, `s2e-bc`, `x-navdp`, `socialnav`),
+    Image-Goal (`gnm`, `vint`, `nomad` with auto goal-image capture),
+    VLA / Agent-as-Policy (`vlm-agent`, `vlm-skill-agent`, `llm-agent`, `vlm-waypoints`, `navgpt3-vla`, `navharness`).
+  - Persistent in-process model weights across episodes per worker (zero repeated checkpoint reload!).
+  - Scene-grouped / backend-sorted sharding to minimize CARLA native map reloads.
+  - Atomic per-episode resume (`--resume`) and automatic unified leaderboard generation via
+    `nav_cap.eval.benchmark_metrics`.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from nav_cap.eval.benchmark_metrics import (
+    build_full_report,
+    load_manifest_catalog,
+    load_records_from_path,
+    render_latex_leaderboard,
+    render_markdown_leaderboard,
+)
+
+
+HEADLESS_METHODS = {"pure-pursuit", "dwa", "orca", "mppi", "coap-headless", "llm-agent"}
+VLM_METHODS = {"vlm-agent", "vlm-skill-agent", "llm-agent", "vlm-waypoints", "navharness", "coap-rare-vlm"}
+COAP_METHODS = {"coap", "coap-headless", "coap-rare-vlm"}
+IMAGE_GOAL_METHODS = {"gnm", "vint", "nomad"}
+
+# Canonical per-method control ticks (20 Hz / ticks) & recommended default track
+METHOD_DEFAULTS: dict[str, dict[str, Any]] = {
+    "coap":            {"ticks": 2, "default_track": "auto",    "needs_render": True,  "needs_gpu": True},
+    "coap-headless":   {"ticks": 2, "default_track": "auto",    "needs_render": False, "needs_gpu": False},
+    "coap-rare-vlm":   {"ticks": 2, "default_track": "auto",    "needs_render": True,  "needs_gpu": True},
+    "pure-pursuit":    {"ticks": 2, "default_track": "auto",    "needs_render": False, "needs_gpu": False},
+    "dwa":             {"ticks": 2, "default_track": "auto",    "needs_render": False, "needs_gpu": False},
+    "orca":            {"ticks": 2, "default_track": "auto",    "needs_render": False, "needs_gpu": False},
+    "mppi":            {"ticks": 2, "default_track": "auto",    "needs_render": False, "needs_gpu": False},
+    "flowpilot":       {"ticks": 1, "default_track": "track-a", "needs_render": True,  "needs_gpu": True},
+    "citywalker":      {"ticks": 4, "default_track": "track-a", "needs_render": True,  "needs_gpu": True},
+    "mbra":            {"ticks": 4, "default_track": "track-a", "needs_render": True,  "needs_gpu": True},
+    "s2e-bc":          {"ticks": 4, "default_track": "track-a", "needs_render": True,  "needs_gpu": True},
+    "x-navdp":         {"ticks": 2, "default_track": "track-a", "needs_render": True,  "needs_gpu": True},
+    "socialnav":       {"ticks": 4, "default_track": "track-a", "needs_render": True,  "needs_gpu": True},
+    "navgpt3-vla":     {"ticks": 4, "default_track": "track-b", "needs_render": True,  "needs_gpu": True},
+    "gnm":             {"ticks": 5, "default_track": "track-c", "needs_render": True,  "needs_gpu": True},
+    "vint":            {"ticks": 5, "default_track": "track-c", "needs_render": True,  "needs_gpu": True},
+    "nomad":           {"ticks": 5, "default_track": "track-c", "needs_render": True,  "needs_gpu": True},
+    "vlm-agent":       {"ticks": 2, "default_track": "auto",    "needs_render": True,  "needs_gpu": False},
+    "vlm-skill-agent": {"ticks": 2, "default_track": "auto",    "needs_render": True,  "needs_gpu": False},
+    "llm-agent":       {"ticks": 2, "default_track": "auto",    "needs_render": False, "needs_gpu": False},
+    "vlm-waypoints":   {"ticks": 2, "default_track": "auto",    "needs_render": True,  "needs_gpu": False},
+    "navharness":      {"ticks": 2, "default_track": "auto",    "needs_render": True,  "needs_gpu": False},
+}
+
+
+def select_episodes(split: str, ids_csv: str, limit: int, backend: str) -> list[dict[str, Any]]:
+    manifest = json.loads((ROOT / "benchmark" / "episodes.json").read_text(encoding="utf-8"))
+    if ids_csv:
+        want = [x.strip() for x in ids_csv.split(",") if x.strip()]
+        cat = {e["id"]: e for k in ("episodes", "challenges", "socialEpisodes") for e in manifest.get(k, [])}
+        eps = [cat[i] for i in want if i in cat]
+    else:
+        eps = [e for e in manifest["episodes"] if e.get("split") == split]
+    if backend != "all":
+        eps = [e for e in eps if e.get("backend") == backend]
+    if limit > 0:
+        eps = eps[:limit]
+    # Group by (backend, sceneId) so CARLA native map reloads are minimized!
+    eps.sort(key=lambda e: (0 if e.get("backend") == "native" else 1, e.get("sceneId", ""), e["id"]))
+    return eps
+
+
+def partition_episodes_scene_aware(eps: list[dict[str, Any]], n_shards: int) -> list[list[dict[str, Any]]]:
+    """Balanced scene-coherent sharding: keeps same CARLA map together to minimize map reloads."""
+    if n_shards <= 1:
+        return [eps]
+    by_scene: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in eps:
+        key = f"{e.get('backend','syn')}::{e.get('sceneId','')}" if e.get("backend") == "native" else f"syn::{e.get('family','')}"
+        by_scene[key].append(e)
+    groups = sorted(by_scene.values(), key=lambda g: -len(g))
+    shards: list[list[dict[str, Any]]] = [[] for _ in range(n_shards)]
+    # Greedy bin-packing for balanced shard sizes while keeping native maps intact where possible
+    for grp in groups:
+        if len(grp) > max(4, len(eps) // n_shards + 4):
+            # Split very large scene groups across least-loaded shards
+            chunk_sz = max(1, (len(grp) + n_shards - 1) // n_shards)
+            for i in range(0, len(grp), chunk_sz):
+                idx = min(range(n_shards), key=lambda s: len(shards[s]))
+                shards[idx].extend(grp[i : i + chunk_sz])
+        else:
+            idx = min(range(n_shards), key=lambda s: len(shards[s]))
+            shards[idx].extend(grp)
+    return [s for s in shards if s]
+
+
+def _run_coap_episode(
+    ep: dict[str, Any],
+    out_dir: Path,
+    *,
+    method: str,
+    robot: str,
+    endpoint: str | None,
+    vlm_url: str | None,
+    vlm_model: str,
+    ticks: int,
+    track: str,
+    max_steps: int,
+    exact_pose: bool,
+    vision_gpu: int,
+    agent_cache: dict[str, Any],
+) -> dict[str, Any]:
+    os.environ["COAP_VISION_GPU"] = str(vision_gpu)
+    from nav_cap.adapters.citynav_adapter import DEFAULT_SENSOR_SUITE, CityNavPhysicalAdapter
+    from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
+    from nav_cap.eval.metrics import EpisodeResult
+
+    eid = ep["id"]
+    ep_dir = out_dir / eid
+    done_flag = ep_dir / ".done"
+    if done_flag.is_file() and (ep_dir / "result.json").is_file():
+        return {"episode_id": eid, "skipped": True}
+
+    if "agent" not in agent_cache:
+        mode_str = "code+rare-vlm" if method == "coap-rare-vlm" else "code-only"
+        ag = CodeOnlyPolicyAgent(mode=mode_str)
+        if endpoint is None or method == "coap-headless":
+            ag.perception.vision_skill.enabled = False
+        else:
+            ag.perception.vision_skill.async_mode = False
+        if mode_str == "code+rare-vlm" and vlm_url:
+            ag.perception.vlm_oracle.base_url = vlm_url.rstrip("/")
+            ag.perception.vlm_oracle.model = vlm_model
+        agent_cache["agent"] = ag
+    agent = agent_cache["agent"]
+    agent.reset()
+
+    if exact_pose:
+        sensors = [dict(s) for s in DEFAULT_SENSOR_SUITE]
+    else:
+        sensors = [
+            dict(s) if s["type"] not in {"imu", "gps"} else {"id": s["id"], "type": s["type"]}
+            for s in DEFAULT_SENSOR_SUITE
+        ]
+
+    track_override = None if track == "auto" else track
+    render_method = "city-native" if ep.get("backend") == "native" else "city-ue"
+    t0 = time.perf_counter()
+    times_ms: list[float] = []
+    path_len = 0.0
+    prev_xy = None
+    reversals = yaw_flips = 0
+    prev_thr = prev_trn = 0
+    cells: Counter[tuple[int, int]] = Counter()
+    last_rem = float(ep.get("length", 50.0))
+
+    with CityNavPhysicalAdapter(
+        episode=eid,
+        robot=robot,
+        endpoint=None if method == "coap-headless" else endpoint,
+        method=render_method,
+        ticks=ticks,
+        sensors=sensors,
+        terminate_on_critical=True,
+        native_sensors=bool(endpoint and method != "coap-headless"),
+        eval_track=track_override,
+    ) as env:
+        obs, info = env.reset(seed=ep["seed"])
+        route_len = float(ep.get("length", 50.0))
+        done = False
+        for _ in range(max_steps):
+            ts = time.perf_counter()
+            act = agent.act(obs, blocking_vlm=False)
+            times_ms.append((time.perf_counter() - ts) * 1000.0)
+            w = getattr(agent, "_last_world", None)
+            if w is not None:
+                xy = (w.ego.x, w.ego.z)
+                if prev_xy is not None:
+                    path_len += float(((xy[0] - prev_xy[0]) ** 2 + (xy[1] - prev_xy[1]) ** 2) ** 0.5)
+                prev_xy = xy
+                last_rem = float(w.goal.remaining_route_m)
+                cells[(int(round(xy[0] / 0.5)), int(round(xy[1] / 0.5)))] += 1
+            thr_s = 1 if act.throttle > 0.05 else (-1 if act.throttle < -0.05 else 0)
+            if thr_s and prev_thr and thr_s != prev_thr:
+                reversals += 1
+            if thr_s:
+                prev_thr = thr_s
+            trn_s = 1 if act.turn > 0.25 else (-1 if act.turn < -0.25 else 0)
+            if trn_s and prev_trn and trn_s != prev_trn:
+                yaw_flips += 1
+            if trn_s:
+                prev_trn = trn_s
+            obs, _, term, trunc, info = env.step(act.throttle, act.turn, act.brake)
+            done = term or trunc or info.get("status") != "running"
+            if done:
+                break
+        tele = agent.telemetry(include_arrows=False)
+
+    events = info.get("events", [])
+    social = info.get("social", {})
+    crit_n = sum(bool(e.get("critical")) for e in events)
+    success = (info.get("status") == "success") and (crit_n == 0)
+    reason = info.get("reason") or info.get("trainingTermination") or "step-limit"
+    revisit_pct = round(sum(v - 1 for v in cells.values() if v > 8) / max(1, len(times_ms)) * 100.0, 2)
+    progress = round(max(0.0, min(1.0, 1.0 - last_rem / max(1.0, route_len))), 4)
+    vlm_calls = int((tele.get("vlm") or {}).get("vlm_calls", 0))
+
+    res = EpisodeResult(
+        episode_id=eid,
+        robot_id=robot,
+        mode=method,
+        status=str(info.get("status", "failed")),
+        reason=str(reason),
+        success=success,
+        score=float(info.get("score", 0.0)),
+        sim_time_s=float(info.get("simTick", 0)) * 0.05,
+        steps=len(times_ms),
+        spl=round(route_len / max(route_len, path_len, 1e-6), 4) if success else 0.0,
+        critical_violations=crit_n,
+        violation_counts=dict(Counter(e["code"] for e in events)),
+        personal_space_ps=float(social.get("personalSpacePersonSeconds", 0.0)),
+        group_intrusions=int(social.get("groupIntrusions", 0)),
+        near_misses=int(social.get("nearMisses", 0)),
+        pedestrian_contacts=int(social.get("pedestrianContacts", 0)),
+        min_clearance_m=social.get("minimumSurfaceClearance"),
+        min_ttc_s=social.get("minimumTtc"),
+        mean_abs_accel=float(social.get("meanAbsoluteAcceleration", 0.0)),
+        mean_abs_jerk=float(social.get("meanAbsoluteJerk", 0.0)),
+        mean_step_ms=round(sum(times_ms) / max(1, len(times_ms)), 2),
+        p95_step_ms=round(sorted(times_ms)[int(0.95 * (len(times_ms) - 1))], 2) if times_ms else 0.0,
+        vlm_calls=vlm_calls,
+        vlm_call_rate_pct=round(100.0 * vlm_calls / max(1, len(times_ms)), 3),
+    )
+    ep_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "result": res.to_dict(),
+        "seed": ep["seed"],
+        "eval_track": obs.eval_track,
+        "guidance_level": obs.guidance_level,
+        "corridor_width_m": obs.corridor_width_m,
+        "route_length_m": round(route_len, 2),
+        "remaining_m": round(last_rem, 2),
+        "progress": progress,
+        "path_length_m": round(path_len, 2),
+        "reversals": reversals,
+        "yaw_flips": yaw_flips,
+        "revisit_pct": revisit_pct,
+        "wall_s": round(time.perf_counter() - t0, 2),
+        "completed": done,
+        "events": events,
+    }
+    tmp = ep_dir / "result.json.tmp"
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(ep_dir / "result.json")
+    done_flag.write_text("ok\n", encoding="utf-8")
+    return {"episode_id": eid, "success": success, "score": res.score, "reason": reason, "wall_s": payload["wall_s"]}
+
+
+def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Worker process executing one shard of episodes with persistent in-memory model weights."""
+    method = shard_cfg["method"]
+    eps = shard_cfg["episodes"]
+    out_dir = Path(shard_cfg["out_dir"])
+    device = shard_cfg["device"]
+    endpoint = shard_cfg["endpoint"]
+    vlm_url = shard_cfg["vlm_url"]
+    vlm_model = shard_cfg["vlm_model"]
+    vlm_interval = shard_cfg["vlm_interval"]
+    robot = shard_cfg["robot"]
+    ticks = shard_cfg["ticks"]
+    track = shard_cfg["track"]
+    clock_mode = shard_cfg["clock_mode"]
+    max_steps = shard_cfg["max_steps"]
+    shield = shard_cfg["shield"]
+    exact_pose = shard_cfg["exact_pose"]
+    vision_gpu = shard_cfg["vision_gpu"]
+    shard_id = shard_cfg["shard_id"]
+
+    results = []
+    if method in COAP_METHODS:
+        cache: dict[str, Any] = {}
+        for idx, ep in enumerate(eps, 1):
+            r = _run_coap_episode(
+                ep, out_dir, method=method, robot=robot, endpoint=endpoint,
+                vlm_url=vlm_url, vlm_model=vlm_model, ticks=ticks, track=track,
+                max_steps=max_steps, exact_pose=exact_pose, vision_gpu=vision_gpu,
+                agent_cache=cache,
+            )
+            results.append(r)
+            if not r.get("skipped"):
+                print(
+                    f"[shard {shard_id:02d} {idx}/{len(eps)}] {method} {ep['id']} -> "
+                    f"{'SUCC' if r['success'] else r['reason']} sc={r['score']:.1f} ({r['wall_s']:.1f}s)",
+                    flush=True,
+                )
+        return results
+
+    if method == "navharness":
+        import requests
+        from nav_baselines.vlm_agent import resolve_served_model
+        with requests.Session() as _s:
+            _s.trust_env = False
+            resolved_m = resolve_served_model(_s, vlm_url, vlm_model)
+        for idx, ep in enumerate(eps, 1):
+            eid = ep["id"]
+            ep_dir = out_dir / eid
+            if (ep_dir / ".done").is_file():
+                results.append({"episode_id": eid, "skipped": True})
+                continue
+            cmd = [
+                "bash", str(ROOT / "scripts" / "run_navharness.sh"),
+                "--episode", eid, "--endpoint", endpoint,
+                "--vlm-url", vlm_url, "--model", resolved_m,
+                "--max-turns", str(min(40, max(8, max_steps // 10))),
+                "--output", str(ep_dir),
+            ]
+            t0 = time.perf_counter()
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            ok = proc.returncode == 0
+            if ok:
+                (ep_dir / ".done").write_text("ok\n", encoding="utf-8")
+            results.append({"episode_id": eid, "ok": ok, "wall_s": round(time.perf_counter() - t0, 1)})
+            print(f"[shard {shard_id:02d} {idx}/{len(eps)}] navharness {eid} ok={ok}", flush=True)
+        return results
+
+    # Standard nav_baselines runner with PERSISTENT GPU-resident policy weights across shard!
+    from nav_baselines.runner import run_episode
+
+    eden_root = Path(os.environ.get("CITYNAV_EDEN_ROOT", ROOT / ".eden"))
+    runtime_dir = eden_root / "baselines"
+    can_reuse = method in {
+        "pure-pursuit", "dwa", "orca", "flowpilot", "citywalker", "mbra", "s2e-bc",
+        "x-navdp", "socialnav", "vlm-agent", "vlm-skill-agent", "llm-agent",
+    }
+    policy_holder: dict[str, Any] = {}
+
+    try:
+        for idx, ep in enumerate(eps, 1):
+            eid = ep["id"]
+            ep_dir = out_dir / eid
+            if (ep_dir / ".done").is_file() and (ep_dir / "result.json").is_file():
+                results.append({"episode_id": eid, "skipped": True})
+                continue
+            if ep_dir.exists():
+                import shutil
+                shutil.rmtree(ep_dir, ignore_errors=True)
+
+            goal_images: list[Path] = []
+            if method in IMAGE_GOAL_METHODS:
+                ref_dir = out_dir / "_goal_refs" / eid
+                if not list(ref_dir.glob("*.jpg")):
+                    ref_dir.mkdir(parents=True, exist_ok=True)
+                    subprocess.run(
+                        ["node", str(ROOT / "nav_baselines" / "capture_goal_images.mjs"), eid, endpoint, str(ref_dir), "5"],
+                        check=True,
+                        capture_output=True,
+                    )
+                goal_images = sorted(ref_dir.glob("*.jpg"))
+
+            ns = argparse.Namespace(
+                policy=method,
+                robot=robot,
+                endpoint=endpoint if METHOD_DEFAULTS[method]["needs_render"] else None,
+                ticks=ticks,
+                seed=ep["seed"],
+                max_steps=max_steps,
+                shield=shield,
+                track=track,
+                clock_mode=clock_mode,
+                exact_pose=exact_pose,
+                record_video=False,
+                runtime=runtime_dir,
+                output=out_dir,
+                vlm_url=vlm_url,
+                vlm_model=vlm_model,
+                vlm_interval=vlm_interval,
+                goal_image=goal_images,
+                instruction=None,
+                device=device,
+            )
+            try:
+                t0 = time.perf_counter()
+                res = run_episode(ns, eid, ep["seed"], ep_dir, policy_holder=policy_holder if can_reuse else None)
+                (ep_dir / ".done").write_text("ok\n", encoding="utf-8")
+                wall_s = round(time.perf_counter() - t0, 1)
+                results.append({"episode_id": eid, "success": res.success, "score": res.score, "reason": res.reason, "wall_s": wall_s})
+                print(
+                    f"[shard {shard_id:02d} {idx}/{len(eps)}] {method} {eid} -> "
+                    f"{'SUCC' if res.success else res.reason} sc={res.score:.1f} stp={res.steps} ({wall_s:.1f}s)",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[shard {shard_id:02d} {idx}/{len(eps)}] ERROR {method} {eid}: {exc}", flush=True)
+                results.append({"episode_id": eid, "error": str(exc)})
+    finally:
+        cached_pol = policy_holder.get("policy")
+        if cached_pol is not None and hasattr(cached_pol, "close"):
+            try:
+                cached_pol.close()
+            except Exception:
+                pass
+    return results
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--method", required=True, choices=sorted(METHOD_DEFAULTS.keys()))
+    ap.add_argument("--split", default="test", choices=("train", "validation", "test"))
+    ap.add_argument("--ids", default="", help="Optional comma-separated explicit episode IDs")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--backend", default="all", choices=("all", "native", "synthetic"))
+    ap.add_argument("--track", default="", help="Override track (auto|track-a|track-b|track-c); empty uses method default")
+    ap.add_argument("--robot", default="go2", choices=("go2", "b2", "g1"))
+    ap.add_argument("--ticks", type=int, default=0, help="0 = canonical method default")
+    ap.add_argument("--max-steps", type=int, default=6000)
+    ap.add_argument("--clock-mode", default="step-locked", choices=("step-locked", "realtime"))
+    ap.add_argument("--shield", action="store_true")
+    ap.add_argument("--no-exact-pose", action="store_true")
+    ap.add_argument("--render-urls", default="", help="Comma-separated render server URLs")
+    ap.add_argument("--devices", default="cpu", help="Comma-separated policy devices (e.g. cuda:0,cuda:1)")
+    ap.add_argument("--vlm-urls", default="", help="Comma-separated local OpenAI-compatible vLLM URLs")
+    ap.add_argument("--vlm-model", default="auto")
+    ap.add_argument("--vlm-interval", type=float, default=0.8)
+    ap.add_argument("--workers", type=int, default=1, help="Total parallel worker shards")
+    ap.add_argument("--output", type=Path, required=True)
+    args = ap.parse_args()
+
+    meta = METHOD_DEFAULTS[args.method]
+    ticks = args.ticks if args.ticks > 0 else meta["ticks"]
+    track = args.track if args.track else meta["default_track"]
+    eps = select_episodes(args.split, args.ids, args.limit, args.backend)
+    if not eps:
+        raise SystemExit("No episodes matched selection!")
+
+    render_urls = [u.strip() for u in args.render_urls.split(",") if u.strip()]
+    devices = [d.strip() for d in args.devices.split(",") if d.strip()] or ["cpu"]
+    vlm_urls = [u.strip() for u in args.vlm_urls.split(",") if u.strip()]
+
+    n_workers = max(1, min(args.workers, len(eps)))
+    shards = partition_episodes_scene_aware(eps, n_workers)
+    args.output.mkdir(parents=True, exist_ok=True)
+
+    print(
+        f"=== Orchestrator: method={args.method} split={args.split} n_eps={len(eps)} "
+        f"track={track} ticks={ticks} workers={len(shards)} devices={devices} ===",
+        flush=True,
+    )
+
+    shard_cfgs = []
+    for i, shard_eps in enumerate(shards):
+        dev = devices[i % len(devices)]
+        v_gpu = int(dev.split(":")[1]) if ":" in dev and dev.startswith("cuda") else 0
+        shard_cfgs.append({
+            "shard_id": i,
+            "method": args.method,
+            "episodes": shard_eps,
+            "out_dir": str(args.output),
+            "device": dev,
+            "vision_gpu": v_gpu,
+            "endpoint": render_urls[i % len(render_urls)] if render_urls else None,
+            "vlm_url": vlm_urls[i % len(vlm_urls)] if vlm_urls else "http://127.0.0.1:8878/v1",
+            "vlm_model": args.vlm_model,
+            "vlm_interval": args.vlm_interval,
+            "robot": args.robot,
+            "ticks": ticks,
+            "track": track,
+            "clock_mode": args.clock_mode,
+            "max_steps": args.max_steps,
+            "shield": args.shield,
+            "exact_pose": not args.no_exact_pose,
+        })
+
+    t0 = time.perf_counter()
+    if len(shard_cfgs) == 1:
+        _run_shard(shard_cfgs[0])
+    else:
+        with ProcessPoolExecutor(max_workers=len(shard_cfgs)) as ex:
+            futs = [ex.submit(_run_shard, cfg) for cfg in shard_cfgs]
+            for f in as_completed(futs):
+                f.result()
+    elapsed = time.perf_counter() - t0
+    print(f"=== Completed {args.method} ({len(eps)} eps) in {elapsed:.1f}s ===", flush=True)
+
+    # Auto-generate per-method unified metrics summary
+    catalog = load_manifest_catalog()
+    grouped = load_records_from_path(args.output, catalog=catalog)
+    report = build_full_report(grouped)
+    rep_dir = args.output / "_report"
+    rep_dir.mkdir(parents=True, exist_ok=True)
+    (rep_dir / "benchmark_summary.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    md = render_markdown_leaderboard(report, title=f"CityNav v5 Benchmark — {args.method} ({args.split})")
+    (rep_dir / "leaderboard.md").write_text(md, encoding="utf-8")
+    (rep_dir / "leaderboard.tex").write_text(render_latex_leaderboard(report), encoding="utf-8")
+    print(md, flush=True)
+
+
+if __name__ == "__main__":
+    main()

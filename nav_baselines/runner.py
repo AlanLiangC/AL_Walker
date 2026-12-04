@@ -24,13 +24,14 @@ from nav_cap.perception.pipeline import PerceptionPipeline
 
 
 IMAGE_GOAL_METHODS = ("gnm", "vint", "nomad")
+VLM_AGENT_METHODS = ("vlm-agent", "vlm-skill-agent", "llm-agent")
 POINT_GOAL_RATES = {
     **{method: model.fps for method, model in POINT_GOAL_MODELS.items()},
     "x-navdp": NAVDP_FPS,
     "socialnav": 1,
     "navgpt3-vla": 1,
 }
-METHODS = ("pure-pursuit", "dwa", "orca", "mppi", "vlm-waypoints", *IMAGE_GOAL_METHODS, *POINT_GOAL_RATES)
+METHODS = ("pure-pursuit", "dwa", "orca", "mppi", "vlm-waypoints", *VLM_AGENT_METHODS, *IMAGE_GOAL_METHODS, *POINT_GOAL_RATES)
 
 
 def build_policy(args, sources, obs, seed):
@@ -46,6 +47,15 @@ def build_policy(args, sources, obs, seed):
         from nav_baselines.vlm import VlmWaypoints
 
         return VlmWaypoints(args.vlm_url, args.vlm_model)
+    if args.policy in VLM_AGENT_METHODS:
+        from nav_baselines.vlm_agent import VlmAgentPolicy
+
+        return VlmAgentPolicy(
+            args.vlm_url,
+            args.vlm_model,
+            mode=args.policy,
+            interval=getattr(args, "vlm_interval", 0.8),
+        )
     if args.policy in POINT_GOAL_MODELS:
         return PointGoalNavigation(args.policy, args.runtime, args.device, obs.step_dt)
     if args.policy == "x-navdp":
@@ -112,7 +122,7 @@ def _policy_sample_period(policy_name: str) -> float:
     return 0.0
 
 
-def run_episode(args, episode, seed, directory):
+def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy_holder=None):
     directory.mkdir(parents=True, exist_ok=False)
     params = load_config()
     params["open_vocab_vision"] = {"enabled": False}
@@ -133,6 +143,12 @@ def run_episode(args, episode, seed, directory):
     path_length = 0.0
     prev_xy = None
     last_action = None
+    reversals = 0
+    yaw_flips = 0
+    prev_thr_sign = 0
+    prev_trn_sign = 0
+    visit_cells: Counter[tuple[int, int]] = Counter()
+    last_rem_m = 0.0
     start = time.perf_counter()
     track_override = getattr(args, "track", "auto")
     if track_override == "auto":
@@ -143,9 +159,17 @@ def run_episode(args, episode, seed, directory):
             sensors=sensors, native_sensors=need_native_sensors, eval_track=track_override,
         ))
         obs, info = env.reset(seed=seed)
-        policy = build_policy(args, args.runtime / "src", obs, seed)
-        if hasattr(policy, "close"):
-            stack.callback(policy.close)
+        cached = policy_holder.get("policy") if isinstance(policy_holder, dict) else preloaded_policy
+        if cached is not None:
+            policy = cached
+            if hasattr(policy, "reset"):
+                policy.reset()
+        else:
+            policy = build_policy(args, args.runtime / "src", obs, seed)
+            if isinstance(policy_holder, dict):
+                policy_holder["policy"] = policy
+            elif hasattr(policy, "close"):
+                stack.callback(policy.close)
         trace = stack.enter_context((directory / "trace.jsonl").open("w", encoding="utf-8"))
         if env.last_rgb_jpeg:
             (directory / "start.jpg").write_bytes(env.last_rgb_jpeg)
@@ -181,6 +205,18 @@ def run_episode(args, episode, seed, directory):
             if prev_xy is not None:
                 path_length += float(np.hypot(xy[0] - prev_xy[0], xy[1] - prev_xy[1]))
             prev_xy = xy
+            last_rem_m = float(world.goal.remaining_route_m)
+            visit_cells[(int(round(xy[0] / 0.5)), int(round(xy[1] / 0.5)))] += 1
+            thr_s = 1 if action.throttle > 0.05 else (-1 if action.throttle < -0.05 else 0)
+            if thr_s != 0 and prev_thr_sign != 0 and thr_s != prev_thr_sign:
+                reversals += 1
+            if thr_s != 0:
+                prev_thr_sign = thr_s
+            trn_s = 1 if action.turn > 0.25 else (-1 if action.turn < -0.25 else 0)
+            if trn_s != 0 and prev_trn_sign != 0 and trn_s != prev_trn_sign:
+                yaw_flips += 1
+            if trn_s != 0:
+                prev_trn_sign = trn_s
             row = {"step": step, "time_s": obs.sim_time, "position_est_xz": xy, "yaw": world.ego.yaw,
                    "remaining_m": world.goal.remaining_route_m, "action": asdict(action),
                    "compute_ms": round(compute_s * 1000, 2), "delay_ticks": step_delay_ticks}
@@ -227,10 +263,15 @@ def run_episode(args, episode, seed, directory):
         mean_step_ms=round(float(np.mean(times_ms)), 2), p95_step_ms=round(float(np.percentile(times_ms, 95)), 2),
         vlm_calls=len(decisions), vlm_call_rate_pct=100 * len(decisions) / len(times_ms),
     )
+    revisit_pct = round(sum(v - 1 for v in visit_cells.values() if v > 8) / max(1, len(times_ms)) * 100.0, 2)
+    progress = round(max(0.0, min(1.0, 1.0 - last_rem_m / max(1.0, length))), 4)
     payload = {
         "result": result.to_dict(), "seed": seed, "shield": args.shield,
         "eval_track": obs.eval_track, "guidance_level": obs.guidance_level,
         "corridor_width_m": obs.corridor_width_m,
+        "route_length_m": round(length, 2), "remaining_m": round(last_rem_m, 2),
+        "progress": progress, "path_length_m": round(path_length, 2),
+        "reversals": reversals, "yaw_flips": yaw_flips, "revisit_pct": revisit_pct,
         "clock_mode": clock_mode, "delay_ticks_total": delay_ticks_total,
         "sensor_profile": (
             "exact RTK GPS/IMU, simulator LiDAR or synchronous CARLA sensors"
@@ -241,8 +282,8 @@ def run_episode(args, episode, seed, directory):
         "completed": done, "events": events, "checkpoint_progress": info.get("checkpointProgress"),
         "goal_images": [str(p) for p in args.goal_image],
     }
-    if args.policy in POINT_GOAL_RATES:
-        payload["point_goal_model"] = policy.metadata
+    if args.policy in POINT_GOAL_RATES or args.policy in VLM_AGENT_METHODS:
+        payload["point_goal_model" if args.policy in POINT_GOAL_RATES else "vlm_agent"] = policy.metadata
     if args.record_video:
         payload["rgb_video"] = "rgb.mp4"
     write_json(directory / "result.json", payload)
@@ -268,8 +309,9 @@ def main():
     eden_root = Path(os.environ.get("CITYNAV_EDEN_ROOT", ROOT / ".eden"))
     parser.add_argument("--runtime", type=Path, default=eden_root / "baselines")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--vlm-url", default="http://127.0.0.1:8000/v1")
-    parser.add_argument("--vlm-model", default="citynav-qwen-vl")
+    parser.add_argument("--vlm-url", default="http://127.0.0.1:8878/v1")
+    parser.add_argument("--vlm-model", default="auto")
+    parser.add_argument("--vlm-interval", type=float, default=0.8, help="Query cadence (seconds) for vlm-agent/vlm-skill-agent/llm-agent")
     parser.add_argument("--goal-image", type=Path, action="append", default=[], help="Ordered ImageGoal references")
     parser.add_argument("--instruction", help="English route instruction for navgpt3-vla")
     parser.add_argument("--device", default="cpu", help="Inference device for learned goal-conditioned policies")
@@ -278,7 +320,7 @@ def main():
         parser.error("--max-steps must be positive and --ticks must be 1–20")
     if args.record_video and not args.endpoint:
         parser.error("--record-video requires a render --endpoint")
-    if args.policy in (*IMAGE_GOAL_METHODS, "vlm-waypoints", *POINT_GOAL_RATES) and not args.endpoint:
+    if args.policy in (*IMAGE_GOAL_METHODS, "vlm-waypoints", "vlm-agent", "vlm-skill-agent", *POINT_GOAL_RATES) and not args.endpoint:
         parser.error("This policy requires a render --endpoint")
     if args.policy in IMAGE_GOAL_METHODS and not args.goal_image:
         parser.error("An ImageGoal policy requires at least one --goal-image")

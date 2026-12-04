@@ -194,21 +194,24 @@ export PYTHONPATH="$CITYNAV_EDEN_ROOT/social/python:$PYTHONPATH:."
 "$EDEN_PY" -m unittest tests/test_nav_cap_core.py tests/test_web_studio.py -v
 ```
 
-### 5. 运行外部导航基线
+### 5. 全量多卡高效评测与 Agent-as-Policy（本地 vLLM 权重）
 
-使用上面的原生渲染服务批量运行点目标模型，每个 Episode 保存结果、轨迹和第一视角 MP4。完整推荐清单及各方法的实际部署状态见 [2026 年推荐方法](docs/citynav_navigation_baselines.md#2026-年推荐的七种方法)。
+平台现已支持 **20+ 项闭环导航方法**（CoaP、经典控制、2025–2026 点目标/图像目标/VLA、以及面向本地开源 vLLM 权重的 **`vlm-agent` / `vlm-skill-agent` / `llm-agent`** 三种 Agent-as-Policy 范式），并内置 **6 维度评测指标与 `CNI` 综合排行榜生成器**（`nav_cap/eval/benchmark_metrics.py`）和 **多卡自动调度全量评测脚本**（`scripts/run_full_benchmark.sh`）：
 
 ```bash
-bash scripts/install_recent_nav_baselines.sh --cuda --x-navdp
-bash scripts/run_recent_nav_baselines.sh --x-navdp --episodes native-02-e02 \
-  --worker http://127.0.0.1:8771,cuda:0 --output .eden/baselines/runs/commute
+# 预检 8 卡 GPU 自动拓扑切分（0 闲置）
+bash scripts/run_full_benchmark.sh --gpus 8 --method "vlm-agent,vlm-skill-agent" \
+  --vlm-model qwen2.5-vl-32b --split test --dry-run
 
-bash scripts/install_recommended_nav_baselines.sh socialnav
-bash scripts/run_nav_baselines.sh --policy socialnav --episodes native-02-e02 \
-  --endpoint http://127.0.0.1:8771 --device cuda:0 --ticks 1 --record-video \
-  --output .eden/baselines/runs/socialnav
+# 8 卡全量评测核心基线 + CoaP，并自动生成 leaderboard.md & leaderboard.tex
+bash scripts/run_full_benchmark.sh --gpus 8 --method "coap,flowpilot,citywalker,mbra,s2e-bc,x-navdp,socialnav" \
+  --split test --output .eden/results/full_test_core
+
+# 8 卡全量评测本地纯文本推理模型（如 DeepSeek-V4-Flash / Qwen3-32B / GLM-5）
+bash scripts/run_full_benchmark.sh --gpus 8 --method "llm-agent" \
+  --vlm-model deepseek-v4-flash --split test --output .eden/results/full_test_deepseek
 ```
 
-部署参数、多 GPU 并行方式、ROAM 语义组件和完整 Episode 验收见 [CityNav 导航基线](docs/citynav_navigation_baselines.md)。
+完整 23 项方法输入输出、本地 vLLM 模型别名、6 维度指标公式与多卡参数参考见 [CityNav 导航基线与评测参考](docs/citynav_navigation_baselines.md)。
 
 更多技术资料见 [历史渲染与闭环测试](task/02-rendered-loop.md)、[合成布局 UE5 实现](task/03-urban-rebuild.md)、[框架设计思想](task/07-coap.md) 和 [素材来源及许可](assets/visual/NOTICE.md)。

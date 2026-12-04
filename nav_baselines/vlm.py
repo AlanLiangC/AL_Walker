@@ -10,15 +10,16 @@ import numpy as np
 import requests
 
 from nav_baselines.classic import command, obstacle_points, relative, route_target, track_waypoint
+from nav_baselines.vlm_agent import resolve_served_model
 
 
 class VlmWaypoints:
     def __init__(self, url: str, model: str, interval: float = 0.8, *, explain: bool = False):
         self.url = url.rstrip("/")
-        self.model = model
         self.interval = interval
         self.http = requests.Session()
         self.http.trust_env = False
+        self.model = resolve_served_model(self.http, self.url, model)
         self.next_query = 0.0
         self.target = None
         self.rotation = 0.0

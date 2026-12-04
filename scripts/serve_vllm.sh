@@ -8,6 +8,7 @@ SERVED_NAME="${VLLM_SERVED_NAME:-coap-architect}"
 MAX_LEN="${VLLM_MAX_MODEL_LEN:-12288}"
 GPU_UTIL="${VLLM_GPU_UTIL:-0.88}"
 ATTN_BACKEND="${VLLM_ATTENTION_BACKEND:-TRITON_ATTN}"
+TP="${VLLM_TP:-1}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -17,6 +18,7 @@ while [[ $# -gt 0 ]]; do
     --name) SERVED_NAME="$2"; shift 2 ;;
     --max-len) MAX_LEN="$2"; shift 2 ;;
     --gpu-util) GPU_UTIL="$2"; shift 2 ;;
+    --tp) TP="$2"; shift 2 ;;
     --fast-9b)
       MODEL_PATH="/inspire/hdd/global_public/public_models/Qwen/Qwen3.5-9B"
       SERVED_NAME="coap-architect"
@@ -41,6 +43,7 @@ export CUDA_VISIBLE_DEVICES="$GPU"
 export PYTHONPATH="$SCRIPT_DIR/_vllm_compat:${PYTHONPATH:-}"
 exec /usr/local/bin/vllm serve "$MODEL_PATH" \
   --served-model-name "$SERVED_NAME" \
+  --tensor-parallel-size "$TP" \
   --host 127.0.0.1 \
   --port "$PORT" \
   --gpu-memory-utilization "$GPU_UTIL" \

@@ -76,3 +76,11 @@ Web Studio（`http://127.0.0.1:8790/`）已精简重构任务选择器：
 ```bash
 node tools/benchmark-manifest.mjs benchmark/episodes.json
 ```
+
+---
+
+## 四、6 维度评测指标体系、Agent-as-Policy 框架与多卡全量评测
+
+- **统一指标与排行榜生成器（[nav_cap/eval/benchmark_metrics.py](../nav_cap/eval/benchmark_metrics.py)）**：统一聚合 CoaP、经典控制、点目标/图像目标/VLA 与 Agent-as-Policy 结果，覆盖 **任务完成效率（SR / SPL / Prog / NE）**、**安全合规（Score / ZCR / 分类碰撞 CR / JWR / SVR / TOR）**、**社交礼仪（PS / NM / GCR / Comfort）**、**运动与抗振荡（Jerk / Rev / YawF / Revisit%）**、**实时延迟与 Token 成本** 及 **Track A/B/C 分层切片**，计算有界 `[0, 100]` 综合指数 `CNI`，自动生成 `benchmark_summary.json`、`leaderboard.md` 与论文级 `leaderboard.tex`。
+- **通用本地 vLLM Agent-as-Policy 框架（[nav_baselines/vlm_agent.py](../nav_baselines/vlm_agent.py)）**：支持任意本地开源 VLM/LLM 权重以 **`vlm-agent`**（Set-of-Mark 多模态直控）、**`vlm-skill-agent`**（VLM 高层参数 + CoaP 光滑轨迹簇 1:1 消融）与 **`llm-agent`**（零真值纯文本推理控车）三种范式接入。
+- **多卡高效全量评测脚本（[scripts/run_full_benchmark.sh](../scripts/run_full_benchmark.sh)）**：输入 `--gpus N --method M [--vlm-model ...] --split test`，自动按显存与 TP 拓扑切分 Render 与 vLLM GPU、按场景聚类分片减少关卡重载、进程内常驻模型权重并自动产出完整排行榜。详见 [CityNav 导航基线与评测参考](citynav_navigation_baselines.md)。

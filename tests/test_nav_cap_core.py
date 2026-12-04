@@ -222,6 +222,82 @@ class TestNavCapCore(unittest.TestCase):
             self.assertEqual(len(pts), 1)
             self.assertGreater(pts[0][2], 0.8)
 
+    def test_vlm_agent_json_parser_and_benchmark_metrics(self):
+        from nav_baselines.vlm_agent import extract_json_object
+        from nav_cap.eval.benchmark_metrics import (
+            StandardEpisodeRecord,
+            build_full_report,
+            compute_method_metrics,
+            render_latex_leaderboard,
+            render_markdown_leaderboard,
+        )
+
+        # Verify thinking-model <think>...</think> stripping & fenced JSON extraction
+        raw_think = (
+            "<think>Sidewalk is blocked at M4; M2 is clear at 9m.</think>\n"
+            "```json\n"
+            '{"decision": "MARK", "mark_id": 2, "speed_mps": 0.9, "reason": "clear left gap"}\n'
+            "```"
+        )
+        parsed = extract_json_object(raw_think)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["decision"], "MARK")
+        self.assertEqual(parsed["mark_id"], 2)
+        self.assertAlmostEqual(float(parsed["speed_mps"]), 0.9, places=3)
+
+        # Verify 6-dimension benchmark metrics, bounded [0, 100] CNI, Markdown & LaTeX tables
+        recs = [
+            StandardEpisodeRecord(
+                method="coap",
+                episode_id="native-04-s01",
+                backend="native",
+                difficulty="medium",
+                eval_track="track-a",
+                safe_success=True,
+                arrived_any=True,
+                zero_critical=True,
+                spl=0.92,
+                progress=1.0,
+                remaining_m=0.4,
+                score=98.0,
+                personal_space_ps=0.1,
+                near_misses=0.0,
+                mean_step_ms=12.4,
+            ),
+            StandardEpisodeRecord(
+                method="coap",
+                episode_id="boulevard-07-e03",
+                backend="synthetic",
+                difficulty="hard",
+                eval_track="track-b",
+                safe_success=False,
+                arrived_any=False,
+                zero_critical=False,
+                has_collision=True,
+                has_coll_ped=True,
+                critical_violations=1,
+                spl=0.0,
+                progress=0.55,
+                remaining_m=22.0,
+                score=60.0,
+                revisit_pct=12.0,
+                mean_step_ms=14.1,
+            ),
+        ]
+        m = compute_method_metrics(recs)
+        self.assertEqual(m["n"], 2)
+        self.assertGreaterEqual(m["CNI"], 0.0)
+        self.assertLessEqual(m["CNI"], 100.0)
+        self.assertAlmostEqual(m["SR_pct"], 50.0, places=1)
+        self.assertAlmostEqual(m["CR_ped_pct"], 50.0, places=1)
+        report = build_full_report({"coap": recs})
+        md = render_markdown_leaderboard(report)
+        tex = render_latex_leaderboard(report)
+        self.assertIn("CityNav Composite Index", md)
+        self.assertIn("`coap`", md)
+        self.assertIn(r"\begin{table*}", tex)
+        self.assertIn("coap &", tex)
+
 
 if __name__ == "__main__":
     unittest.main()
