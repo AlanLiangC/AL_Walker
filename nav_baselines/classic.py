@@ -178,6 +178,13 @@ class ModelPredictivePathIntegral:
             u_max=torch.tensor([0.8, 1.65]), U_init=torch.zeros(14, 2), device="cpu",
         )
 
+    def reset_episode(self, *, seed=0, **_):
+        self.torch.manual_seed(int(seed))
+        self.controller.reset()
+
+    def reset(self, **kwargs):
+        return self.reset_episode(**kwargs)
+
     def act(self, world, obs):
         target = route_target(world)
         self.target = self.torch.tensor(target, dtype=self.torch.float32)

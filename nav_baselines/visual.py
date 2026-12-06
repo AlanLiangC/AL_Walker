@@ -94,6 +94,22 @@ class VisualNavigation:
         self.delta_min = torch.tensor(action_stats["min"], device=self.device)
         self.delta_max = torch.tensor(action_stats["max"], device=self.device)
 
+    def reset_episode(self, *, seed=0, goal_images=None, **_):
+        self.generator = self.torch.Generator(device=self.device).manual_seed(int(seed))
+        self.context.clear()
+        if goal_images is not None:
+            self.goals = []
+            for path in goal_images:
+                with Image.open(path) as goal:
+                    self.goals.append(self._image(goal.convert("RGB")))
+        self.nearest = 0
+        self.next_sample = 0.0
+        self.waypoint = None
+        self.last_prediction = None
+
+    def reset(self, **kwargs):
+        return self.reset_episode(**kwargs)
+
     def _image(self, rgb):
         size = tuple(self.config["image_size"])
         return self.normalize(self.to_tensor(rgb.resize(size))).to(self.device)
@@ -144,9 +160,9 @@ class VisualNavigation:
 
     def act(self, world, obs):
         self.last_prediction = None
-        if obs.rgb is None:
-            raise RuntimeError("ImageGoal navigation requires rendered RGB")
         if obs.sim_time + 1e-6 >= self.next_sample:
+            if obs.rgb is None:
+                raise RuntimeError("ImageGoal navigation requires rendered RGB")
             self.context.append(self._image(Image.fromarray(obs.rgb)))
             self.next_sample += 0.25
             if len(self.context) == self.context.maxlen:

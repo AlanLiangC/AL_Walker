@@ -51,7 +51,7 @@ class NavGPTNavigation:
                          "camera_views": 1, "waypoint_scale": "habitat_nav"}
         self.reset_episode(seed=seed, instruction=instruction)
 
-    def reset_episode(self, *, seed, instruction, **_):
+    def reset_episode(self, *, seed=0, instruction="", **_):
         import torch
 
         random.seed(seed)
@@ -62,6 +62,9 @@ class NavGPTNavigation:
         self.last_sample = -math.inf
         self.action = None
         self.metadata["instruction"] = instruction
+
+    def reset(self, **kwargs):
+        return self.reset_episode(**kwargs)
 
     def act(self, world, obs):
         self.last_prediction = None

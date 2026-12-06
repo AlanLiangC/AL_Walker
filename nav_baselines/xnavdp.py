@@ -53,7 +53,7 @@ class XNavDP:
         }
         self.reset_episode(seed=seed)
 
-    def reset_episode(self, *, seed, **_):
+    def reset_episode(self, *, seed=0, **_):
         import torch
 
         torch.manual_seed(seed)
@@ -61,6 +61,9 @@ class XNavDP:
         self.agent.reset(1)
         self.last_sample = -math.inf
         self.last_action = self.last_prediction = None
+
+    def reset(self, **kwargs):
+        return self.reset_episode(**kwargs)
 
     def act(self, world, obs):
         self.last_prediction = None

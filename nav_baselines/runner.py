@@ -114,11 +114,13 @@ RGB_ONLY_POLICIES = {
 }
 
 
-def _policy_sample_period(policy_name: str) -> float:
+def _policy_sample_period(policy_name: str, vlm_interval: float = 0.8) -> float:
     if policy_name in POINT_GOAL_RATES:
         return 1.0 / POINT_GOAL_RATES[policy_name]
     if policy_name in IMAGE_GOAL_METHODS:
         return 0.25
+    if policy_name in ("vlm-agent", "vlm-skill-agent", "vlm-waypoints"):
+        return max(0.2, float(vlm_interval))
     return 0.0
 
 
@@ -137,7 +139,11 @@ def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy
                    for s in DEFAULT_SENSOR_SUITE]
     need_native_sensors = bool(args.shield or (args.policy not in RGB_ONLY_POLICIES))
     clock_mode = getattr(args, "clock_mode", "step-locked")
-    sample_period = _policy_sample_period(args.policy)
+    sample_period = _policy_sample_period(args.policy, getattr(args, "vlm_interval", 0.8))
+    deadlock_s = float(getattr(args, "deadlock_s", 45.0))
+    deadlock_reason = ""
+    anchor_xy: tuple[float, float] | None = None
+    anchor_t = 0.0
     times_ms = []
     delay_ticks_total = 0
     path_length = 0.0
@@ -162,7 +168,17 @@ def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy
         cached = policy_holder.get("policy") if isinstance(policy_holder, dict) else preloaded_policy
         if cached is not None:
             policy = cached
-            if hasattr(policy, "reset"):
+            if hasattr(policy, "reset_episode"):
+                reset_kw = {"seed": seed}
+                if args.policy == "navgpt3-vla":
+                    from nav_baselines.navgpt3 import route_instruction
+                    reset_kw["instruction"] = args.instruction or route_instruction(
+                        obs.route, macro_waypoints=obs.macro_waypoints, eval_track=obs.eval_track
+                    )
+                if args.policy in IMAGE_GOAL_METHODS:
+                    reset_kw["goal_images"] = args.goal_image
+                policy.reset_episode(**reset_kw)
+            elif hasattr(policy, "reset"):
                 policy.reset()
         else:
             policy = build_policy(args, args.runtime / "src", obs, seed)
@@ -205,6 +221,13 @@ def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy
             if prev_xy is not None:
                 path_length += float(np.hypot(xy[0] - prev_xy[0], xy[1] - prev_xy[1]))
             prev_xy = xy
+            if anchor_xy is None or float(np.hypot(xy[0] - anchor_xy[0], xy[1] - anchor_xy[1])) >= 0.50:
+                anchor_xy = xy
+                anchor_t = obs.sim_time
+            elif deadlock_s > 0.0 and (obs.sim_time - anchor_t) >= deadlock_s:
+                deadlock_reason = "deadlock-timeout"
+                done = True
+                break
             last_rem_m = float(world.goal.remaining_route_m)
             visit_cells[(int(round(xy[0] / 0.5)), int(round(xy[1] / 0.5)))] += 1
             thr_s = 1 if action.throttle > 0.05 else (-1 if action.throttle < -0.05 else 0)
@@ -226,13 +249,16 @@ def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy
             trace.write(json.dumps(row, allow_nan=False) + "\n")
             next_sim_t = obs.sim_time + obs.step_dt
             need_render = True
-            if not args.record_video and sample_period > obs.step_dt + 1e-6 and not need_native_sensors:
+            allow_skip_render = (not need_native_sensors) or (
+                args.policy in ("x-navdp", "vlm-agent", "vlm-skill-agent", "vlm-waypoints")
+            )
+            if not args.record_video and sample_period > obs.step_dt + 1e-6 and allow_skip_render:
                 last_samp = getattr(policy, "last_sample", None)
                 next_samp = getattr(policy, "next_sample", None)
-                if last_samp is not None:
-                    need_render = (next_sim_t - last_samp) >= (sample_period - 1e-5)
-                elif next_samp is not None:
+                if next_samp is not None:
                     need_render = (next_sim_t + 1e-5) >= next_samp
+                elif last_samp is not None:
+                    need_render = (next_sim_t - last_samp) >= (sample_period - 1e-5)
             obs, _, term, trunc, info = env.step(action.throttle, action.turn, action.brake, render=need_render)
             if append_frame is not None:
                 append_frame(obs.rgb)
@@ -249,10 +275,11 @@ def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy
     events = info["events"]
     social = info.get("social", {})
     critical = sum(bool(event["critical"]) for event in events)
-    success = info["status"] == "success" and critical == 0
-    reason = info.get("reason") or info.get("trainingTermination") or "step-limit"
+    success = info["status"] == "success" and critical == 0 and not deadlock_reason
+    reason = deadlock_reason or info.get("reason") or info.get("trainingTermination") or "step-limit"
+    status_out = "failed" if deadlock_reason else info["status"]
     result = EpisodeResult(
-        episode_id=episode, robot_id=args.robot, mode=args.policy, status=info["status"], reason=reason,
+        episode_id=episode, robot_id=args.robot, mode=args.policy, status=status_out, reason=reason,
         success=success, score=float(info["score"]), sim_time_s=info["simTick"] * 0.05, steps=len(times_ms),
         spl=round(length / max(length, path_length, 1e-6), 4) if success else 0.0,
         critical_violations=critical, violation_counts=dict(Counter(event["code"] for event in events)),

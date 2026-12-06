@@ -83,7 +83,7 @@ class VlmAgentPolicy:
         mode: str = "vlm-agent",
         interval: float = 0.8,
         temperature: float = 0.1,
-        max_tokens: int = 256,
+        max_tokens: int = 160,
         timeout_s: float = 90.0,
     ) -> None:
         if mode not in ("vlm-agent", "vlm-skill-agent", "llm-agent"):
@@ -110,7 +110,7 @@ class VlmAgentPolicy:
         self._rotation_rad_s = 0.0
         self._reverse_until = -1.0
         self._active_params = FieldParams()
-        self._memory_note = "Episode started. Stay on sidewalk, obey signals, yield to pedestrians."
+        self._memory_note = "Episode started. Advance along clear sidewalk toward target."
         self._history: deque[str] = deque(maxlen=4)
         self.decisions: list[dict[str, Any]] = []
         self.last_prediction: dict[str, Any] | None = None
@@ -126,6 +126,11 @@ class VlmAgentPolicy:
 
     def close(self) -> None:
         self.http.close()
+
+    @property
+    def next_sample(self) -> float:
+        """Next simulation timestamp requiring an RGB frame & VLM query (enables runner skip_render)."""
+        return self._next_query_t
 
     @property
     def metadata(self) -> dict[str, Any]:
@@ -196,11 +201,11 @@ class VlmAgentPolicy:
 
         jpg_bytes = None
         if annotated is not None:
-            # Downscale moderately (max width 640) for fast vLLM vision tokenization without losing traffic lights
-            if w > 640:
-                nh = int(round(h * (640.0 / w)))
-                annotated = cv2.resize(annotated, (640, nh), interpolation=cv2.INTER_AREA)
-            ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            # Downscale to 480w (16:9 -> 480x270) for ~2x faster vision prefill while preserving markers & signals
+            if w > 480:
+                nh = int(round(h * (480.0 / w)))
+                annotated = cv2.resize(annotated, (480, nh), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 78])
             if ok:
                 jpg_bytes = buf.tobytes()
         return jpg_bytes, candidates, labels, image_xy
@@ -247,7 +252,7 @@ class VlmAgentPolicy:
         )
 
         common_state = (
-            f"=== URBAN SIDEWALK ROBOT NAVIGATION ({track_tag.upper()}, t={obs.sim_time:.1f}s) ===\n"
+            f"=== URBAN SIDEWALK NAVIGATION ({track_tag.upper()}, t={obs.sim_time:.1f}s) ===\n"
             f"Mission: next legal target dist={tgt_dist:.1f}m, bearing={tgt_bearing_deg:+.0f}deg (+LEFT/-RIGHT), "
             f"total_remaining={world.goal.remaining_route_m:.1f}m. "
             f"{('Guidance: ' + hint) if hint else ''}\n"
@@ -263,8 +268,6 @@ class VlmAgentPolicy:
             f"Nearby Dynamic Agents: {ag_text}.\n"
             f"Recent Decisions: {hist_text}\n"
             f"Working Memory: {self._memory_note}\n"
-            f"Hard Rules (NEVER violate): stay on sidewalk, NEVER jaywalk into motor-vehicle roads, "
-            f"STOP completely before red lights / crossing guards / stop signs, yield to pedestrians & cyclists, avoid collisions & oscillation.\n"
         )
 
         if self.mode == "vlm-skill-agent":
@@ -272,10 +275,7 @@ class VlmAgentPolicy:
                 common_state
                 + f"Image 1 is first-person RGB with numbered navigable ground markers. {map_desc}\n"
                 + f"Available markers: {json.dumps(labels)}\n"
-                + "Output ONLY one JSON object controlling the smooth trajectory planner:\n"
-                + '{"v_max": <float 0.0..1.25>, "lateral_bias": <float -2.0..2.0, +left/-right>, '
-                + '"full_stop_hold": <bool>, "yield_wait": <bool>, "reverse_escape": <bool>, '
-                + '"reason": "<short reason>", "memory": "<short note for next step>"}'
+                + "Choose mode (CRUISE if clear ahead, STOP only if actively blocked by red light/stop sign/pedestrian <2m, REVERSE if dead-end stuck) and output ONLY one JSON object."
             )
 
         vision_note = (
@@ -287,13 +287,12 @@ class VlmAgentPolicy:
             common_state
             + vision_note
             + f"Navigable Ground Markers: {json.dumps(labels)}\n"
-            + "Choose ONE safe legal action. Output ONLY one JSON object:\n"
-            + '{"decision": "GO"|"WAIT"|"TURN_LEFT"|"TURN_RIGHT"|"REVERSE", '
-            + '"mark_id": <int from markers or 0 if WAIT/TURN/REVERSE>, '
-            + '"speed_mps": <float 0.0..1.2>, "reason": "<short reason>", "memory": "<short note for next step>"}'
+            + "Choose GO toward the best clear marker aligned with target bearing if the path ahead is clear; WAIT only if actively blocked by a red light, stop sign, or close agent (<2m). Output ONLY one JSON object."
         )
 
     def _should_query(self, world: WorldState, obs: RawSensorBundle) -> bool:
+        if self.mode in ("vlm-agent", "vlm-skill-agent") and obs.rgb is None:
+            return False
         if obs.sim_time + 1e-6 >= self._next_query_t:
             return True
         # Early interrupt if a sudden close traffic signal or near obstacle emerges
@@ -318,8 +317,34 @@ class VlmAgentPolicy:
         )
         prompt = self._build_prompt(world, obs, labels, has_pub_map)
 
+        if self.mode == "vlm-skill-agent":
+            sys_msg = {
+                "role": "system",
+                "content": (
+                    "You are an autonomous sidewalk robot planner. Primary goal: MAKE FORWARD PROGRESS safely to reach the destination. "
+                    "When front_clear >= 1.5m, Perceived Traffic is NONE/GREEN, and no pedestrian/vehicle blocks within 2.0m, you MUST set mode=\"CRUISE\" and v_max=0.85..1.15. "
+                    "Set mode=\"STOP\" ONLY if a RED light / STOP_SIGN / GUARD_CLOSED / close blocking agent (<2.0m) is active RIGHT NOW. Never stop on an empty clear sidewalk! "
+                    "Stay on sidewalks, never jaywalk into vehicle lanes, use lateral_bias (+left/-right) to pass obstacles smoothly. "
+                    "Output ONLY one compact valid JSON object on a single line (no markdown, no prose). "
+                    'Schema: {"mode":"CRUISE"|"STOP"|"REVERSE","v_max":<0.0..1.25>,"lateral_bias":<-2.0..2.0,+L/-R>,"reason":"<max 6 words>","memory":"<max 8 words>"} '
+                    'Example when clear: {"mode":"CRUISE","v_max":0.95,"lateral_bias":0.0,"reason":"clear sidewalk ahead","memory":"cruising toward goal"}'
+                ),
+            }
+        else:
+            sys_msg = {
+                "role": "system",
+                "content": (
+                    "You are an autonomous sidewalk robot controller. Primary goal: MAKE FORWARD PROGRESS safely to reach the destination. "
+                    "When front_clear >= 1.5m, Perceived Traffic is NONE/GREEN, and no pedestrian/vehicle blocks within 2.0m, you MUST choose decision=\"GO\" with the clear marker closest to target bearing and speed_mps=0.8..1.1. "
+                    "Choose \"WAIT\" ONLY if a RED light / STOP_SIGN / GUARD_CLOSED / close blocking agent (<2.0m) is active RIGHT NOW. Never wait on an empty clear sidewalk! "
+                    "Stay on sidewalks, never jaywalk into vehicle lanes, avoid collisions and oscillation. "
+                    "Output ONLY one compact valid JSON object on a single line (no markdown, no prose). "
+                    'Schema: {"decision":"GO"|"WAIT"|"TURN_LEFT"|"TURN_RIGHT"|"REVERSE","mark_id":<int or 0>,"speed_mps":<0.0..1.2>,"reason":"<max 6 words>","memory":"<max 8 words>"} '
+                    'Example when clear: {"decision":"GO","mark_id":4,"speed_mps":0.9,"reason":"clear path toward target","memory":"advancing straight"}'
+                ),
+            }
         if self.mode == "llm-agent":
-            messages = [{"role": "user", "content": prompt}]
+            messages = [sys_msg, {"role": "user", "content": prompt}]
         else:
             content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
             if jpg_bytes is not None:
@@ -338,13 +363,16 @@ class VlmAgentPolicy:
                         "type": "image_url",
                         "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(map_buf.tobytes()).decode()},
                     })
-            messages = [{"role": "user", "content": content}]
+            messages = [sys_msg, {"role": "user", "content": content}]
 
+        import os as _os
+        enable_think = _os.environ.get("VLM_ENABLE_THINKING", "0") == "1"
         payload: dict[str, Any] = {
             "model": self.model,
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            "max_tokens": 512 if enable_think else self.max_tokens,
             "messages": messages,
+            "chat_template_kwargs": {"enable_thinking": enable_think},
         }
         t0 = time.perf_counter()
         raw_reply = ""
@@ -382,12 +410,38 @@ class VlmAgentPolicy:
         if self.mode == "vlm-skill-agent":
             p = FieldParams()
             if parsed_ok:
-                p.v_max = float(np.clip(float(decoded.get("v_max", 0.85)), 0.0, 1.30))
-                p.lateral_bias = float(np.clip(float(decoded.get("lateral_bias", 0.0)), -2.2, 2.2))
+                mode_str = str(decoded.get("mode", "")).upper().strip()
+                try:
+                    raw_v = float(decoded.get("v_max", 0.90))
+                except (TypeError, ValueError):
+                    raw_v = 0.90
+                try:
+                    raw_lat = float(decoded.get("lateral_bias", 0.0))
+                except (TypeError, ValueError):
+                    raw_lat = 0.0
+                p.lateral_bias = float(np.clip(raw_lat, -2.2, 2.2))
                 p.corridor_slack_m = max(0.45, abs(p.lateral_bias) + 0.50)
-                p.full_stop_hold = bool(decoded.get("full_stop_hold", False))
-                p.yield_wait = bool(decoded.get("yield_wait", False))
-                p.reverse_escape = bool(decoded.get("reverse_escape", False))
+                if mode_str == "STOP":
+                    p.v_max = 0.0
+                    p.full_stop_hold = True
+                    p.yield_wait = True
+                    p.reverse_escape = False
+                elif mode_str == "REVERSE":
+                    p.v_max = float(np.clip(raw_v if raw_v > 0.1 else 0.45, 0.2, 0.6))
+                    p.full_stop_hold = False
+                    p.yield_wait = False
+                    p.reverse_escape = True
+                elif mode_str == "CRUISE" or mode_str == "GO":
+                    p.v_max = float(np.clip(raw_v if raw_v > 0.05 else 0.85, 0.25, 1.30))
+                    p.full_stop_hold = False
+                    p.yield_wait = False
+                    p.reverse_escape = False
+                else:
+                    # Backward compatibility if a model emits legacy boolean fields
+                    p.v_max = float(np.clip(raw_v, 0.0, 1.30))
+                    p.full_stop_hold = bool(decoded.get("full_stop_hold", False))
+                    p.yield_wait = bool(decoded.get("yield_wait", False))
+                    p.reverse_escape = bool(decoded.get("reverse_escape", False))
                 p.reason = str(decoded.get("reason") or "")[:120]
                 p.mode_tag = "VLM_SKILL_AGENT"
             else:

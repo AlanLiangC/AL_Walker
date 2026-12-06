@@ -345,8 +345,10 @@ def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
     eden_root = Path(os.environ.get("CITYNAV_EDEN_ROOT", ROOT / ".eden"))
     runtime_dir = eden_root / "baselines"
     can_reuse = method in {
-        "pure-pursuit", "dwa", "orca", "flowpilot", "citywalker", "mbra", "s2e-bc",
-        "x-navdp", "socialnav", "vlm-agent", "vlm-skill-agent", "llm-agent",
+        "pure-pursuit", "dwa", "orca", "mppi",
+        "flowpilot", "citywalker", "mbra", "s2e-bc", "x-navdp", "socialnav",
+        "navgpt3-vla", "gnm", "vint", "nomad",
+        "vlm-waypoints", "vlm-agent", "vlm-skill-agent", "llm-agent",
     }
     policy_holder: dict[str, Any] = {}
 
@@ -452,50 +454,82 @@ def main() -> None:
     devices = [d.strip() for d in args.devices.split(",") if d.strip()] or ["cpu"]
     vlm_urls = [u.strip() for u in args.vlm_urls.split(",") if u.strip()]
 
-    n_workers = max(1, min(args.workers, len(eps)))
-    shards = partition_episodes_scene_aware(eps, n_workers)
     args.output.mkdir(parents=True, exist_ok=True)
+    # Filter already-completed episodes BEFORE sharding so 24h-cutoff resumes
+    # re-balance remaining episodes evenly across all GPUs and skip done methods instantly!
+    pending_eps = []
+    skipped_n = 0
+    for ep in eps:
+        ep_dir = args.output / ep["id"]
+        if (ep_dir / ".done").is_file() and (ep_dir / "result.json").is_file():
+            skipped_n += 1
+        else:
+            pending_eps.append(ep)
 
-    print(
-        f"=== Orchestrator: method={args.method} split={args.split} n_eps={len(eps)} "
-        f"track={track} ticks={ticks} workers={len(shards)} devices={devices} ===",
-        flush=True,
-    )
-
-    shard_cfgs = []
-    for i, shard_eps in enumerate(shards):
-        dev = devices[i % len(devices)]
-        v_gpu = int(dev.split(":")[1]) if ":" in dev and dev.startswith("cuda") else 0
-        shard_cfgs.append({
-            "shard_id": i,
-            "method": args.method,
-            "episodes": shard_eps,
-            "out_dir": str(args.output),
-            "device": dev,
-            "vision_gpu": v_gpu,
-            "endpoint": render_urls[i % len(render_urls)] if render_urls else None,
-            "vlm_url": vlm_urls[i % len(vlm_urls)] if vlm_urls else "http://127.0.0.1:8878/v1",
-            "vlm_model": args.vlm_model,
-            "vlm_interval": args.vlm_interval,
-            "robot": args.robot,
-            "ticks": ticks,
-            "track": track,
-            "clock_mode": args.clock_mode,
-            "max_steps": args.max_steps,
-            "shield": args.shield,
-            "exact_pose": not args.no_exact_pose,
-        })
-
-    t0 = time.perf_counter()
-    if len(shard_cfgs) == 1:
-        _run_shard(shard_cfgs[0])
+    if not pending_eps:
+        print(
+            f"=== Orchestrator: method={args.method} split={args.split} — "
+            f"ALL {len(eps)}/{len(eps)} episodes already complete (.done), skipping execution ===",
+            flush=True,
+        )
     else:
-        with ProcessPoolExecutor(max_workers=len(shard_cfgs)) as ex:
-            futs = [ex.submit(_run_shard, cfg) for cfg in shard_cfgs]
-            for f in as_completed(futs):
-                f.result()
-    elapsed = time.perf_counter() - t0
-    print(f"=== Completed {args.method} ({len(eps)} eps) in {elapsed:.1f}s ===", flush=True)
+        n_workers = max(1, min(args.workers, len(pending_eps)))
+        shards = partition_episodes_scene_aware(pending_eps, n_workers)
+        print(
+            f"=== Orchestrator: method={args.method} split={args.split} "
+            f"pending={len(pending_eps)}/{len(eps)} (resumed_skip={skipped_n}) "
+            f"track={track} ticks={ticks} workers={len(shards)} devices={devices} ===",
+            flush=True,
+        )
+
+        shard_cfgs = []
+        for i, shard_eps in enumerate(shards):
+            dev = devices[i % len(devices)]
+            v_gpu = int(dev.split(":")[1]) if ":" in dev and dev.startswith("cuda") else 0
+            shard_cfgs.append({
+                "shard_id": i,
+                "method": args.method,
+                "episodes": shard_eps,
+                "out_dir": str(args.output),
+                "device": dev,
+                "vision_gpu": v_gpu,
+                "endpoint": render_urls[i % len(render_urls)] if render_urls else None,
+                "vlm_url": vlm_urls[i % len(vlm_urls)] if vlm_urls else "http://127.0.0.1:8878/v1",
+                "vlm_model": args.vlm_model,
+                "vlm_interval": args.vlm_interval,
+                "robot": args.robot,
+                "ticks": ticks,
+                "track": track,
+                "clock_mode": args.clock_mode,
+                "max_steps": args.max_steps,
+                "shield": args.shield,
+                "exact_pose": not args.no_exact_pose,
+            })
+
+        t0 = time.perf_counter()
+        if len(shard_cfgs) == 1:
+            _run_shard(shard_cfgs[0])
+        else:
+            with ProcessPoolExecutor(max_workers=len(shard_cfgs)) as ex:
+                futs = [ex.submit(_run_shard, cfg) for cfg in shard_cfgs]
+                for f in as_completed(futs):
+                    f.result()
+        elapsed = time.perf_counter() - t0
+        print(
+            f"=== Completed {args.method} ({len(pending_eps)} newly run, {skipped_n} skipped, {len(eps)} total) in {elapsed:.1f}s ===",
+            flush=True,
+        )
+
+    # Mark method complete ONLY if every target episode has both .done and result.json
+    done_total = sum(
+        1 for ep in eps
+        if (args.output / ep["id"] / ".done").is_file() and (args.output / ep["id"] / "result.json").is_file()
+    )
+    complete_marker = args.output / f".method_complete_{args.split}_{len(eps)}"
+    if done_total == len(eps):
+        complete_marker.write_text(f"done={done_total}/{len(eps)}\n", encoding="utf-8")
+    elif complete_marker.exists():
+        complete_marker.unlink()
 
     # Auto-generate per-method unified metrics summary
     catalog = load_manifest_catalog()

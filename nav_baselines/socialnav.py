@@ -34,7 +34,7 @@ class SocialNavigation:
                          "route_lookahead_m": 3.0, "step_scale_m": self.step_scale}
         self.reset_episode(seed=seed)
 
-    def reset_episode(self, *, seed, **_):
+    def reset_episode(self, *, seed=0, **_):
         import torch
 
         torch.manual_seed(seed)
@@ -42,6 +42,9 @@ class SocialNavigation:
         self.frame_index = 0
         self.last_sample = -math.inf
         self.action = self.last_prediction = None
+
+    def reset(self, **kwargs):
+        return self.reset_episode(**kwargs)
 
     def close(self):
         self.temp.cleanup()

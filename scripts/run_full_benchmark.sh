@@ -153,19 +153,35 @@ resolve_vlm_model() {
   local m="$1"
   local pub="/inspire/hdd/global_public/public_models"
   case "${m,,}" in
-    "")                  echo "$pub/Qwen/Qwen2.5-VL-7B-Instruct" ;;
-    qwen2.5-vl-3b)       echo "$pub/Qwen/Qwen2.5-VL-3B-Instruct" ;;
-    qwen2.5-vl-7b)       echo "$pub/Qwen/Qwen2.5-VL-7B-Instruct" ;;
-    qwen2.5-vl-32b)      echo "$pub/Qwen/Qwen2.5-VL-32B-Instruct" ;;
-    qwen2.5-vl-72b)      echo "$pub/Qwen/Qwen2.5-VL-72B-Instruct" ;;
-    qwen3.6-35b)         echo "$pub/Qwen/Qwen-3.6-35B-A3B-FP8" ;;
-    qwen3-vl-235b)       echo "$pub/Qwen/Qwen3-VL-235B-A22B-Instruct-FP8" ;;
-    gemma-3-27b)         echo "$pub/google/gemma-3-27b-it" ;;
-    qwen3-32b)           echo "$pub/Qwen/Qwen3-32B" ;;
-    deepseek-v4-flash)   echo "$pub/deepseek-ai/DeepSeek-V4-Flash-FP8" ;;
-    glm-5)               echo "$pub/zai-org/GLM-5-FP8" ;;
-    kimi-k2.5)           echo "$pub/moonshotai/Kimi-K2.5" ;;
-    *)                   echo "$m" ;;
+    "")                     echo "$pub/Qwen/Qwen2.5-VL-7B-Instruct" ;;
+    qwen3.5-0.8b)           echo "$pub/Qwen/Qwen3.5-0.8B" ;;
+    qwen3.5-2b)             echo "$pub/Qwen/Qwen3.5-2B" ;;
+    qwen2.5-vl-3b)          echo "$pub/Qwen/Qwen2.5-VL-3B-Instruct" ;;
+    qwen3.5-4b)             echo "$pub/Qwen/Qwen3.5-4B" ;;
+    qwen2.5-vl-7b)          echo "$pub/Qwen/Qwen2.5-VL-7B-Instruct" ;;
+    qwen3.5-9b)             echo "$pub/Qwen/Qwen3.5-9B" ;;
+    qwen3.5-27b)            echo "$pub/Qwen/Qwen3.5-27B" ;;
+    qwen3.8-27b)            echo "$pub/Qwen/Qwen3.8-27B" ;;
+    qwen2.5-vl-32b)         echo "$pub/Qwen/Qwen2.5-VL-32B-Instruct" ;;
+    qwen3.6-35b|qwen3.6-35b-fp8) echo "$pub/Qwen/Qwen-3.6-35B-A3B-FP8" ;;
+    qwen3.6-35b-bf16)       echo "$pub/Qwen/Qwen3.6-35B-A3B" ;;
+    qwen3.5-122b-fp8)       echo "$pub/Qwen/Qwen3.5-122B-A10B-FP8" ;;
+    qwen2.5-vl-72b)         echo "$pub/Qwen/Qwen2.5-VL-72B-Instruct" ;;
+    qwen3-vl-235b)          echo "$pub/Qwen/Qwen3-VL-235B-A22B-Instruct-FP8" ;;
+    gemma-3-27b)            echo "$pub/google/gemma-3-27b-it" ;;
+    gemma-4-31b)            echo "$pub/google/gemma-4-31B" ;;
+    qwen3-8b)               echo "$pub/Qwen/Qwen3-8B" ;;
+    qwen3-14b)              echo "$pub/Qwen/Qwen3-14B" ;;
+    qwen3-32b)              echo "$pub/Qwen/Qwen3-32B" ;;
+    qwen3-30b-a3b)          echo "$pub/Qwen/Qwen3-30B-A3B" ;;
+    deepseek-v4-flash)      echo "$pub/deepseek-ai/DeepSeek-V4-Flash-FP8" ;;
+    deepseek-v4-pro)        echo "$pub/deepseek-ai/DeepSeek-V4-Pro-FP8" ;;
+    deepseek-r1)            echo "$pub/deepseek-ai/DeepSeek-R1" ;;
+    glm-4.5-air)            echo "$pub/zai-org/GLM-4.5-Air-FP8" ;;
+    glm-5)                  echo "$pub/zai-org/GLM-5-FP8" ;;
+    llama-3.3-70b)          echo "$pub/meta-llama/Llama-3.3-70B-Instruct" ;;
+    kimi-k2.5)              echo "$pub/moonshotai/Kimi-K2.5" ;;
+    *)                      echo "$m" ;;
   esac
 }
 
@@ -202,7 +218,7 @@ infer_tp() {
     tp=$(( vram >= 75000 ? 4 : 8 ))
   elif [[ "$low" =~ 122b|72b|70b ]]; then
     tp=$(( vram >= 75000 ? 2 : 4 ))
-  elif [[ "$low" =~ 32b|35b|27b|30b ]]; then
+  elif [[ "$low" =~ 32b|35b|31b|27b|30b ]]; then
     if [[ "$low" =~ fp8|w8a8 ]]; then
       tp=1
     else
@@ -222,6 +238,8 @@ mkdir -p "$OUT_DIR" "$LOG_DIR"
 
 source "$ROOT/tools/eden/env.sh"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 HF_HUB_OFFLINE=1
+export NO_PROXY="127.0.0.1,localhost,::1${NO_PROXY:+,$NO_PROXY}"
+export no_proxy="127.0.0.1,localhost,::1${no_proxy:+,$no_proxy}"
 NPROC="$(nproc --all 2>/dev/null || nproc 2>/dev/null || echo 16)"
 if (( CPU_WORKERS <= 0 )); then
   CPU_WORKERS=$(( NPROC > 64 ? 64 : NPROC ))
@@ -243,37 +261,56 @@ wait_http_ok() {
   local url="$1"
   local name="$2"
   local timeout_s="$3"
+  local pid="${4:-}"
+  local logf="${5:-}"
   local t=0
   while (( t < timeout_s )); do
-    if curl -fsS --max-time 2 "$url" >/dev/null 2>&1; then
-      echo "  [OK] $name ready at $url (${t}s)"
+    local code
+    code="$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" 2>/dev/null || echo 000)"
+    if [[ "$code" =~ ^[0-9]+$ ]] && (( code >= 200 && code < 400 )); then
+      echo "  [OK] $name ready at $url (HTTP $code, ${t}s)"
       return 0
+    fi
+    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+      echo "  [ERROR] $name process (PID=$pid) exited early! Log tail ($logf):" >&2
+      [[ -f "$logf" ]] && tail -n 25 "$logf" >&2
+      return 1
     fi
     sleep 2
     t=$((t + 2))
   done
   echo "  [ERROR] Timed out waiting for $name at $url after ${timeout_s}s" >&2
+  [[ -n "$logf" && -f "$logf" ]] && { echo "  --- Log tail ($logf) ---" >&2; tail -n 25 "$logf" >&2; }
   return 1
 }
 
 start_render_servers() {
   local -n _gpus_ref=$1
   local base_port=18771
+  local carla_base_port=24600
   RENDER_URLS_LIST=()
+  local _pids=()
+  local _logs=()
   for idx in "${!_gpus_ref[@]}"; do
     local g="${_gpus_ref[$idx]}"
     local port=$((base_port + idx))
+    local carla_port=$((carla_base_port + idx * 10))
+    local ue_inst="bench_r${idx}_gpu${g}_p${port}"
     local logf="$LOG_DIR/render_gpu${g}_p${port}.log"
-    echo "  [spawn] Render Server GPU=$g port=$port -> $logf"
+    echo "  [spawn] Render Server GPU=$g port=$port carla_port=$carla_port -> $logf"
     if (( ! DRY_RUN )); then
-      setsid bash "$ROOT/tools/visual/run.sh" --native --photo-gpu "$g" --port "$port" >"$logf" 2>&1 &
-      SPAWNED_PIDS+=("$!")
+      setsid env CITYNAV_CARLA_PORT="$carla_port" CITYNAV_UE_INSTANCE="$ue_inst" \
+        bash "$ROOT/tools/visual/run.sh" --native --photo-gpu "$g" --port "$port" >"$logf" 2>&1 &
+      local pid="$!"
+      SPAWNED_PIDS+=("$pid")
+      _pids+=("$pid")
+      _logs+=("$logf")
     fi
     RENDER_URLS_LIST+=("http://127.0.0.1:${port}")
   done
   if (( ! DRY_RUN )); then
     for idx in "${!RENDER_URLS_LIST[@]}"; do
-      wait_http_ok "${RENDER_URLS_LIST[$idx]}/health" "Render[$idx]" 180
+      wait_http_ok "${RENDER_URLS_LIST[$idx]}/eden/health" "Render[$idx]" 180 "${_pids[$idx]}" "${_logs[$idx]}"
     done
   fi
 }
@@ -283,6 +320,8 @@ start_vllm_servers() {
   local tp="$2"
   local base_port=18878
   VLM_URLS_LIST=()
+  local _pids=()
+  local _logs=()
   local n_g="${#_vgpus_ref[@]}"
   local n_rep=$(( n_g / tp ))
   (( n_rep < 1 )) && n_rep=1
@@ -294,17 +333,20 @@ start_vllm_servers() {
     local logf="$LOG_DIR/vllm_r${r}_gpu${g_csv//,/-}_p${port}.log"
     echo "  [spawn] vLLM Replica #$r model=$VLM_SERVED_NAME TP=$tp GPUs=$g_csv port=$port -> $logf"
     if (( ! DRY_RUN )); then
-      setsid bash "$ROOT/scripts/serve_vllm.sh" \
+      setsid env -u PYTHONPATH bash "$ROOT/scripts/serve_vllm.sh" \
         --gpu "$g_csv" --tp "$tp" --port "$port" \
         --model "$VLM_MODEL_PATH" --name "$VLM_SERVED_NAME" \
         --max-len "$VLM_MAX_LEN" --gpu-util 0.86 >"$logf" 2>&1 &
-      SPAWNED_PIDS+=("$!")
+      local pid="$!"
+      SPAWNED_PIDS+=("$pid")
+      _pids+=("$pid")
+      _logs+=("$logf")
     fi
     VLM_URLS_LIST+=("http://127.0.0.1:${port}/v1")
   done
   if (( ! DRY_RUN )); then
     for idx in "${!VLM_URLS_LIST[@]}"; do
-      wait_http_ok "${VLM_URLS_LIST[$idx]}/models" "vLLM[$idx]" 300
+      wait_http_ok "${VLM_URLS_LIST[$idx]}/models" "vLLM[$idx]" 600 "${_pids[$idx]}" "${_logs[$idx]}"
     done
   fi
 }
@@ -354,20 +396,29 @@ if (( NEED_VLM && ${#VLM_URLS_LIST[@]} == 0 )); then
       RENDER_GPUS=("${GPU_ARR[0]}")
       VLM_GPUS=("${GPU_ARR[0]}")
     else
-      # Maximize GPU utilization with ZERO idle GPUs: align VLM GPUs to an exact multiple of TP!
+      # Maximize GPU utilization with ZERO idle GPUs & ZERO CARLA map ping-pong:
+      # Small TP=1 VLMs (<=22GB) saturate 3+ Render streams per vLLM GPU via continuous batching -> 6R + 2V on 8 GPUs!
+      # Larger TP=1 FP8 (35GB) -> 5R + 3V on 8 GPUs; TP=2 -> 4R + 2xTP2; TP=4 -> 4R + 1xTP4.
       tp_est="$(infer_tp "$VLM_MODEL_PATH" "$GPU_VRAM_MIB" $((GPUS - 1)))"
-      if (( tp_est == 1 )); then
-        # Small/FP8 VLM (TP=1): balanced 50/50 split (e.g. 4 Render + 4 vLLM on 8 GPUs -> 4x parallel!)
-        n_rend=$(( GPUS / 2 ))
-      else
-        # Large VLM (TP=2/4/8): pick max replicas leaving >=1 Render GPU, assign ALL remaining GPUs to Render!
-        max_vrep=$(( (GPUS - 1) / tp_est ))
-        (( max_vrep < 1 )) && max_vrep=1
-        n_vllm_g=$(( max_vrep * tp_est ))
-        n_rend=$(( GPUS - n_vllm_g ))
-        if (( n_rend < 1 )); then
-          n_rend=1
+      low_m="${VLM_MODEL_PATH,,}"
+      if (( tp_est == 1 && GPUS >= 6 )); then
+        if [[ "$low_m" =~ 35b|32b|30b|27b ]]; then
+          n_vrep=$(( GPUS >= 8 ? 3 : 2 ))
+        else
+          n_vrep=2
         fi
+        n_vllm_g="$n_vrep"
+        n_rend=$(( GPUS - n_vllm_g ))
+      else
+        target_vllm_g=$(( GPUS / 2 ))
+        n_vrep=$(( target_vllm_g / tp_est ))
+        (( n_vrep < 1 )) && n_vrep=1
+        n_vllm_g=$(( n_vrep * tp_est ))
+        n_rend=$(( GPUS - n_vllm_g ))
+      fi
+      if (( n_rend < 1 )); then
+        n_rend=1
+        n_vllm_g=$(( GPUS - 1 ))
       fi
       RENDER_GPUS=("${GPU_ARR[@]:0:$n_rend}")
       VLM_GPUS=("${GPU_ARR[@]:$n_rend}")
@@ -431,10 +482,10 @@ for method in "${METHODS[@]}"; do
       M_REND=""
       ;;
     vlm-agent|vlm-skill-agent|vlm-waypoints|navharness)
-      # Multimodal VLM agent: feed every Render & vLLM replica concurrently!
-      n_rrep=$(( ${#RENDER_URLS_LIST[@]} > 0 ? ${#RENDER_URLS_LIST[@]} : 1 ))
-      n_vrep=$(( ${#VLM_URLS_LIST[@]} > 0 ? ${#VLM_URLS_LIST[@]} : 1 ))
-      M_WORKERS=$(( n_rrep > n_vrep ? n_rrep : n_vrep ))
+      # 1 dedicated worker per Render server -> ZERO cross-shard CARLA map reload ping-pong;
+      # multiple Render workers share vLLM replicas cleanly via continuous batching.
+      M_WORKERS="${#RENDER_URLS_LIST[@]}"
+      (( M_WORKERS < 1 )) && M_WORKERS=1
       ;;
     navgpt3-vla)
       M_PYPATH="$CITYNAV_EDEN_ROOT/baselines/navgpt3-python:$M_PYPATH"

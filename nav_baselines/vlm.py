@@ -27,6 +27,20 @@ class VlmWaypoints:
         self.explain = explain
         self.last_prediction = None
 
+    @property
+    def next_sample(self) -> float:
+        return self.next_query
+
+    def reset_episode(self, **_):
+        self.next_query = 0.0
+        self.target = None
+        self.rotation = 0.0
+        self.decisions = []
+        self.last_prediction = None
+
+    def reset(self, **kwargs):
+        return self.reset_episode(**kwargs)
+
     def close(self):
         self.http.close()
 
@@ -137,7 +151,7 @@ class VlmWaypoints:
 
     def act(self, world, obs):
         self.last_prediction = None
-        if obs.sim_time + 1e-6 >= self.next_query:
+        if obs.sim_time + 1e-6 >= self.next_query and obs.rgb is not None:
             self._choose(world, obs)
             self.next_query = obs.sim_time + self.interval
         if self.target is None:

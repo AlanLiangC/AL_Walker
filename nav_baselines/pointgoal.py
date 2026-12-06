@@ -101,6 +101,9 @@ class PointGoalNavigation:
         self.top_candidates = None
         self.plan_speed = None
 
+    def reset(self, **kwargs):
+        return self.reset_episode(**kwargs)
+
     def _image(self, rgb):
         filter_mode = Image.Resampling.BILINEAR if self.method == "flowpilot" else Image.Resampling.BICUBIC
         image = Image.fromarray(rgb).resize(self.model.image_size, filter_mode)
@@ -161,10 +164,10 @@ class PointGoalNavigation:
 
     def act(self, world, obs):
         self.last_prediction = None
-        if obs.rgb is None:
-            raise RuntimeError("The point-goal policy requires native CityNav RGB")
         if obs.sim_time - self.last_sample < self.period - 1e-6:
             return self.last_action
+        if obs.rgb is None:
+            raise RuntimeError("The point-goal policy requires native CityNav RGB")
         self.last_sample = obs.sim_time
         self.frames.append(self._image(obs.rgb))
         self.positions.append((world.ego.x, world.ego.z))

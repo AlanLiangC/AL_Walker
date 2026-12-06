@@ -194,13 +194,14 @@ def receive(stream, limit):
     return json.loads(data)
 
 
-def launch(editor, runtime, fd):
+def launch(editor, runtime, fd, work_dir=None):
+    wdir = work_dir or runtime
     gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
     env = {**os.environ, "CITYNAV_UE_PIPE": str(fd),
-           "XDG_CACHE_HOME": str(runtime / "xdg-cache"), "XDG_CONFIG_HOME": str(runtime / "xdg-config"),
-           "XDG_DATA_HOME": str(runtime / "xdg-data"), "XDG_RUNTIME_DIR": str(runtime / "xdg-runtime"),
-           "TMPDIR": str(runtime / "tmp"), "UE-LocalDataCachePath": str(runtime / "ddc"),
-           "UE-SharedDataCachePath": "None", "__GL_SHADER_DISK_CACHE_PATH": str(runtime / "xdg-cache")}
+           "XDG_CACHE_HOME": str(wdir / "xdg-cache"), "XDG_CONFIG_HOME": str(wdir / "xdg-config"),
+           "XDG_DATA_HOME": str(wdir / "xdg-data"), "XDG_RUNTIME_DIR": str(wdir / "xdg-runtime"),
+           "TMPDIR": str(wdir / "tmp"), "UE-LocalDataCachePath": str(runtime / "ddc"),
+           "UE-SharedDataCachePath": "None", "__GL_SHADER_DISK_CACHE_PATH": str(wdir / "xdg-cache")}
     icd = Path("/etc/vulkan/icd.d/nvidia_icd.json")
     if icd.is_file() and "VK_DRIVER_FILES" not in env:
         env["VK_DRIVER_FILES"] = str(icd)
@@ -211,12 +212,12 @@ def launch(editor, runtime, fd):
             "-SaveVulkanPSOCacheOnExit", "-NoTraceServer", "-traceautostart=0", "-NoMessaging",
             "-LogCmds=LogAssetRegistry Warning,LogModuleManager Warning,LogUnixPlatformFile Error",
             f"-LocalDataCachePath={runtime / 'ddc'}",
-            f"-UserDir={runtime / 'user'}", f"-abslog={runtime / 'user/Saved/Logs/CityNavBridge.log'}"]
+            f"-UserDir={wdir / 'user'}", f"-abslog={wdir / 'user/Saved/Logs/CityNavBridge.log'}"]
     if gpu.isdigit():
         args.append(f"-graphicsadapter={gpu}")
     if os.getuid() == 0:
         args[:0] = ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--pdeathsig", "TERM", "--"]
-    with (runtime / "editor-console.log").open("wb") as log:
+    with (wdir / "editor-console.log").open("wb") as log:
         return subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=(fd,))
 
 
@@ -308,12 +309,25 @@ def main():
     look_stamp = look_file.stat().st_mtime_ns
     storefronts = [unpack_asset(assets / name, runtime / "assets")
                   for name in catalog.base.get("storefronts", ())]
+    inst_name = os.environ.get("CITYNAV_UE_INSTANCE", "").strip()
+    if inst_name:
+        work_dir = runtime / "instances" / inst_name
+        for rel in ("xdg-cache", "xdg-config", "xdg-data", "xdg-runtime", "tmp", "jpeg-cache", "user/Saved/Logs"):
+            (work_dir / rel).mkdir(parents=True, exist_ok=True)
+        (work_dir / "xdg-runtime").chmod(0o700)
+        if os.getuid() == 0:
+            for p in [work_dir, work_dir / "user", work_dir / "user/Saved"] + [
+                work_dir / r for r in ("xdg-cache", "xdg-config", "xdg-data", "xdg-runtime", "tmp", "jpeg-cache", "user/Saved/Logs")
+            ]:
+                os.chown(p, 65534, 65534)
+    else:
+        work_dir = runtime
     encoder = PngEncoder()
-    jpeg = JpegEncoder(runtime / "jpeg-cache")
+    jpeg = JpegEncoder(work_dir / "jpeg-cache")
     connection, child = socket.socketpair()
     try:
         with child:
-            process = launch(editor, runtime, child.fileno())
+            process = launch(editor, runtime, child.fileno(), work_dir=work_dir)
         with connection, connection.makefile("rb") as stream:
             if not receive(stream, 65536).get("ready"):
                 raise RuntimeError("Unreal capture module did not become ready")
