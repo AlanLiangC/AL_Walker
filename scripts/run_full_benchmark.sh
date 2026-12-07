@@ -154,6 +154,7 @@ resolve_vlm_model() {
   local pub="/inspire/hdd/global_public/public_models"
   case "${m,,}" in
     "")                     echo "$pub/Qwen/Qwen2.5-VL-7B-Instruct" ;;
+    # --- Multimodal VLMs ---
     qwen3.5-0.8b)           echo "$pub/Qwen/Qwen3.5-0.8B" ;;
     qwen3.5-2b)             echo "$pub/Qwen/Qwen3.5-2B" ;;
     qwen2.5-vl-3b)          echo "$pub/Qwen/Qwen2.5-VL-3B-Instruct" ;;
@@ -170,16 +171,32 @@ resolve_vlm_model() {
     qwen3-vl-235b)          echo "$pub/Qwen/Qwen3-VL-235B-A22B-Instruct-FP8" ;;
     gemma-3-27b)            echo "$pub/google/gemma-3-27b-it" ;;
     gemma-4-31b)            echo "$pub/google/gemma-4-31B" ;;
+    # --- Pure-Text LLMs & Reasoning Models ---
+    qwen2.5-0.5b)           echo "$pub/Qwen/Qwen2.5-0.5B-Instruct" ;;
+    qwen2.5-3b)             echo "$pub/Qwen/Qwen2.5-3B-Instruct" ;;
+    qwen2.5-7b)             echo "$pub/Qwen/Qwen2.5-7B-Instruct" ;;
+    qwen2.5-coder-7b)       echo "$pub/Qwen/Qwen2.5-Coder-7B-Instruct" ;;
+    qwen2.5-14b)            echo "$pub/Qwen/Qwen2.5-14B-Instruct" ;;
+    qwen2.5-32b)            echo "$pub/Qwen/Qwen2.5-32B-Instruct" ;;
+    qwen2.5-72b)            echo "$pub/Qwen/Qwen2.5-72B-Instruct" ;;
+    llama-3.1-8b)           echo "$pub/meta-llama/Llama-3.1-8B-Instruct" ;;
+    llama-3.1-70b)          echo "$pub/meta-llama/Llama-3.1-70B-Instruct" ;;
+    llama-3.3-70b)          echo "$pub/meta-llama/Llama-3.3-70B-Instruct" ;;
     qwen3-8b)               echo "$pub/Qwen/Qwen3-8B" ;;
     qwen3-14b)              echo "$pub/Qwen/Qwen3-14B" ;;
+    qwen3-30b-a3b)          echo "$pub/Qwen/Qwen3-30B-A3B-Instruct-2507" ;;
     qwen3-32b)              echo "$pub/Qwen/Qwen3-32B" ;;
-    qwen3-30b-a3b)          echo "$pub/Qwen/Qwen3-30B-A3B" ;;
+    qwen3-next-80b)         echo "$pub/Qwen/Qwen3-Next-80B-A3B-Instruct" ;;
+    qwen3-235b-fp8)         echo "$pub/Qwen/Qwen3-235B-A22B-Instruct-2507-FP8" ;;
+    deepseek-r1-32b)        echo "$pub/deepseek-ai/DeepSeek-R1-Distill-Qwen-32B" ;;
+    deepseek-r1-70b)        echo "$pub/deepseek-ai/DeepSeek-R1-Distill-Llama-70B" ;;
+    deepseek-r1)            echo "$pub/deepseek-ai/DeepSeek-R1" ;;
     deepseek-v4-flash)      echo "$pub/deepseek-ai/DeepSeek-V4-Flash-FP8" ;;
     deepseek-v4-pro)        echo "$pub/deepseek-ai/DeepSeek-V4-Pro-FP8" ;;
-    deepseek-r1)            echo "$pub/deepseek-ai/DeepSeek-R1" ;;
-    glm-4.5-air)            echo "$pub/zai-org/GLM-4.5-Air-FP8" ;;
+    glm-4-32b)              echo "$pub/zai-org/GLM-4-32B-0414" ;;
+    glm-4.5-air|glm-4.5-air-fp8) echo "$pub/zai-org/GLM-4.5-Air-FP8" ;;
     glm-5)                  echo "$pub/zai-org/GLM-5-FP8" ;;
-    llama-3.3-70b)          echo "$pub/meta-llama/Llama-3.3-70B-Instruct" ;;
+    minimax-m2.5)           echo "$pub/MiniMaxAI/MiniMax-M2.5" ;;
     kimi-k2.5)              echo "$pub/moonshotai/Kimi-K2.5" ;;
     *)                      echo "$m" ;;
   esac
@@ -204,7 +221,7 @@ if command -v nvidia-smi >/dev/null 2>&1; then
   [[ "$vram_q" =~ ^[0-9]+$ ]] && GPU_VRAM_MIB="$vram_q"
 fi
 
-# Infer Tensor Parallelism if --vlm-tp auto
+# Infer Tensor Parallelism if --vlm-tp auto (uses actual on-disk safetensors weight size!)
 infer_tp() {
   local path="$1"
   local vram="$2"
@@ -213,10 +230,31 @@ infer_tp() {
   if [[ "$VLM_TP" != "auto" ]]; then
     echo "$VLM_TP"; return
   fi
+  if [[ -d "$path" ]]; then
+    local weight_mib
+    weight_mib="$(python3 -c '
+import glob, os, sys
+b = sum(os.path.getsize(f) for f in glob.glob(os.path.join(sys.argv[1], "*.safetensors")))
+print(int(b // (1024 * 1024)))
+' "$path" 2>/dev/null || echo 0)"
+    if [[ "$weight_mib" =~ ^[0-9]+$ ]] && (( weight_mib > 0 )); then
+      # Keep >=20% VRAM headroom for KV cache + CUDA graphs + activations (usable ~80% per GPU)
+      local usable_per_gpu=$(( vram * 80 / 100 ))
+      for cand in 1 2 4 8; do
+        if (( cand * usable_per_gpu >= weight_mib )); then
+          tp="$cand"
+          break
+        fi
+        tp="$cand"
+      done
+      (( tp > max_g )) && tp="$max_g"
+      echo "$tp"; return
+    fi
+  fi
   local low="${path,,}"
-  if [[ "$low" =~ 235b|397b|671b ]]; then
+  if [[ "$low" =~ 235b|397b|671b|m2\.5 ]]; then
     tp=$(( vram >= 75000 ? 4 : 8 ))
-  elif [[ "$low" =~ 122b|72b|70b ]]; then
+  elif [[ "$low" =~ 122b|80b|72b|70b|4\.5-air ]]; then
     tp=$(( vram >= 75000 ? 2 : 4 ))
   elif [[ "$low" =~ 32b|35b|31b|27b|30b ]]; then
     if [[ "$low" =~ fp8|w8a8 ]]; then
@@ -475,9 +513,11 @@ for method in "${METHODS[@]}"; do
       M_REND=""
       ;;
     llm-agent)
-      # Headless text-only agent: 6 concurrent workers per vLLM replica for continuous batching!
+      # Headless text-only agent: saturate vLLM continuous batching (16..64 concurrent CPU workers)!
       n_vrep=$(( ${#VLM_URLS_LIST[@]} > 0 ? ${#VLM_URLS_LIST[@]} : 1 ))
-      M_WORKERS=$(( n_vrep * 6 ))
+      M_WORKERS=$(( n_vrep * 8 ))
+      (( M_WORKERS < 16 )) && M_WORKERS=16
+      (( M_WORKERS > CPU_WORKERS )) && M_WORKERS="$CPU_WORKERS"
       M_DEVS="cpu"
       M_REND=""
       ;;

@@ -52,6 +52,10 @@ EXTRA_ARGS=(--enable-prefix-caching)
 if [[ "$ENFORCE_EAGER" == "1" ]]; then
   EXTRA_ARGS+=(--enforce-eager)
 fi
+# Only pass multimodal vision-encoder flag for VLM checkpoints that actually have vision_config
+if [[ -f "$MODEL_PATH/config.json" ]] && grep -q '"vision_config"' "$MODEL_PATH/config.json" 2>/dev/null; then
+  EXTRA_ARGS+=(--mm-encoder-attn-backend TORCH_SDPA)
+fi
 exec /usr/local/bin/vllm serve "$MODEL_PATH" \
   --served-model-name "$SERVED_NAME" \
   --tensor-parallel-size "$TP" \
@@ -60,6 +64,5 @@ exec /usr/local/bin/vllm serve "$MODEL_PATH" \
   --gpu-memory-utilization "$GPU_UTIL" \
   --max-model-len "$MAX_LEN" \
   --attention-backend "$ATTN_BACKEND" \
-  --mm-encoder-attn-backend TORCH_SDPA \
   --trust-remote-code \
   "${EXTRA_ARGS[@]}"

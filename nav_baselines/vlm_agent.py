@@ -366,14 +366,17 @@ class VlmAgentPolicy:
             messages = [sys_msg, {"role": "user", "content": content}]
 
         import os as _os
-        enable_think = _os.environ.get("VLM_ENABLE_THINKING", "0") == "1"
+        m_low = self.model.lower()
+        always_think = any(k in m_low for k in ("deepseek-r1", "qwq", "thinking"))
+        enable_think = always_think or (_os.environ.get("VLM_ENABLE_THINKING", "0") == "1")
         payload: dict[str, Any] = {
             "model": self.model,
             "temperature": self.temperature,
-            "max_tokens": 512 if enable_think else self.max_tokens,
+            "max_tokens": 768 if enable_think else self.max_tokens,
             "messages": messages,
-            "chat_template_kwargs": {"enable_thinking": enable_think},
         }
+        if not always_think:
+            payload["chat_template_kwargs"] = {"enable_thinking": enable_think}
         t0 = time.perf_counter()
         raw_reply = ""
         decoded: dict[str, Any] | None = None
