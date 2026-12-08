@@ -8,7 +8,7 @@
 
 ### 1.1 核心定位：Code-Only-as-Policy（CoaP）
 CoaP 将城市社交导航拆解为**离线代码进化**与**在线纯代码闭环**两个解耦阶段：
-- **在线默认模式（`code-only`）**：**0 次 LLM/VLM 推理调用**，全部决策由 AST 沙箱编译的纯 Python 技能库（当前 `v11` 共 20 项技能）+ 连续轨迹簇规划 + 确定性安全护盾完成，单步纯控延迟约 **`8–10 ms`**，逻辑完全可审计、可热编辑、无幻觉抖动。
+- **在线默认模式（`code-only`）**：**0 次 LLM/VLM 推理调用**，全部决策由 AST 沙箱编译的纯 Python 技能库（当前 `v16` 共 24 项技能）+ 多时域光滑轨迹簇规划 + 确定性安全护盾完成，单步纯控延迟约 **`8–12 ms`**，逻辑完全可审计、可热编辑、无幻觉抖动。
 - **在线混合模式（`code+rare-vlm`）**：保持相同快回路，仅在低置信度模糊路口、未知静障或长期卡滞时以非阻塞异步线程触发极低频本地 VLM（`< 2%` 帧），且 VLM 仅输出结构化语义事实 `SemanticFact`（严禁直接输出底盘控制动作）。
 - **零真值泄漏原则**：由 [`CityNavPhysicalAdapter`](../nav_cap/adapters/citynav_adapter.py) 强制隔离仿真器内部状态，任何策略技能与规划器均无法访问行人真值坐标、信号灯真值相态、NavMesh 边界或 Web Studio 专用的 `district_map` 街区底图元数据。
 
@@ -90,8 +90,8 @@ flowchart TB
 
   subgraph L1["Layer 1 · 纯物理多模态感知流水线 (nav_cap/perception/pipeline.py)"]
     direction TB
-    SE["1. StateEstimatorSkill<br/>RTK 快路径 或 延迟补偿 ICP+IMU+GPS<br/>抓地力 · 丢点率 · 双窗卡滞计时 stuck_s"]
-    LM["2. LocalManifoldSkill<br/>防切角样条 · 走廊缩放路点推进 · 22m 滚动 EDT-SDF<br/>3点建筑立面 · ±28°占道锥角 · 平行车流记忆"]
+    SE["1. StateEstimatorSkill<br/>RTK 快路径 或 延迟补偿 ICP+IMU+GPS<br/>抓地力 · 丢点率 · 双窗卡滞与抗振荡遥测"]
+    LM["2. LocalManifoldSkill<br/>防切角样条 · 走廊缩放路点推进 · 22m 滚动 EDT-SDF<br/>3点建筑立面 · ±28°占道 · 6-14m 缺口漏斗 · 28s 空间禁忌"]
     OV["3. OpenVocabVisionSkill (独立子进程 GPU 3)<br/>Grounding-DINO-tiny 7类检出 + 3D Depth 反投影 + 信号灯 ROI 判色"]
     DT["4. DynamicTrackerSkill<br/>LiDAR 前景聚类 + 视觉 3D 确认 + SORT-2D 卡尔曼 + 解析 TTC + 涌现群组凸包"]
     TS["5. TrafficSemanticSkill + RareVlmOracleSkill<br/>L1 雷达车流 -> L2 GDINO + OpenCV (灯/斑马线质心/施工/水面/沥青路缘) -> L3 异步 vLLM"]
@@ -100,10 +100,10 @@ flowchart TB
 
   L1 -->|"WorldState"| L2
 
-  subgraph L2["Layer 2 · AST 沙箱与 20 技能分层叠加决策 (nav_cap/skills & harness)"]
+  subgraph L2["Layer 2 · AST 沙箱与 24 技能分层叠加决策 (nav_cap/skills & harness)"]
     direction TB
     CTX["SkillApiContext (9 只读观测原语 + 唯一写出口 set_field_params)"]
-    ROUTE["按 priority 升序依次执行全部启用技能 (AstSandbox < 10ms/skill)<br/>10~15 巡航限速 -> 20~28 走廊/路缘/斑马线 -> 32~44 天气/弯道/占道<br/>-> 56~76 社交/贴肩/群组/骑行者 -> 82~90 施工/交规 -> 100 安全脱困"]
+    ROUTE["按 priority 升序依次执行全部启用技能 (AstSandbox < 10ms/skill)<br/>10~18 巡航/限速/自然探索 -> 20~28 走廊/路缘/斑马线 -> 32~44 天气/弯道/远视缺口/占道<br/>-> 56~76 社交/贴肩/群组/骑行者 -> 82~90 施工/交规 -> 95~100 防振荡与安全脱困"]
     FB["异常熔断 -> FallbackSafeSkill 保守兜底"]
     CTX --> ROUTE --> FB
   end
@@ -115,8 +115,8 @@ flowchart TB
     HOLD["1. 停车/礼让平滑降速门控"]
     OBS_F["2. 障碍融合: LiDAR + 3D Depth + 运动体短时预测 + 5点群组胶囊 + 视觉锥桶"]
     ESC["3. 安全脱困状态机 (NONE -> BACKUP -> BYPASS)<br/>滚动静态 SDF 车尾检验 + 4.5s 近人倒车锁 + 自动换侧"]
-    PP["4. 活跃路段防切角 + 偏置速率限幅 + 未偏置航向转向判定 + Pure-Pursuit/Stanley/I-Trim"]
-    LAT["5. 19+2 常量曲率圆弧打分 + 硬通行走廊门控 (动态响应 corridor_slack_m)"]
+    PP["4. U 型平底走廊 (Track A/B) / 精准追踪 (Track C) · 活跃路段防切角 · 偏置速率限幅"]
+    LAT["5. 17+4 多时域圆弧簇 + SDF 两段远视 (~7.5m) + 严格合法集随机探索 + 硬走廊门控"]
     VEL["6. 曲率滞回 + 5重速度剖面 + 静障原地转向解锁 + 非对称加减速限幅"]
     HOLD --> OBS_F --> ESC --> PP --> LAT --> VEL
   end
@@ -151,7 +151,7 @@ flowchart TB
 - **防切角圆角流形**：`build_corner_safe_manifold` 使用有界二次贝塞尔内切圆角（`fillet_radius = 0.14m`，不越出折线凸角）按 `0.25m` 均匀弧长重采样为 `(S, 8)` 矩阵 `[x, z, tx, tz, lnx, lnz, s, kappa]`，并在单调局部弧长窗内投影自车位置（防止自交环路跳变）。
 - **走廊宽度自适应路点推进**：为避免粗略 BEV 路线将位于马路中轴的中间路点变成“吸进车道的磁铁”，活跃路点 `_active_wp_idx` 的通过半径随 `mission_corridor_width_m` 动态缩放：
   - 精确引导（`cw <= 2.2m`）：`reach_r = 0.32m`，越过平面 `pass_r = 1.80m`；
-  - 粗略/稀疏引导（`cw = 6.5m / 9.5m`）：`reach_r = min(2.4, cw × 0.32)`，`pass_r = min(7.5, cw × 0.85)`；末段终点始终保持精确到点。
+  - 粗略/稀疏引导（`cw = 6.5m / 9.0m`）：`reach_r = min(2.4, cw × 0.32)`，`pass_r = min(7.5, cw × 0.85)`；末段终点始终保持精确到点。
 - **滚动静态占据与精确 EDT-SDF**：维护以自车为中心的 `22m × 22m`（`0.15m/格`，`147×147`）世界对齐滚动概率栅格（衰减 `0.92`，命中 `+0.35`，自由射线 `-0.14`），阈值 `>= 0.48` 过滤瞬态行人后执行 `distance_transform_edt` 得到精确欧氏距离场与法向梯度。
 - **纯几何街区结构探测**：
   - **三向基础净空**：`left_clear_m`、`right_clear_m`（`6m`）、`front_clear_m`（`9m`）。
@@ -292,13 +292,13 @@ flowchart LR
   FOR --> ARC["LLMArchitect / 工程师修订<br/>生成或优化纯 Python 技能源码"]
   ARC --> SBX["AstSandbox 静态 AST + 计时验证"]
   SBX --> GATE["多轮验证集指标门控<br/>(Success · 碰撞 · 超时 · 违规 · 实景复测)"]
-  GATE -->|"通过晋升"| REG["nav_cap/skills/evolved/skill_registry.json (v11)"]
+  GATE -->|"通过晋升"| REG["nav_cap/skills/evolved/skill_registry.json (v16 · 24 技能)"]
   REG --> WEB["Web Studio 热加载 + 回归测试"]
 ```
 
 - **并行高速评测**：[`scripts/eval_coap_validation.py`](../scripts/eval_coap_validation.py) 支持 `--workers 64` 多核并行评测全量 300-Episode `validation` 集，并支持 `--endpoint http://127.0.0.1:8771` 接入真实 UE5/CARLA 渲染与 GPU 3 Grounding-DINO。
 - **自动进化闭环**：[`nav_cap/evolution/`](../nav_cap/evolution/) 包含失败取证 [`failure_forensics.py`](../nav_cap/evolution/failure_forensics.py)、本地 vLLM 架构师 [`llm_architect.py`](../nav_cap/evolution/llm_architect.py) 与闭环进化主循环 [`evolution_loop.py`](../nav_cap/evolution/evolution_loop.py)（入口 [`scripts/evolve_skills.py`](../scripts/evolve_skills.py)）。
-- **Web Studio 实时观测与交互**：[`nav_cap/web/`](../nav_cap/web/) 提供统一测试台（CoaP + 18+ 外部基线），包含实时俯视图右下角**街区 BEV 导航小地图**、三分集四维子筛选、分阶段加载反馈与在线 AST 技能热编辑，由 [`scripts/studio_ctl.sh`](../scripts/studio_ctl.sh) 一键启停全部服务。
+- **Web Studio 实时观测与交互**：[`nav_cap/web/`](../nav_cap/web/) 提供统一测试台（Web 端共 20 项：CoaP×2 + 18 项外部方法；CLI 另含 3 项本地 vLLM Agent-as-Policy 共 23 项），包含实时俯视图右下角**街区 BEV 导航小地图**、三分集四维子筛选、分阶段加载反馈与在线 AST 技能热编辑，由 [`scripts/studio_ctl.sh`](../scripts/studio_ctl.sh) 一键启停全部服务。
 
 ---
 
@@ -309,9 +309,9 @@ flowchart LR
 - [`nav_cap/perception/`](../nav_cap/perception/)：
   - [`pipeline.py`](../nav_cap/perception/pipeline.py) · [`state_estimator.py`](../nav_cap/perception/state_estimator.py) · [`local_manifold.py`](../nav_cap/perception/local_manifold.py)
   - [`open_vocab_vision.py`](../nav_cap/perception/open_vocab_vision.py) · [`dynamic_tracker.py`](../nav_cap/perception/dynamic_tracker.py) · [`traffic_semantic.py`](../nav_cap/perception/traffic_semantic.py) · [`rare_vlm_oracle.py`](../nav_cap/perception/rare_vlm_oracle.py)
-- [`nav_cap/skills/`](../nav_cap/skills/)：20 项 CoaP `v11` 纯代码技能 [`seed_skills.py`](../nav_cap/skills/seed_skills.py)、注册表 [`registry.py`](../nav_cap/skills/registry.py) 与版本化存储 [`evolved/skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)
+- [`nav_cap/skills/`](../nav_cap/skills/)：24 项 CoaP `v16` 纯代码技能 [`seed_skills.py`](../nav_cap/skills/seed_skills.py)、注册表 [`registry.py`](../nav_cap/skills/registry.py) 与版本化存储 [`evolved/skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)
 - [`nav_cap/harness/`](../nav_cap/harness/)：主策略引擎 [`policy_engine.py`](../nav_cap/harness/policy_engine.py)、受控 API [`api_primitives.py`](../nav_cap/harness/api_primitives.py)、AST 沙箱 [`sandbox.py`](../nav_cap/harness/sandbox.py) 与独立安全护盾 [`safety_shield.py`](../nav_cap/harness/safety_shield.py)
 - [`nav_cap/field/`](../nav_cap/field/)：光滑轨迹簇主规划器 [`trajectory_lattice.py`](../nav_cap/field/trajectory_lattice.py)、兼容控制与 BEV 场采样 [`streamline_controller.py`](../nav_cap/field/streamline_controller.py)
 - [`nav_cap/evolution/`](../nav_cap/evolution/) & [`scripts/eval_coap_validation.py`](../scripts/eval_coap_validation.py)：离线失败取证、vLLM 技能进化与 64 核并行验证集评测
-- [`docs/coap_benchmark_report.md`](./coap_benchmark_report.md)：300-Episode 验证集 5 轮演进与 UE5/CARLA 实景 RGB-D 闭环评测报告
-- [`docs/citynav_navigation_baselines.md`](./citynav_navigation_baselines.md)：全部 20 项导航基线输入输出、原理与验收文档
+- [`docs/coap_benchmark_report.md`](./coap_benchmark_report.md)：300-Episode 验证集多轮演进（`v7→v11` 5 轮 + `v12→v16` 6 轮）、Track A/B/C 配对验证与 UE5/CARLA 实景 RGB-D 闭环评测报告
+- [`docs/citynav_navigation_baselines.md`](./citynav_navigation_baselines.md)：全部 23 项导航方法（Web Studio 20 项 + CLI Agent-as-Policy 3 项）输入输出、原理、6 维度指标与验收文档

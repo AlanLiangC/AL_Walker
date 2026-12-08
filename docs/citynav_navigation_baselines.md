@@ -1,6 +1,6 @@
 # CityNav 导航基线与全策略技术参考
 
-本文档说明 AL_Walker / CityNav 测评平台已接入的 **23 项导航方法**（2 项 CoaP + 4 项经典控制 + 6 项点目标神经策略 + 3 项图像目标 + 3 项通用本地 vLLM Agent-as-Policy 范式 + 3 项 VLA/工具智能体 + 1 项语义检查组件 + 1 项待发布研究跟踪），覆盖每个策略的**精确输入、输出、导航原理**、**6 维度评测指标与 CNI 综合指数**、**多卡高效全量评测脚本**与**实测验收记录**。
+本文档说明 AL_Walker / CityNav 测评平台已接入的 **23 项导航方法**（21 项闭环策略：2 项 CoaP + 4 项经典控制 + 6 项点目标神经策略 + 3 项图像目标 + 3 项通用本地 vLLM Agent-as-Policy 范式 + 3 项 VLA/工具智能体；以及 1 项 ROAM 单帧语义检查组件 + 1 项 WayTrace 待发布研究跟踪；其中 Web Studio 交互面板收录 20 项，CLI 另含 3 项本地 vLLM Agent-as-Policy），覆盖每个策略的**精确输入、输出、导航原理**、**6 维度评测指标与 CNI 综合指数**、**多卡高效全量评测脚本**与**实测验收记录**。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 0. Track A / B / C 公平评测协议（`--track auto|track-a|track-b|track-c`）
 
-全部 20 项导航方法（经典控制、点目标神经网络、图像目标、VLM/VLA/工具智能体与 CoaP）均已统一接入 **Track A / B / C 三轨公平评测协议**（Web Studio `#sel-track` 下拉框及 CLI 参数 `--track`）：
+全部 **21 项闭环导航方法**（经典控制、点目标神经网络、图像目标、本地 vLLM Agent-as-Policy、VLA/工具智能体与 CoaP）均已统一接入 **Track A / B / C 三轨公平评测协议**（Web Studio `#sel-track` 下拉框及 CLI 参数 `--track`）：
 
 | 赛道 (`--track`) | 引导类型 | 策略可见导航输入 | 公平性与适用对象 |
 | --- | :---: | --- | --- |
@@ -59,7 +59,7 @@
 
 ---
 
-## 二、全量 20 项策略：输入、输出与导航原理
+## 二、全量 23 项策略：输入、输出与导航原理
 
 > **坐标系约定**：除特别说明外，适配器统一将局部航点/目标表示为机器人自车坐标系 `[x_forward (m), y_left (m)]`（前为正、左为正），并通过统一运动学跟踪器 `track_waypoint`（前视纯追踪 + 原地转向阈值 `|angle| > 0.65 rad`）或速度映射 `command(v, yaw_left)` 转为仿真器 `(throttle, turn, brake)`。
 
@@ -67,7 +67,7 @@
 
 | 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
 | --- | --- | --- | --- |
-| **CoaP (`code-only`)** | 前视 RGB (`86°` FoV)、同步 Metric Depth (`144×256`)、240° 2D LiDAR (`361` 射线 / `35 m`)、GPS/IMU、任务导航折线与必经点（默认 10 Hz / `ticks=2`） | 连续控制量 `(throttle, turn, brake)`；内部输出光滑候选轨迹簇、最优轨迹、激活技能代码及矢量场参数总线 | **纯传感器感知 + 纯代码技能库 + 连续矢量场与光滑轨迹簇 (Smooth Lattice) + 安全护盾**：Grounding-DINO 异步开放检测 + 深度反投影 + LiDAR 动态追踪与群体包络 → 优先级纯代码技能树调制矢量场参数（含双阶段防卡死 `BACKUP → BYPASS`、红绿灯/停牌停线控制、水域与人行道边界硬约束）→ 轨迹簇评分 + 硬刹安全护盾。**0 次 VLM 调用**，纯高频闭环（~12 ms/步）。 |
+| **CoaP (`code-only`)** | 前视 RGB (`86°` FoV)、同步 Metric Depth (`144×256`)、240° 2D LiDAR (`361` 射线 / `35 m`)、GPS/IMU、任务导航折线与 Track A/B/C 引导（默认 10 Hz / `ticks=2`） | 连续控制量 `(throttle, turn, brake)`；内部输出多时域光滑候选轨迹簇、最优轨迹、激活技能代码及 22 维矢量场参数总线 | **纯传感器感知 + 离线进化纯代码技能库（当前 `v16` · 24 项技能）+ 多时域光滑轨迹簇 + 独立安全护盾**：Grounding-DINO 异步开放检测 + 3D 深度反投影 + 240° 动态追踪与群体包络 + 6–14 m 远视缺口与 28 s 空间禁忌记忆 → 分层优先级纯代码技能调制参数总线 → U 型走廊与严格合法集随机探索轨迹簇规划（含双阶段防卡死 `BACKUP → BYPASS`）→ 确定性物理硬刹护盾。**0 次 VLM 调用**，纯高频闭环（~8–12 ms/步）。 |
 | **CoaP + Rare-VLM (`code+rare-vlm`)** | 同 `code-only`，外加在低置信度/复杂交通语义歧义时按需发送当前前视 RGB 至本地 VLM | 同 `code-only`，外加结构化语义事实 `SemanticFact`（信号灯、施工区、人群形态、建议通行侧与置信度） | 在 `code-only` 基础上增加**稀疏 VLM 语义门控**：仅在规则/CV 检测不确定时异步请求本地 Qwen-VL 返回结构化场景事实（绝不直接输出底层控制动作），将语义事实注入技能树辅助决策，VLM 调用率通常 `< 3%`。 |
 
 ### 2. 经典机器人控制基线（4 项）
@@ -313,9 +313,9 @@ bash scripts/run_full_benchmark.sh --gpus 2 --gpu-ids 2,3 --method "dwa,coap,flo
 | `x-navdp` (5 Hz RGB-D) | `A: 82.0 (150步, 边界)` vs `C: 82.0 (508步, 边界)` | `A: 82.0 (155步, 路灯)` vs `C: 82.0 (155步, 路灯)` | **0 次乱穿**，UE5 街区深度推理与 Track A 兼容一致 |
 | **`coap` (10 Hz RGB-D+LiDAR)** | **`A: ✅ 到达 (88.0, 796步, 0严重违规)`** vs **`C: ✅ 到达 (88.0, 886步, 0严重违规)`** | **`A: 100.0 (0严重违规)`** vs **`C: 90.0 (0严重违规)`** | **唯一在实景 Track A/C 均达成零严重违规安全到达的策略**，且 Track A U 型走廊更快 |
 
-### 5. 2026-12-03 全量 20 项方法 Smoke Test 与多卡流水线端到端验证
+### 4. 2026-12-03 全量 20 项闭环方法 Smoke Test 与多卡流水线端到端验证
 
-1. **全量 20 项方法对应 Track A / B / C 实景 Smoke Test（`native-04-s01`，统一聚合输出见 [benchmark_smoke_all20_report/leaderboard.md](../.eden/results/benchmark_smoke_all20_report/leaderboard.md)）**：
+1. **全量 20 项闭环方法对应 Track A / B / C 实景 Smoke Test（`native-04-s01`，注：`coap` 代表 `code-only` 主路径；统一聚合输出见 [benchmark_smoke_all20_report/leaderboard.md](../.eden/results/benchmark_smoke_all20_report/leaderboard.md)）**：
    - **Track A（经典 + 点目标 + CoaP，11/11 PASS）**：`pure-pursuit`、`dwa`、`orca`、`mppi`、`flowpilot`、`citywalker`、`mbra`、`s2e-bc`、`x-navdp`、`socialnav`、`coap`；
    - **Track B（Agent-as-Policy + VLA + 工具代理，6/6 PASS）**：`vlm-agent`（`parse_ok=100%`, `6,035 tok`）、`vlm-skill-agent`（`parse_ok=100%`, `6,233 tok`）、`llm-agent`（`parse_ok=100%`, `4,157 tok`）、`vlm-waypoints`、`navharness`、`navgpt3-vla`；
    - **Track C（ImageGoal + 自动参考图采集，3/3 PASS）**：`capture_goal_images` → `gnm`、`vint`、`nomad`。
@@ -323,7 +323,7 @@ bash scripts/run_full_benchmark.sh --gpus 2 --gpu-ids 2,3 --method "dwa,coap,flo
    - 验证了 8 卡 `--dry-run` 自动拓扑规划（`x-navdp` 8×Render+Policy、`Qwen2.5-VL-7B` 4R+4V、`Qwen2.5-VL-32B` 2R+3×TP2、`Qwen2.5-VL-72B` 4R+1×TP4、`DeepSeek-V4-Flash` 8×TP1+48 CPU workers，0 卡闲置）；
    - 验证了 5 方法 × 2 集（`dwa`, `coap`, `flowpilot`, `vlm-agent`, `vlm-skill-agent` × `native-04-s01`, `boulevard-07-e03`）真实调度、汇总与 `benchmark_summary.json` / `leaderboard.md` / `leaderboard.tex` 一键产出（`.eden/results/pipeline_e2e_verify/report/`）。
 
-### 6. 历史整集基线验收存档
+### 5. 历史整集基线验收存档
 
 - 原生渲染 `native-02-e02`（普通 GPS/IMU、严规即停、护盾关闭）五项点目标基线整集记录见 [deploy-20261202/results.json](../.eden/baselines/deploy-20261202/results.json)（MBRA 34.55 s 到达、安全分 100、SPL 0.9538；其余 4 项分别在 7.2–20.3 s 触碰场景边界或行人）。
 - 2026 推荐七项方法接入范围、轨迹与视频索引见 [rollout-20261202/results.json](../.eden/baselines/rollout-20261202/results.json)。

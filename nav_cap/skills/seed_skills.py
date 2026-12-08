@@ -269,6 +269,43 @@ def build_seed_skills() -> list[SkillRecord]:
 ''',
         ),
         SkillRecord(
+            name="OnlineSemanticAStarSkill",
+            priority=25,
+            category="geometry",
+            description="Follows the pure-sensor online 2D metric occupancy + 5-tier open-vocabulary semantic A* corridor with narrow-doorway unsealing and anisotropic anti-backtrack routing.",
+            version=18,
+            origin="v18-unsealed-doorway-semantic-astar",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    p = api.current_params()
+    if not road.online_astar_active:
+        return False
+    turn_mag = abs(road.online_subgoal_left_rad)
+    clr = road.online_corridor_clear_m
+    if road.scene_is_indoor:
+        v_cap = clip(0.42 + 0.55 * max(0.0, clr - 0.24) - 0.32 * turn_mag, 0.36, 0.90)
+        slack = 0.22 if clr < 0.72 else 0.38
+        k_ln = 2.25 if clr < 0.72 else 1.80
+        la = 0.60 if (clr < 0.70 or turn_mag > 0.42) else 0.78
+    else:
+        v_cap = clip(0.84 + 0.35 * min(clr, 1.4) - 0.28 * turn_mag, 0.56, 1.32)
+        slack = 0.48 if road.surface_hazard_ahead < 0.5 else 0.30
+        k_ln = 1.75 if road.online_detour_ratio > 1.15 else 1.40
+        la = 0.76 if turn_mag > 0.42 else 0.96
+    api.set_field_params(
+        v_max=min(p.v_max, v_cap),
+        k_lane=max(p.k_lane, k_ln),
+        corridor_slack_m=slack,
+        lateral_bias=0.0,
+        lookahead_scale=min(p.lookahead_scale, la),
+        exploration_temp=0.0 if road.scene_is_indoor else min(p.exploration_temp, 0.03),
+        mode_tag="ONLINE_SEMANTIC_ASTAR",
+        reason="Track pure-sensor online semantic-occupancy A* corridor",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
             name="SidewalkBoundaryMarginSkill",
             priority=26,
             category="corridor",
@@ -348,6 +385,46 @@ def build_seed_skills() -> list[SkillRecord]:
         corridor_slack_m=max(p.corridor_slack_m, abs(target_bias) + 0.45),
         mode_tag="VISUAL_CROSSWALK_SEEK",
         reason="Align laterally onto visually detected zebra crosswalk stripes",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
+            name="SemanticSurfaceGuardSkill",
+            priority=29,
+            category="vision",
+            description="Uses GPU open-vocabulary 5-tier traversability segmentation (SAN: crosswalk < sidewalk < road < unobserved < nature) with slope-immune depth veto to keep the robot on sidewalks/crosswalks and off lawns/flowerbeds.",
+            version=18,
+            origin="v18-5tier-semantic-surface-guard",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    p = api.current_params()
+    if road.scene_is_indoor or road.surface_hazard_ahead < 0.8:
+        return False
+    c_c = road.surface_center_cost
+    c_l = road.surface_left_cost
+    c_r = road.surface_right_cost
+    best_side = min(c_l, c_r)
+    if best_side >= c_c - 0.85:
+        api.set_field_params(
+            v_max=min(p.v_max, 0.72),
+            mode_tag="SEMANTIC_HAZARD_CAUTION",
+            reason="Cautious speed across visually detected non-sidewalk surface",
+        )
+        return True
+    go_left = c_l <= c_r
+    safe_clr = road.left_clear_m if go_left else road.right_clear_m
+    if safe_clr < 0.85:
+        return False
+    mag = 0.78 if road.surface_hazard_ahead >= 1.5 else 0.62
+    bias = clip(road.center_offset_m + (mag if go_left else -mag), -1.65, 1.65)
+    api.set_field_params(
+        v_max=min(p.v_max, 0.76),
+        lateral_bias=bias,
+        corridor_slack_m=max(p.corridor_slack_m, abs(bias) + 0.45),
+        k_lane=1.05,
+        mode_tag="SEMANTIC_SURFACE_GUARD",
+        reason="Steer onto visually verified walkable sidewalk/crosswalk away from road or lawn",
     )
     return True
 ''',
@@ -533,6 +610,42 @@ def build_seed_skills() -> list[SkillRecord]:
         social_radius=max(p.social_radius, 1.40),
         mode_tag=keep_tag,
         reason="Blind occlusion edge cautious approach",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
+            name="IndoorDoorwayPrecisionSkill",
+            priority=46,
+            category="geometry",
+            description="Zero-clip indoor doorway and furniture centering skill with 0.18m unsealed doorway corridor clearance, strong wall-centering cost, and zero lateral stochastic jitter.",
+            version=18,
+            origin="v18-unsealed-doorway-precision",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    p = api.current_params()
+    if not road.scene_is_indoor:
+        return False
+    tight = (
+        road.online_corridor_clear_m < 0.52
+        or min(road.left_clear_m, road.right_clear_m) < 0.62
+        or road.front_clear_m < 1.25
+    )
+    if not tight:
+        return False
+    lc = min(road.left_clear_m, 2.0)
+    rc = min(road.right_clear_m, 2.0)
+    center_nudge = clip((lc - rc) * 0.24, -0.28, 0.28)
+    v_cap = clip(0.46 + 0.55 * max(0.0, min(road.online_corridor_clear_m, road.front_clear_m) - 0.18), 0.44, 0.84)
+    api.set_field_params(
+        v_max=min(p.v_max, v_cap),
+        k_lane=max(p.k_lane, 2.40),
+        lateral_bias=center_nudge,
+        corridor_slack_m=0.22,
+        lookahead_scale=0.56,
+        exploration_temp=0.0,
+        mode_tag="INDOOR_DOORWAY_PRECISION",
+        reason="Zero-clip indoor doorway & furniture centering precision mode",
     )
     return True
 ''',
@@ -1055,6 +1168,46 @@ def build_seed_skills() -> list[SkillRecord]:
         taboo_weight=3.00,
         mode_tag="ANTI_OSCILLATION_BREAKOUT",
         reason="Break repetitive oscillation via taboo memory & legal-set stochastic gap commit",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
+            name="OnlineDeadEndEscapeSkill",
+            priority=96,
+            category="recovery",
+            description="Commits deterministically to the pure-sensor online A* detour corridor with exterior-void suppression and crisp in-place pivot escaping wall-traps and multi-room dead-ends.",
+            version=18,
+            origin="v18-online-deadend-escape",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    ego = api.get_ego_state()
+    p = api.current_params()
+    if not road.online_astar_active:
+        return False
+    if p.full_stop_hold or p.stop_line_active or p.yield_wait:
+        return False
+    need_detour = (
+        road.online_detour_ratio >= 1.24
+        or abs(road.online_subgoal_left_rad) >= 0.72
+        or (ego.revisit_heat >= 0.35 and abs(road.online_subgoal_left_rad) >= 0.35)
+    )
+    if not need_detour:
+        return False
+    go_left = road.online_subgoal_left_rad >= 0.0
+    step = 0.55 if road.scene_is_indoor else 0.85
+    api.set_field_params(
+        v_max=min(max(p.v_max, 0.42), 0.62 if road.scene_is_indoor else 0.88),
+        lateral_bias=step if go_left else -step,
+        corridor_slack_m=0.28 if road.scene_is_indoor else 0.55,
+        k_lane=2.10 if road.scene_is_indoor else 1.55,
+        lookahead_scale=0.58 if road.scene_is_indoor else 0.75,
+        exploration_temp=0.0,
+        horizon_scale=1.65,
+        commit_s=2.0,
+        taboo_weight=2.6,
+        mode_tag="ONLINE_DEADEND_ESCAPE",
+        reason="Follow verified online sensor A* detour out of wall-trap or dead-end",
     )
     return True
 ''',

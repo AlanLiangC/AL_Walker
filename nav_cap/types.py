@@ -65,6 +65,16 @@ class RawSensorBundle:
     macro_waypoints: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), dtype=np.float32))
     guidance_hint: str = ""
     public_map_rgb: np.ndarray | None = None  # (256, 256, 3) uint8 zero-GT static OSM-style BEV map tile (Track B only)
+    # Optional pure-sensor online semantic occupancy & A* corridor summary (CoaP v17, zero GT)
+    online_astar_active: bool = False
+    online_detour_ratio: float = 1.0
+    online_subgoal_left_rad: float = 0.0
+    online_corridor_clear_m: float = 2.0
+    surface_hazard_ahead: float = 0.0
+    surface_left_cost: float = 1.0
+    surface_center_cost: float = 1.0
+    surface_right_cost: float = 1.0
+    scene_is_indoor: bool = False
 
 
 @dataclass(slots=True)
@@ -135,6 +145,16 @@ class RoadGeometry:
     best_gap_width_m: float = 3.0         # physical opening width of best navigable gap (m)
     best_gap_depth_m: float = 9.0         # navigable depth of best gap (0..14 m)
     ahead_deadend_risk: float = 0.0       # [0, 1] high when straight ahead closes < 4.2m while side corridor is deep
+    # Pure-sensor online semantic map & A* corridor telemetry (CoaP v17, zero GT)
+    online_astar_active: bool = False
+    online_detour_ratio: float = 1.0      # A* path length / straight-line distance (>1.25 = multi-room/intersection detour)
+    online_subgoal_left_rad: float = 0.0  # signed bearing (+left, -right) to verified online A* subgoal
+    online_corridor_clear_m: float = 2.0  # min EDT clearance along next 1.5m of online A* corridor
+    surface_hazard_ahead: float = 0.0     # 0=walkable/unknown, 1=asphalt road, 2=grass/lawn/flowerbed
+    surface_left_cost: float = 1.0        # mean semantic traversal cost in front-left wedge
+    surface_center_cost: float = 1.0      # mean semantic traversal cost straight ahead
+    surface_right_cost: float = 1.0       # mean semantic traversal cost in front-right wedge
+    scene_is_indoor: bool = False
 
 
 @dataclass(slots=True)

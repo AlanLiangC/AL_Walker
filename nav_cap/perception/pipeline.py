@@ -85,6 +85,16 @@ class PerceptionPipeline:
             obs, last_action=last_action, intentionally_waiting=intentionally_waiting
         )
         road, goal, manifold = self.manifold_skill.update(ego, obs)
+        # Propagate optional pure-sensor online semantic-map & A* summary (CoaP v17, zero GT)
+        road.online_astar_active = bool(obs.online_astar_active)
+        road.online_detour_ratio = float(obs.online_detour_ratio)
+        road.online_subgoal_left_rad = float(obs.online_subgoal_left_rad)
+        road.online_corridor_clear_m = float(obs.online_corridor_clear_m)
+        road.surface_hazard_ahead = float(obs.surface_hazard_ahead)
+        road.surface_left_cost = float(obs.surface_left_cost)
+        road.surface_center_cost = float(obs.surface_center_cost)
+        road.surface_right_cost = float(obs.surface_right_cost)
+        road.scene_is_indoor = bool(obs.scene_is_indoor)
         visual_dets = self.vision_skill.update(ego, obs)
         agents, groups = self.tracker_skill.update(
             ego, road, obs, self.manifold_skill, visual_detections=visual_dets

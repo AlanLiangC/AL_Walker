@@ -1,6 +1,8 @@
-# AL_Walker CoaP UE5 实景渲染闭环评测报告
+# AL_Walker CoaP 验证集演进与 UE5 实景渲染闭环评测报告
 
-本文档位于项目工作空间内（`docs/coap_benchmark_report.md`），记录 **Code-Only-as-Policy（`nav_cap/`）** 在 **100% 真实 UE5 渲染 + 纯物理传感器（RGB · Metric Depth · 2D LiDAR · IMU · GPS · Route，零真值泄漏）** 条件下的闭环评测、消融演进及轨迹平滑度结果。
+本文档位于项目工作空间内（`docs/coap_benchmark_report.md`），系统记录 **Code-Only-as-Policy（`nav_cap/`，当前发布版本 `v16 · 24 项技能`）** 从早期 UE5 实景闭环（`v1–v7`）、CityNav v5 300-Episode 验证集 `v7→v11`（5 轮）演进、Track A/B/C 公平协议配对验证，到 `v12→v16` 长视野远视 + 抗振荡 + 严格合法集随机探索（6 轮 `1,800` 次全量验证与 UE5/CARLA 实景 RGB-D 复测）的完整实验轨迹与自动化回归验收结果。所有评测均严格遵循 **零真值泄漏** 与 **`test`（500 Episodes）零触碰** 原则。
+
+> **速览导航**：[1–4. 早期 UE5 实景基线与 v1–v7 架构跃迁](#1-评测环境与物理约束) · [5. 自动化回归验收](#5-自动化回归测试与-studio-全量基线验收) · [6. 300-Val 演进 v7→v11](#6-citynav-v5-验证集300-episodes多轮并行演进与-20-技能-coap-v11-评测) · [7. Track A/B/C 协议与 U 型走廊验证](#7-track-a--b--c-公平评测协议--coap-u-型平底走廊升级验证2026-12-03) · [8. CoaP v12→v16 长视野与抗振荡演进（当前发布）](#8-coap-v12--v16-长视野远视--抗振荡记忆--严格合法集随机探索-6-轮验证集演进1800-次全量验证)
 
 ---
 
