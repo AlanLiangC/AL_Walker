@@ -31,6 +31,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from abotn_bench.agents.base import BaseAbotnAgent, fl_to_rf, obs_rgb_uint8
+from abotn_bench.agents.vlm_advisor import EventTriggeredVlmAdvisor
 from abotn_bench.config import ensure_abotn_on_path
 from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
 from nav_cap.perception.online_semantic_map import (
@@ -61,6 +62,9 @@ class CoapAbotnAgent(BaseAbotnAgent):
         use_triview_depth: bool = True,
         adaptive_triview: bool = True,
         use_san_semantics: bool = True,
+        use_vlm_advisor: bool = False,
+        vlm_url: str = "http://127.0.0.1:8878/v1",
+        vlm_model: str = "gpt-roam-qwen",
         device: str = "cuda:0",
         **kwargs: Any,
     ) -> None:
@@ -74,6 +78,7 @@ class CoapAbotnAgent(BaseAbotnAgent):
         self.use_triview_depth = bool(use_triview_depth)
         self.adaptive_triview = bool(adaptive_triview)
         self.use_san_semantics = bool(use_san_semantics) and (not self.is_indoor)
+        self.use_vlm_advisor = bool(use_vlm_advisor)
         self.device = str(device)
 
         self.agent = CodeOnlyPolicyAgent(mode="code-only")
@@ -81,6 +86,9 @@ class CoapAbotnAgent(BaseAbotnAgent):
         self._segmenter: Optional[SanTraversabilitySegmenter] = None
         if self.use_san_semantics:
             self._segmenter = SanTraversabilitySegmenter.get_shared(device=self.device)
+        self._vlm_advisor: Optional[EventTriggeredVlmAdvisor] = None
+        if self.use_vlm_advisor:
+            self._vlm_advisor = EventTriggeredVlmAdvisor(base_url=vlm_url, model_name=vlm_model)
 
         self._sim_time = 0.0
         self._step_idx = 0
@@ -104,6 +112,8 @@ class CoapAbotnAgent(BaseAbotnAgent):
         self.last_debug = {}
         self.agent.reset()
         self.online_map.reset()
+        if self._vlm_advisor is not None:
+            self._vlm_advisor.reset()
 
     def _fetch_single_depth(
         self,
@@ -259,6 +269,34 @@ class CoapAbotnAgent(BaseAbotnAgent):
 
         # Plan pure-sensor online A* corridor & semantic summary
         map_sum = self.online_map.plan_and_summarize(pose, goal_xy)
+
+        # Optional System-2 Event-Triggered VLM routing advisor (disabled by default in canonical No-VLM CoaP v19)
+        vlm_note = ""
+        if self._vlm_advisor is not None and self._vlm_advisor.available:
+            tgt_fl = np.asarray(observation.target_position, dtype=np.float64)
+            goal_left_rad = math.atan2(float(tgt_fl[1]), float(tgt_fl[0]))
+            hint = self._vlm_advisor.maybe_advise(
+                step_idx=self._step_idx,
+                is_indoor=self.is_indoor,
+                dist_m=dist,
+                goal_left_rad=goal_left_rad,
+                rgbs=rgbs,
+                surface_hazard=map_sum.surface_hazard_ahead,
+                detour_ratio=map_sum.detour_ratio,
+                intersection_mode=map_sum.intersection_mode,
+                stall_steps=self._stall_steps,
+            )
+            if hint is not None:
+                vlm_note = f"{hint.safe_route_side}:{hint.crosswalk_side}({hint.reason})"
+                if hint.strength > 0.0 or hint.avoid_straight_road:
+                    self.online_map.apply_vlm_directional_bias(
+                        pose=pose,
+                        preferred_left_rad=hint.preferred_left_rad,
+                        avoid_straight_road=hint.avoid_straight_road,
+                        strength=max(hint.strength, 1.2),
+                    )
+                    map_sum = self.online_map.plan_and_summarize(pose, goal_xy)
+
         route_cn = map_sum.path_cn_xz
         if route_cn is None or len(route_cn) < 2:
             gx_cn, gz_cn = -float(goal_xy[1]), -float(goal_xy[0])
@@ -310,6 +348,9 @@ class CoapAbotnAgent(BaseAbotnAgent):
             surface_center_cost=map_sum.surface_center_cost,
             surface_right_cost=map_sum.surface_right_cost,
             scene_is_indoor=self.is_indoor,
+            online_crosswalk_active=map_sum.crosswalk_active,
+            online_intersection_mode=map_sum.intersection_mode,
+            online_used_r_hard=map_sum.used_r_hard,
         )
         self._sim_time += 0.10
         self._step_idx += 1
@@ -323,7 +364,7 @@ class CoapAbotnAgent(BaseAbotnAgent):
                 best_arc = arc
                 break
 
-        # Modulate step length using active CoaP v17 skill v_max + corridor EDT clearance
+        # Modulate step length using active CoaP v19 skill v_max + corridor EDT clearance
         skill_v_max = float((telem.get("field_params") or {}).get("v_max", 1.0))
         mid_i = self.LIDAR_N // 2
         front_cone = lidar_ranges[max(0, mid_i - 16) : min(self.LIDAR_N, mid_i + 17)]
@@ -355,7 +396,7 @@ class CoapAbotnAgent(BaseAbotnAgent):
 
         wp_rf = fl_to_rf(traj_fl)
         self.last_debug = {
-            "mode": f"COAP_v18 ({telem.get('active_skill', 'Cruise')})",
+            "mode": f"COAP_v19 ({telem.get('active_skill', 'Cruise')})",
             "active_skill": telem.get("active_skill", ""),
             "mode_tag": telem.get("mode_tag", ""),
             "shield": shield_tag or (action.shield_reason if action.shield_triggered else ""),
@@ -363,6 +404,9 @@ class CoapAbotnAgent(BaseAbotnAgent):
             "corridor_clear_m": round(float(map_sum.corridor_clear_m), 2),
             "detour_ratio": round(float(map_sum.detour_ratio), 2),
             "surface_hazard": round(float(map_sum.surface_hazard_ahead), 1),
+            "intersection_mode": bool(map_sum.intersection_mode),
+            "crosswalk_active": bool(map_sum.crosswalk_active),
+            "used_r_hard": round(float(map_sum.used_r_hard), 2),
             "dist_m": round(dist, 3),
             "traj_fl": traj_fl.tolist(),
         }
@@ -402,23 +446,67 @@ class CoapAbotnAgent(BaseAbotnAgent):
             dirs[:, 1] = np.sin(theta)
         return pts, dirs
 
+    def _lidar_ray_clear(
+        self,
+        lidar_ranges: np.ndarray,
+        ang_left_rad: float,
+        half_cone_deg: float = 5.0,
+        pct: float = 25.0,
+    ) -> float:
+        """Query instantaneous 240-deg virtual LiDAR clearance along a local (+left) bearing."""
+        # LiDAR convention: -left, +right
+        theta = -float(ang_left_rad)
+        if theta < self.LIDAR_MIN_RAD - 0.05 or theta > self.LIDAR_MAX_RAD + 0.05:
+            return 5.0
+        angle_step = (self.LIDAR_MAX_RAD - self.LIDAR_MIN_RAD) / (self.LIDAR_N - 1)
+        idx_c = int(round((theta - self.LIDAR_MIN_RAD) / angle_step))
+        hw = max(1, int(round(math.radians(half_cone_deg) / angle_step)))
+        i0 = max(0, idx_c - hw)
+        i1 = min(self.LIDAR_N, idx_c + hw + 1)
+        if i0 >= i1:
+            return 5.0
+        cone = lidar_ranges[i0:i1]
+        return float(np.percentile(cone, pct))
+
+    def _lidar_chord_ok(
+        self,
+        lidar_ranges: np.ndarray,
+        pt_fl: np.ndarray,
+        margin_m: float,
+    ) -> bool:
+        """Verify instantaneous live LiDAR along narrow center ray (prevents mole-tunneling without sealing doorways!)."""
+        step_d = math.hypot(float(pt_fl[0]), float(pt_fl[1]))
+        if step_d < 0.03:
+            return True
+        ang = math.atan2(float(pt_fl[1]), float(pt_fl[0]))
+        ray_c = self._lidar_ray_clear(
+            lidar_ranges,
+            ang,
+            half_cone_deg=4.0 if self.is_indoor else 5.0,
+            pct=25.0 if self.is_indoor else 20.0,
+        )
+        return ray_c >= (step_d + margin_m)
+
     def _truncate_safe_trajectory(
         self,
         pose: np.ndarray,
         pts_fl: np.ndarray,
         dirs_fl: np.ndarray,
         min_edt_thresh: float,
+        lidar_ranges: Optional[np.ndarray] = None,
+        lidar_margin: float = 0.14,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Verify all 5 waypoints so evaluator early-arrival jump can never cut through an obstacle!"""
+        """Verify all 5 waypoints against online EDT (and near-step live LiDAR) so early-arrival jump never clips!"""
         safe_pts = pts_fl.copy()
         safe_dirs = dirs_fl.copy()
         last_safe_idx = -1
         for i in range(len(pts_fl)):
             min_e, _, _ = self.online_map.eval_chord_fl(pose, pts_fl[i])
-            if min_e >= min_edt_thresh:
+            # Check live LiDAR on the immediate execution steps (wp[0], wp[1]) so curved doorways at wp[2..4] aren't falsely truncated
+            lidar_ok = True if (lidar_ranges is None or i >= 2) else self._lidar_chord_ok(lidar_ranges, pts_fl[i], lidar_margin)
+            if min_e >= min_edt_thresh and lidar_ok:
                 last_safe_idx = i
             else:
-                # Clamp remaining tail waypoints to the farthest verified safe point
                 if last_safe_idx >= 0:
                     safe_pts[i:] = safe_pts[last_safe_idx]
                     safe_dirs[i:] = safe_dirs[last_safe_idx]
@@ -437,19 +525,26 @@ class CoapAbotnAgent(BaseAbotnAgent):
         step_target: float,
         dist: float,
     ) -> tuple[np.ndarray, np.ndarray, str]:
-        """Pure-Sensor Chord Safety Shield combining CoaP arc + verified Online A* corridor."""
+        """Pure-Sensor Chord Safety Shield combining CoaP arc + verified Online A* + live LiDAR."""
         min_clear_req = 0.18 if self.is_indoor else 0.34
+        # Targeted live LiDAR anti-tunneling guard (blocks wall-mole crawling without sealing 60cm doorways!)
+        if self.is_indoor:
+            lidar_margin = 0.06
+            fan_min_ray = 0.20
+        else:
+            lidar_margin = 0.24
+            fan_min_ray = 0.44
         sub_ang = float(map_sum.subgoal_left_rad)
 
         # 1) Crisp in-place pivot when online A* requires a sharp turn (>68 deg) so we NEVER swing into walls!
         if map_sum.astar_active and abs(sub_ang) > math.radians(68.0) and dist > 0.65:
             turn_step = float(np.clip(sub_ang, -math.radians(78.0), math.radians(78.0)))
             d_vec = np.array([math.cos(turn_step), math.sin(turn_step)], dtype=np.float32)
-            # Check if a modest step in the turned direction is completely safe; otherwise pure pivot!
+            # Only move forward during pivot if BOTH online EDT and live LiDAR verify clean clearance!
             step_p = 0.20 if self.is_indoor else 0.35
             probe = d_vec * step_p
             min_e, _, _ = self.online_map.eval_chord_fl(pose, probe)
-            if min_e >= min_clear_req + 0.06:
+            if min_e >= min_clear_req + 0.08 and self._lidar_chord_ok(lidar_ranges, probe, lidar_margin + 0.06):
                 s_vals = np.array([0.5, 1.0, 1.0, 1.0, 1.0], dtype=np.float32) * step_p
                 pts = s_vals[:, None] * d_vec[None, :]
             else:
@@ -461,34 +556,33 @@ class CoapAbotnAgent(BaseAbotnAgent):
         astar_pts, astar_dirs = self.online_map.sample_astar_traj_fl(pose, step_target, dist)
         coap_pts, coap_dirs = self._rollout_coap_arc_fl(action, best_arc, step_target, dist)
 
-        # Evaluate both step chords [ego -> wp[1]] on the pure-sensor online map
+        # Evaluate both step chords [ego -> wp[1]] on the pure-sensor online map + live LiDAR
         a_edt, a_max_c, a_mean_c = self.online_map.eval_chord_fl(pose, astar_pts[1])
         c_edt, c_max_c, c_mean_c = self.online_map.eval_chord_fl(pose, coap_pts[1])
+        a_lidar_ok = self._lidar_chord_ok(lidar_ranges, astar_pts[1], lidar_margin)
+        c_lidar_ok = self._lidar_chord_ok(lidar_ranges, coap_pts[1], lidar_margin)
 
-        # Prefer Online A* rollout whenever:
-        #   - Indoor (strict 0-collision doorway & multi-room routing!), OR
-        #   - Online A* is actively detouring around a wall/lawn/intersection, OR
-        #   - CoaP's lattice arc violates clearance or enters a higher-cost semantic hazard, OR
-        #   - CoaP's SafetyShield braked!
         use_astar = False
         reason = ""
-        if map_sum.astar_active:
-            if self.is_indoor and a_edt >= min_clear_req:
+        if map_sum.astar_active and a_edt >= min_clear_req:
+            if self.is_indoor:
                 use_astar = True
                 reason = "ASTAR_INDOOR_CORRIDOR"
             elif (
-                map_sum.detour_ratio > 1.12
+                map_sum.intersection_mode
+                or map_sum.crosswalk_active
+                or map_sum.detour_ratio > 1.12
                 or abs(sub_ang) > math.radians(26.0)
                 or map_sum.surface_hazard_ahead >= 0.8
                 or action.brake
                 or action.throttle <= 0.05
-            ) and a_edt >= min_clear_req:
+            ):
                 use_astar = True
-                reason = "ASTAR_SEMANTIC_DETOUR"
+                reason = "ASTAR_INTERSECTION_CORRIDOR" if map_sum.intersection_mode else "ASTAR_SEMANTIC_DETOUR"
             elif c_edt < min_clear_req and a_edt > c_edt + 0.05:
                 use_astar = True
                 reason = "CHORD_SHIELD_ASTAR"
-            elif (not self.is_indoor) and (c_mean_c > a_mean_c + 0.45) and a_edt >= min_clear_req:
+            elif (not self.is_indoor) and (c_mean_c > a_mean_c + 0.25 or c_max_c > a_max_c + 0.45):
                 use_astar = True
                 reason = "SEMANTIC_COST_SHIELD"
 
@@ -501,7 +595,7 @@ class CoapAbotnAgent(BaseAbotnAgent):
             pts, dirs = self._truncate_safe_trajectory(pose, coap_pts, coap_dirs, min_clear_req)
             return pts, dirs, ""
 
-        # 4) Fallback Pure-Sensor Fan Search over local bearings [-105°, +105°] maximizing safety + A*/goal alignment!
+        # 4) Fallback Pure-Sensor Fan Search over local bearings [-105°, +105°] strictly gated by LIVE LiDAR + EDT!
         ref_ang = sub_ang if map_sum.astar_active else math.atan2(float(target_fl[1]), float(target_fl[0]))
         best_score = -1e9
         best_pt = np.zeros(2, dtype=np.float32)
@@ -509,28 +603,35 @@ class CoapAbotnAgent(BaseAbotnAgent):
         step_try = min(step_target, 0.34 if self.is_indoor else 0.65)
         for deg in range(-105, 106, 15):
             ang = math.radians(deg)
+            ray_c = self._lidar_ray_clear(lidar_ranges, ang, half_cone_deg=4.5 if self.is_indoor else 5.5, pct=25.0)
+            if ray_c < fan_min_ray:
+                continue
             d_vec = np.array([math.cos(ang), math.sin(ang)], dtype=np.float32)
             for frac in (1.0, 0.65, 0.38):
-                pt = d_vec * (step_try * frac)
+                step_d = step_try * frac
+                if ray_c < step_d + lidar_margin:
+                    continue
+                pt = d_vec * step_d
                 min_e, _, mean_c = self.online_map.eval_chord_fl(pose, pt)
                 if min_e < min_clear_req * 0.78:
                     continue
                 align = math.cos(ang - ref_ang)
-                sc = 2.4 * align + 1.6 * min(min_e, 1.0) + 0.8 * frac - 0.35 * mean_c
+                sem_w = 0.35 if self.is_indoor else 0.75
+                sc = 2.4 * align + 1.6 * min(min_e, 1.0) + 0.8 * frac - sem_w * mean_c
                 if sc > best_score:
                     best_score = sc
                     best_pt = pt
                     best_dir = d_vec
 
         if best_score > -1e8:
-            # Build verified 5-point rollout along best_pt
             scales = np.array([0.5, 1.0, 1.35, 1.70, 2.00], dtype=np.float32)
             pts = scales[:, None] * best_pt[None, :]
             dirs = np.tile(best_dir[None, :], (5, 1))
-            pts, dirs = self._truncate_safe_trajectory(pose, pts, dirs, min_clear_req * 0.85)
-            return pts, dirs, "FAN_CHORD_SHIELD"
+            pts, dirs = self._truncate_safe_trajectory(pose, pts, dirs, min_clear_req * 0.85, lidar_ranges, lidar_margin)
+            if float(np.linalg.norm(pts[1])) >= 0.08:
+                return pts, dirs, "FAN_CHORD_SHIELD"
 
-        # Last resort: pure in-place scan rotation toward ref_ang (zero collision risk!)
+        # 5) Zero-collision in-place scan rotation toward ref_ang (A* doorway / goal, NEVER spinning back into open living room!)
         rot = float(np.clip(ref_ang if abs(ref_ang) > 0.25 else math.radians(65.0), -math.radians(75.0), math.radians(75.0)))
         d_vec = np.array([math.cos(rot), math.sin(rot)], dtype=np.float32)
         return np.zeros((5, 2), dtype=np.float32), np.tile(d_vec[None, :], (5, 1)), "SAFE_INPLACE_SCAN"

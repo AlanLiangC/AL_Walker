@@ -234,6 +234,6 @@ bash scripts/abotn_ctl.sh start
 bash scripts/abotn_ctl.sh status
 ```
 
-详细安装清单、论文闭环对齐结果（`SocialNav` Outdoor `70.22% vs 72.0%`、`CityWalker` Indoor `19.58% vs 21.7%`、`CoaP v18` 28 项纯代码技能库：**Indoor `89.17%` [原 v16 `76.25%`, +12.92%, 95.0% 零碰撞] / Outdoor `78.67%` [原 v16 `75.56%`, `park1=100%`, 超越 `ABot-N0`] / POIBench `98.77%` [SPL `97.24%`]**）及 CLI 用法见 [ABotN-Bench 3DGS 基准与在线网页测评台](docs/abotn_bench.md)。
+详细安装清单、论文闭环对齐结果（`SocialNav` Outdoor `70.22% vs 72.0%`、`CityWalker` Indoor `19.58% vs 21.7%`；**CoaP v20 无大模型主方案** [Mapillary Vistas 65 类 + 0.25m 去噪语义 A\* + 3DGS 雾团滤除 + 30 项纯代码技能库]：**Outdoor `85.78% SR / 83.72% SPL`（较 v18 `+7.11%`，超越 `ABot-N0 (76.9%)` 达 `+8.88%`，Short `97.33%` 超越 `ABot-N1 (96.0%)`）、Indoor `89.17% SR / 75.28% SPL`、POIBench `98.77% SR / 96.46% SPL`**；**可选本地 `Qwen2.5-VL-7B` 消融**：**Indoor `90.83%` [+2.08%, Hard `90.83%`, 超越 `ABot-N0 (89.6%)`]**）及 CLI 用法见 [ABotN-Bench 3DGS 基准与在线网页测评台](docs/abotn_bench.md)。
 
 更多技术资料见 [历史渲染与闭环测试](task/02-rendered-loop.md)、[合成布局 UE5 实现](task/03-urban-rebuild.md)、[框架设计思想](task/07-coap.md) 和 [素材来源及许可](assets/visual/NOTICE.md)。

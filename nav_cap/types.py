@@ -75,6 +75,9 @@ class RawSensorBundle:
     surface_center_cost: float = 1.0
     surface_right_cost: float = 1.0
     scene_is_indoor: bool = False
+    online_crosswalk_active: bool = False
+    online_intersection_mode: bool = False
+    online_used_r_hard: float = 0.18
 
 
 @dataclass(slots=True)
@@ -155,6 +158,9 @@ class RoadGeometry:
     surface_center_cost: float = 1.0      # mean semantic traversal cost straight ahead
     surface_right_cost: float = 1.0       # mean semantic traversal cost in front-right wedge
     scene_is_indoor: bool = False
+    online_crosswalk_active: bool = False  # verified pure-CV+SAN zebra crosswalk corridor active (CoaP v19)
+    online_intersection_mode: bool = False # verified multi-lane car intersection zone around zebra crosswalks
+    online_used_r_hard: float = 0.18       # active online A* clearance radius (m)
 
 
 @dataclass(slots=True)

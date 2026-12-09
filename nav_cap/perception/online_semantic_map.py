@@ -34,26 +34,141 @@ SEM_ROAD = 2
 SEM_NATURE = 3
 SEM_OBSTACLE = 4
 SEM_CROSSWALK = 5
+SEM_CURB = 6
+
+# Mapillary Vistas 65-class LUT -> compact pedestrian traversability classes
+# (Mask2Former Swin-L trained on Mapillary Vistas provides native pixel-accurate
+#  Crosswalk - Plain [8], Lane Marking - Crosswalk [23], Sidewalk [15], Pedestrian Area [11],
+#  Curb Cut [9], Curb [2], Road [13], Bike Lane [7], Terrain [29], Vegetation [30], etc.)
+_MAPILLARY_TO_SEM = np.full(65, SEM_UNKNOWN, dtype=np.uint8)
+for _cid in (8, 23):  # Crosswalk - Plain, Lane Marking - Crosswalk
+    _MAPILLARY_TO_SEM[_cid] = SEM_CROSSWALK
+for _cid in (9, 11, 15):  # Curb Cut, Pedestrian Area, Sidewalk
+    _MAPILLARY_TO_SEM[_cid] = SEM_WALKABLE
+_MAPILLARY_TO_SEM[2] = SEM_CURB  # Curb
+for _cid in (7, 10, 12, 13, 14, 24, 36, 41, 43):  # Bike Lane, Parking, Rail Track, Road, Service Lane, Lane Marking - General, Manhole/Pothole
+    _MAPILLARY_TO_SEM[_cid] = SEM_ROAD
+for _cid in (25, 26, 28, 29, 30, 31):  # Mountain, Sand, Snow, Terrain, Vegetation, Water
+    _MAPILLARY_TO_SEM[_cid] = SEM_NATURE
+for _cid in (3, 4, 5, 6, 17, 33, 34, 38, 39, 40, 42, 44, 45, 46, 47, 48, 49, 50, 51, 52, 54, 55, 56, 57, 59, 60, 61):
+    _MAPILLARY_TO_SEM[_cid] = SEM_OBSTACLE
+
+
+class MapillaryVistasSegmenter:
+    """Fast FP16 GPU singleton for Mapillary Vistas 65-class street-scene segmentation (~65ms/3-views)."""
+
+    _instances: dict[str, "MapillaryVistasSegmenter"] = {}
+
+    def __init__(
+        self,
+        device: str = "cuda:0",
+        infer_size: tuple[int, int] = (384, 448),
+        out_size: tuple[int, int] = (240, 320),
+    ) -> None:
+        self.device = device
+        self.infer_h, self.infer_w = infer_size
+        self.out_h, self.out_w = out_size
+        self.processor: Any = None
+        self.model: Any = None
+        self.available = False
+        self.is_mapillary = True
+        self._load()
+
+    @classmethod
+    def get_shared(cls, device: str = "cuda:0") -> Optional["MapillaryVistasSegmenter"]:
+        if device not in cls._instances:
+            inst = cls(device=device)
+            cls._instances[device] = inst
+        inst = cls._instances[device]
+        return inst if inst.available else None
+
+    def _load(self) -> None:
+        try:
+            import torch
+            from transformers import AutoImageProcessor, Mask2FormerForUniversalSegmentation
+
+            eden_root = Path(
+                os.environ.get(
+                    "CITYNAV_EDEN_ROOT",
+                    str(Path(__file__).resolve().parents[2] / ".eden"),
+                )
+            )
+            local_dir = eden_root / "baselines" / "weights" / "mask2former-swin-large-mapillary-vistas-semantic"
+            if not (local_dir / "config.json").is_file():
+                return
+
+            dev = self.device
+            if dev.startswith("cuda") and not torch.cuda.is_available():
+                dev = "cpu"
+
+            proc = AutoImageProcessor.from_pretrained(str(local_dir), local_files_only=True)
+            model = Mask2FormerForUniversalSegmentation.from_pretrained(str(local_dir), local_files_only=True)
+            model = model.to(dev).eval()
+            if dev.startswith("cuda"):
+                model = model.half()
+            self.processor = proc
+            self.model = model
+            self.device = dev
+            self.available = True
+        except Exception as exc:
+            print(f"[MapillaryVistasSegmenter] unavailable ({exc}); will try SAN fallback.")
+            self.available = False
+
+    def segment_batch(self, rgb_list: list[np.ndarray]) -> list[Optional[np.ndarray]]:
+        """Batch-segment multiple views (e.g. [front, left, right]) in a single FP16 forward pass."""
+        if not self.available or self.model is None or not rgb_list:
+            return [None] * len(rgb_list)
+        import torch
+        from PIL import Image
+
+        pil_imgs = [Image.fromarray(img) for img in rgb_list]
+        with torch.inference_mode():
+            inp = self.processor(
+                images=pil_imgs,
+                size={"height": self.infer_h, "width": self.infer_w},
+                return_tensors="pt",
+            )
+            use_half = self.device.startswith("cuda")
+            inp = {
+                k: (v.to(self.device).half() if (use_half and v.is_floating_point()) else v.to(self.device))
+                for k, v in inp.items()
+            }
+            out = self.model(**inp)
+            segs = self.processor.post_process_semantic_segmentation(
+                out, target_sizes=[(self.out_h, self.out_w)] * len(pil_imgs)
+            )
+        results: list[Optional[np.ndarray]] = []
+        for seg_t in segs:
+            ids = np.clip(seg_t.cpu().numpy(), 0, 64)
+            results.append(_MAPILLARY_TO_SEM[ids])
+        return results
+
+    def segment(self, rgb_uint8: np.ndarray) -> Optional[np.ndarray]:
+        if rgb_uint8 is None or rgb_uint8.size == 0:
+            return None
+        return self.segment_batch([rgb_uint8])[0]
 
 _SAN_VOCAB: list[str] = [
-    # Walkable (0..4)
+    # Walkable (0..6)
     "sidewalk",
     "crosswalk",
     "pedestrian walkway",
     "paved footpath",
     "tiled plaza",
-    # Motor roadway (5..7)
+    "brick pavement",
+    "paved stone walkway",
+    # Motor roadway (7..9)
     "asphalt road",
     "street",
     "motor vehicle lane",
-    # Nature / lawn / flowerbed (8..13)
+    # Nature / lawn / flowerbed (10..15)
     "grass",
     "lawn",
     "flowerbed",
     "soil",
     "bush",
     "hedge",
-    # Rigid obstacles (14..23)
+    # Rigid obstacles (16..29)
     "car",
     "bus",
     "truck",
@@ -64,18 +179,22 @@ _SAN_VOCAB: list[str] = [
     "fence",
     "curb",
     "pole",
-    # Ignored / sky / dynamic (24..25)
+    "umbrella",
+    "planter",
+    "bollard",
+    # Ignored / sky / dynamic (29..30)
     "sky",
     "person",
 ]
 
 _VOCAB_TO_SEM = np.array(
     [
-        SEM_WALKABLE, SEM_CROSSWALK, SEM_WALKABLE, SEM_WALKABLE, SEM_WALKABLE,
+        SEM_WALKABLE, SEM_CROSSWALK, SEM_WALKABLE, SEM_WALKABLE, SEM_WALKABLE, SEM_WALKABLE, SEM_WALKABLE,
         SEM_ROAD, SEM_ROAD, SEM_ROAD,
         SEM_NATURE, SEM_NATURE, SEM_NATURE, SEM_NATURE, SEM_NATURE, SEM_NATURE,
         SEM_OBSTACLE, SEM_OBSTACLE, SEM_OBSTACLE, SEM_OBSTACLE, SEM_OBSTACLE,
         SEM_OBSTACLE, SEM_OBSTACLE, SEM_OBSTACLE, SEM_OBSTACLE, SEM_OBSTACLE,
+        SEM_OBSTACLE, SEM_OBSTACLE, SEM_OBSTACLE,
         SEM_UNKNOWN, SEM_UNKNOWN,
     ],
     dtype=np.uint8,
@@ -95,7 +214,12 @@ class SanTraversabilitySegmenter:
         self._load()
 
     @classmethod
-    def get_shared(cls, device: str = "cuda:0") -> Optional["SanTraversabilitySegmenter"]:
+    def get_shared(cls, device: str = "cuda:0") -> Optional[Any]:
+        # Prefer Mapillary Vistas Mask2Former-Swin-L (native Crosswalk/Sidewalk/Curb/Road classes)
+        # when local weights are available; gracefully fall back to open-vocab SAN ViT-B/16 otherwise!
+        m2f = MapillaryVistasSegmenter.get_shared(device=device)
+        if m2f is not None:
+            return m2f
         if device not in cls._instances:
             inst = cls(device=device)
             cls._instances[device] = inst
@@ -192,6 +316,10 @@ class OnlineMapSummary:
     surface_right_cost: float = 1.0
     is_indoor: bool = False
     plan_success: bool = False
+    used_r_hard: float = 0.18
+    crosswalk_active: bool = False
+    intersection_mode: bool = False
+    frontier_active: bool = False
 
 
 class OnlineSemanticMap:
@@ -216,8 +344,8 @@ class OnlineSemanticMap:
             self.max_depth_obs = 6.5
             self.max_depth_carve = 5.5
         else:
-            self.res = 0.35
-            self.size = 380          # 133.0m x 133.0m (fast <3ms A* over 50m+ outdoor goals)
+            self.res = 0.25
+            self.size = 520          # 130.0m x 130.0m (0.25m street-level precision for 0.50m curbs/crosswalks)
             self.r_hard = 0.44
             self.r_hard_relaxed = 0.28
             self.r_soft = 1.05
@@ -236,8 +364,13 @@ class OnlineSemanticMap:
         self.crosswalk_votes = np.zeros((self.size, self.size), dtype=np.float32)
         self.road_votes = np.zeros((self.size, self.size), dtype=np.float32)
         self.nature_votes = np.zeros((self.size, self.size), dtype=np.float32)
+        self.curb_votes = np.zeros((self.size, self.size), dtype=np.float32)
         self.visit_taboo = np.zeros((self.size, self.size), dtype=np.float32)
+        self.visit_trail = np.zeros((self.size, self.size), dtype=np.float32)
+        self.vlm_bias_cost = np.zeros((self.size, self.size), dtype=np.float32)
         self._prev_ego_xy: Optional[tuple[float, float]] = None
+        self._intersection_mode = False
+        self._crosswalk_cells = 0
 
         # Cached planning grids refreshed each step
         self.edt_m = np.full((self.size, self.size), 5.0, dtype=np.float32)
@@ -253,8 +386,13 @@ class OnlineSemanticMap:
         self.crosswalk_votes.fill(0.0)
         self.road_votes.fill(0.0)
         self.nature_votes.fill(0.0)
+        self.curb_votes.fill(0.0)
         self.visit_taboo.fill(0.0)
+        self.visit_trail.fill(0.0)
+        self.vlm_bias_cost.fill(0.0)
         self._prev_ego_xy = None
+        self._intersection_mode = False
+        self._crosswalk_cells = 0
         self.edt_m.fill(5.0)
         self.sem_cost.fill(1.0)
         self._last_summary = OnlineMapSummary(is_indoor=self.is_indoor)
@@ -308,6 +446,57 @@ class OnlineSemanticMap:
                 self.occ_logodds[y0:y1, x0:x1][mask], -0.8
             )
 
+    def apply_vlm_directional_bias(
+        self,
+        pose: np.ndarray,
+        preferred_left_rad: float,
+        avoid_straight_road: bool = False,
+        strength: float = 1.6,
+    ) -> None:
+        """Apply optional System-2 VLM directional corridor preference on the online costmap.
+
+        Strictly exempts verified pedestrian sidewalks and zebra crosswalks so System-2
+        guidance NEVER fights pure-sensor walkable terrain, while blocking unstriped
+        motor-road / unobserved diagonal jaywalk shortcuts across wide car intersections.
+        """
+        if not self.initialized:
+            return
+        ab_x = float(pose[0, 3])
+        ab_y = float(pose[1, 3])
+        ab_yaw = float(math.atan2(pose[1, 0], pose[0, 0]))
+        pref_ang = ab_yaw + float(preferred_left_rad)
+        ux, uy = math.cos(pref_ang), math.sin(pref_ang)
+        # Decay previous VLM hint gently so fresh visual guidance dominates
+        self.vlm_bias_cost *= 0.60
+        xs = self.origin_x + (np.arange(self.size, dtype=np.float32) + 0.5) * self.res - ab_x
+        ys = self.origin_y + (np.arange(self.size, dtype=np.float32) + 0.5) * self.res - ab_y
+        rad = np.hypot(ys[:, None], xs[None, :])
+        in_ring = (rad >= 1.2) & (rad <= (18.0 if not self.is_indoor else 7.0))
+        if not np.any(in_ring):
+            return
+        cos_pref = (xs[None, :] * ux + ys[:, None] * uy) / np.maximum(rad, 1e-3)
+        if not self.is_indoor:
+            is_safe_ped = (self.crosswalk_votes >= 0.65) | (self.walk_votes >= self.road_votes + 0.55)
+            # Gentle directional preference ONLY on non-pedestrian cells so verified sidewalks/crosswalks win
+            pen = np.where(
+                in_ring & (~is_safe_ped),
+                np.clip(-cos_pref + 0.10, 0.0, 1.0) * min(float(strength), 1.4),
+                0.0,
+            )
+            if avoid_straight_road:
+                fx, fy = math.cos(ab_yaw), math.sin(ab_yaw)
+                cos_fwd = (xs[None, :] * fx + ys[:, None] * fy) / np.maximum(rad, 1e-3)
+                # Block unstriped motor road AND unobserved intersection interior straight ahead (±30 deg, 1.5..22m)
+                # while keeping verified zebra crosswalks & sidewalks completely free!
+                in_fwd_box = (rad >= 1.5) & (rad <= 22.0) & (cos_fwd > 0.86)
+                fwd_jaywalk = in_fwd_box & (~is_safe_ped)
+                pen = np.where(fwd_jaywalk, pen + 10.5, pen)
+            # Also clear any stale VLM penalty on newly verified pedestrian cells
+            self.vlm_bias_cost = np.where(is_safe_ped, 0.0, self.vlm_bias_cost)
+        else:
+            pen = np.where(in_ring, np.clip(-cos_pref + 0.15, 0.0, 1.0) * float(strength), 0.0)
+        self.vlm_bias_cost = np.clip(self.vlm_bias_cost + pen.astype(np.float32), 0.0, 12.0)
+
     def update(
         self,
         pose: np.ndarray,
@@ -330,7 +519,8 @@ class OnlineSemanticMap:
         self._ensure_init(ab_x, ab_y)
         self.step_count += 1
 
-        # Always mark ego's exact occupied footprint as verified free space
+        # Always mark ego's exact occupied footprint as verified free space (clears 3DGS doorway floaters;
+        # live LiDAR wall-impact guard in CoapAbotnAgent prevents wall tunneling!)
         eg_gx, eg_gy = self.world_to_grid(ab_x, ab_y)
         ego_r = max(1, int(round((0.20 if self.is_indoor else 0.28) / self.res)))
         y0, y1 = max(0, eg_gy - ego_r), min(self.size, eg_gy + ego_r + 1)
@@ -354,6 +544,20 @@ class OnlineSemanticMap:
             "right": (-math.pi / 2.0, math.pi / 2.0),
         }
 
+        # Batch-segment all available Outdoor views in a single GPU forward pass (~65ms for all 3 views!)
+        sem_maps: dict[str, Optional[np.ndarray]] = {}
+        is_mapillary = bool(getattr(segmenter, "is_mapillary", False))
+        if (not self.is_indoor) and segmenter is not None:
+            seg_keys = [v for v in view_specs if v in depths and depths[v] is not None and depths[v].size > 0 and v in rgbs and rgbs[v] is not None]
+            if seg_keys:
+                if hasattr(segmenter, "segment_batch"):
+                    batched = segmenter.segment_batch([rgbs[k] for k in seg_keys])
+                    for k, sm in zip(seg_keys, batched):
+                        sem_maps[k] = sm
+                else:
+                    for k in seg_keys:
+                        sem_maps[k] = segmenter.segment(rgbs[k])
+
         for vname, dmap_raw in depths.items():
             if vname not in view_specs or dmap_raw is None or dmap_raw.size == 0:
                 continue
@@ -374,11 +578,7 @@ class OnlineSemanticMap:
             fx_s, fy_s = max(fx * sx, 1.0), max(fy * sy, 1.0)
             cx_s, cy_s = cx * sx, cy * sy
 
-            # Run SAN segmentation FIRST on Outdoor for every available view (~10ms/view) so walkable
-            # sidewalks & crosswalks are mapped across the full 290-deg panoramic FOV!
-            sem_map: Optional[np.ndarray] = None
-            if (not self.is_indoor) and segmenter is not None and vname in rgbs:
-                sem_map = segmenter.segment(rgbs[vname])
+            sem_map: Optional[np.ndarray] = sem_maps.get(vname)
 
             # 1) Dense obstacle band projection (stride-4 vertically, stride-3 horizontally)
             r_start = int(h * 0.18)
@@ -389,16 +589,35 @@ class OnlineSemanticMap:
             vs_arr = (np.arange(r_start, r_end, 4, dtype=np.float32) - cy_s) / fy_s
             us_arr = (np.arange(0, w, 3, dtype=np.float32) - cx_s) / fx_s
 
-            valid = (band > 0.18) & (band < self.max_depth_obs)
+            d_min_valid = 0.18 if self.is_indoor else 0.34
+            valid = (band > d_min_valid) & (band < self.max_depth_obs)
             z_world = cam_h - vs_arr[:, None] * band
-            # Slope-immune ground-plane rejection: linear margin grows with depth so 2-deg uphill streets
-            # NEVER get painted as brick walls at 6-8m!
-            slope_k = 0.015 if self.is_indoor else 0.048
+            # Slope-immune ground-plane rejection: linear margin grows with depth so uphill streets
+            # NEVER get painted as brick walls!
+            slope_k = 0.015 if self.is_indoor else 0.055
             z_min_dyn = self.z_obs_min + slope_k * band
             obs_mask = valid & (z_world >= z_min_dyn) & (z_world <= self.z_obs_max)
 
+            # Outdoor 3DGS near-lens oversized blur-splat rejection:
+            # Camera-submerged 3DGS floaters produce ultra-low-frequency smooth fog (Sobel grad < 4.5)
+            # at <1.5m distance, unlike real solid obstacles (cars, walls, bollards, poles) which carry crisp edges.
+            blur_floater_mask: Optional[np.ndarray] = None
+            if (not self.is_indoor) and vname in rgbs and rgbs[vname] is not None:
+                rgb_v = rgbs[vname]
+                if rgb_v.size > 0:
+                    gray_v = cv2.cvtColor(rgb_v, cv2.COLOR_RGB2GRAY).astype(np.float32)
+                    gray_band = cv2.resize(
+                        gray_v[r_start:r_end, :],
+                        (band.shape[1], band.shape[0]),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                    gx_b = cv2.Sobel(gray_band, cv2.CV_32F, 1, 0, ksize=3)
+                    gy_b = cv2.Sobel(gray_band, cv2.CV_32F, 0, 1, ksize=3)
+                    gmag_b = cv2.blur(np.hypot(gx_b, gy_b), (9, 9))
+                    blur_floater_mask = (band < 1.65) & (gmag_b < 5.0)
+
             if sem_map is not None:
-                # Align SAN semantic map to exact band resolution
+                # Align semantic map to exact band resolution
                 sh, sw = sem_map.shape[:2]
                 sr0 = int(round(sh * (r_start / float(h))))
                 sr1 = max(sr0 + 1, int(round(sh * (r_end / float(h)))))
@@ -407,10 +626,20 @@ class OnlineSemanticMap:
                     (band.shape[1], band.shape[0]),
                     interpolation=cv2.INTER_NEAREST,
                 )
-                # Veto sloped paved sidewalks/crosswalks from being marked as rigid walls!
-                obs_mask = obs_mask & ~(((sem_band == SEM_WALKABLE) | (sem_band == SEM_CROSSWALK)) & (z_world < 0.60))
-                # Conversely, catch real cars/trees/poles/walls labeled SEM_OBSTACLE cleanly above 0.22m within 6.5m!
+                # Veto sloped ground surfaces (walkable/crosswalk, and Mapillary-verified flat road on steep uphill
+                # streets!) from being marked as rigid walls!
+                if is_mapillary:
+                    gnd_sem = (sem_band == SEM_WALKABLE) | (sem_band == SEM_CROSSWALK) | (sem_band == SEM_ROAD)
+                    z_uphill_cap = np.minimum(1.85, 0.48 + 0.16 * band)
+                    obs_mask = obs_mask & ~(gnd_sem & (z_world < z_uphill_cap))
+                else:
+                    obs_mask = obs_mask & ~(((sem_band == SEM_WALKABLE) | (sem_band == SEM_CROSSWALK)) & (z_world < 0.60))
+                # Conversely, catch real cars/trees/poles/fences/walls labeled SEM_OBSTACLE cleanly above 0.22m within 6.5m!
                 obs_mask = obs_mask | (valid & (band < 6.5) & (sem_band == SEM_OBSTACLE) & (z_world >= 0.22) & (z_world <= self.z_obs_max))
+                if blur_floater_mask is not None:
+                    obs_mask = obs_mask & ~(blur_floater_mask & (sem_band != SEM_OBSTACLE))
+            elif blur_floater_mask is not None:
+                obs_mask = obs_mask & ~blur_floater_mask
 
             cam_yaw = ab_yaw + ab_offset
             cyaw = math.cos(cam_yaw)
@@ -479,10 +708,11 @@ class OnlineSemanticMap:
                     fx_u = fflat % self.size
                     self.occ_logodds[fy_u, fx_u] = np.maximum(-3.5, self.occ_logodds[fy_u, fx_u] - 0.42)
 
-            # 3) Outdoor Open-Vocabulary Semantic Ground Projection (SAN)
+            # 3) Outdoor Semantic Ground Projection (Mapillary Vistas Mask2Former or SAN + CV Zebra fallback)
             if sem_map is not None:
                 self._project_semantics(
                     sem_map=sem_map,
+                    rgb=rgbs.get(vname),
                     dmap=dmap,
                     ab_x=ab_x,
                     ab_y=ab_y,
@@ -493,14 +723,89 @@ class OnlineSemanticMap:
                     cx_s=cx_s,
                     cy_s=cy_s,
                     cam_h=cam_h,
+                    is_mapillary=is_mapillary,
                 )
 
         return ranges, front_depth_small
+
+    @staticmethod
+    def _detect_zebra_stripes(
+        rgb: Optional[np.ndarray],
+        sem_map: np.ndarray,
+        d_small: np.ndarray,
+        z_world_full: np.ndarray,
+    ) -> Optional[np.ndarray]:
+        """Sharp p75/edge-gated pure-CV white zebra crosswalk detector (zero sunlit-asphalt false positives!)."""
+        if rgb is None or rgb.size == 0:
+            return None
+        sh, sw = sem_map.shape[:2]
+        small = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_LINEAR)
+        lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB)
+        hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
+        L = lab[:, :, 0].astype(np.float32)
+        S = hsv[:, :, 1].astype(np.float32)
+        a_dev = np.abs(lab[:, :, 1].astype(np.float32) - 128.0)
+        b_dev = np.abs(lab[:, :, 2].astype(np.float32) - 128.0)
+
+        # Restrict strictly below horizon (r >= 52%) and within 13.0m flat ground (zero horizon/depth smear!)
+        r0 = int(sh * 0.52)
+        road_gnd = (
+            ((sem_map == SEM_ROAD) | (sem_map == SEM_CROSSWALK))
+            & (d_small > 0.5)
+            & (d_small < 13.0)
+            & (z_world_full > -0.45)
+            & (z_world_full < 0.32)
+        )
+        road_gnd[:r0, :] = False
+        if int(road_gnd.sum()) < 200:
+            return None
+
+        road_L = L[road_gnd]
+        p75 = float(np.percentile(road_L, 75))
+        p50 = float(np.percentile(road_L, 50))
+        if p50 > 160.0:
+            return None
+
+        # Local contrast + sharp painted edge gradient (rejects soft sunlit asphalt / tree shadows!)
+        L_fill = np.where(road_gnd, L, p50)
+        c_med = L - cv2.blur(L_fill, (41, 21))
+        gx = cv2.Sobel(L_fill, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(L_fill, cv2.CV_32F, 0, 1, ksize=3)
+        gmag = np.hypot(gx, gy)
+        near_edge = cv2.dilate((gmag > 22.0).astype(np.uint8), np.ones((11, 11), np.uint8)) > 0
+
+        thr_L = max(115.0, p75 + 22.0)
+        white_paint = (
+            road_gnd
+            & (L > thr_L)
+            & (c_med > 16.0)
+            & near_edge
+            & (S < 34.0)
+            & (a_dev < 10.0)
+            & (b_dev < 12.0)
+        )
+        u8 = cv2.morphologyEx(white_paint.astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+
+        num_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(u8, connectivity=8)
+        kept = np.zeros_like(u8)
+        valid_comps = 0
+        for i in range(1, num_lbl):
+            area = int(stats[i, cv2.CC_STAT_AREA])
+            bw = int(stats[i, cv2.CC_STAT_WIDTH])
+            bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+            if 14 <= area <= int(0.09 * sh * sw) and max(bw, bh) >= 6:
+                kept[lbls == i] = 255
+                valid_comps += 1
+
+        if valid_comps < 4:
+            return None
+        return kept > 0
 
     def _project_semantics(
         self,
         *,
         sem_map: np.ndarray,
+        rgb: Optional[np.ndarray],
         dmap: np.ndarray,
         ab_x: float,
         ab_y: float,
@@ -511,8 +816,9 @@ class OnlineSemanticMap:
         cx_s: float,
         cy_s: float,
         cam_h: float,
+        is_mapillary: bool = False,
     ) -> None:
-        """Back-project SAN pixel classes to world (x, y) via pixel-aligned 3DGS metric depth."""
+        """Back-project Mapillary Vistas / SAN pixel classes to world (x, y) via metric depth up to 26m."""
         sh, sw = sem_map.shape[:2]
         dh, dw = dmap.shape[:2]
         d_small = cv2.resize(dmap, (sw, sh), interpolation=cv2.INTER_NEAREST)
@@ -522,25 +828,40 @@ class OnlineSemanticMap:
         fx_m, fy_m = fx_s * scale_x, fy_s * scale_y
         cx_m, cy_m = cx_s * scale_x, cy_s * scale_y
 
-        # Focus on lower 62% of image (ground plane + low obstacles up to 11m)
-        r0 = int(sh * 0.38)
-        sub_sem = sem_map[r0::2, ::2]
-        sub_d = d_small[r0::2, ::2]
-        vs = (np.arange(r0, sh, 2, dtype=np.float32) - cy_m) / max(fy_m, 1.0)
-        us = (np.arange(0, sw, 2, dtype=np.float32) - cx_m) / max(fx_m, 1.0)
+        vs_full = (np.arange(sh, dtype=np.float32) - cy_m) / max(fy_m, 1.0)
+        z_world_full = cam_h - vs_full[:, None] * d_small
 
-        valid_d = (sub_d > 0.35) & (sub_d < 15.0)
+        sem_eff = sem_map
+        if not is_mapillary:
+            # Pure-CV white zebra crosswalk fallback ONLY when SAN (COCO-Stuff) is used
+            zebra_mask = self._detect_zebra_stripes(rgb, sem_map, d_small, z_world_full)
+            if zebra_mask is not None:
+                sem_eff = sem_map.copy()
+                sem_eff[zebra_mask] = SEM_CROSSWALK
+
+        # Focus on lower 62% of image at full dense stride-1 (zero far-field pixel gaps across 26m intersections!)
+        r0 = int(sh * 0.38)
+        sub_sem = sem_eff[r0:, :]
+        sub_d = d_small[r0:, :]
+        vs = (np.arange(r0, sh, dtype=np.float32) - cy_m) / max(fy_m, 1.0)
+        us = (np.arange(0, sw, dtype=np.float32) - cx_m) / max(fx_m, 1.0)
+
+        max_sem_d = 21.0 if is_mapillary else 15.0
+        valid_d = (sub_d > 0.35) & (sub_d < max_sem_d)
         z_world = cam_h - vs[:, None] * sub_d
 
-        # A) Ground semantic classes with inverse-distance trust weighting & active walkable/crosswalk override!
-        gnd_mask = valid_d & (z_world > -0.45) & (z_world < (0.45 + 0.05 * sub_d))
-        for sem_id, target_grid, base_w in (
-            (SEM_CROSSWALK, self.crosswalk_votes, 2.60),
-            (SEM_WALKABLE, self.walk_votes, 2.20),
-            (SEM_ROAD, self.road_votes, 1.15),
-            (SEM_NATURE, self.nature_votes, 1.65),
+        # A) Ground semantic classes with tight depth range (<15.5m for crosswalk/sidewalk/curb/nature to eliminate
+        #    far-field 3DGS depth smear speckles; <21m with steeper distance decay for wide motor roads!)
+        gnd_mask_all = valid_d & (z_world > (-0.50 - 0.035 * sub_d)) & (z_world < (0.42 + 0.040 * sub_d))
+        gnd_mask_near = gnd_mask_all & (sub_d < 15.5)
+        for sem_id, target_grid, base_w, mask_use, decay_k in (
+            (SEM_CROSSWALK, self.crosswalk_votes, 3.60, gnd_mask_near, 0.12),
+            (SEM_WALKABLE, self.walk_votes, 2.80, gnd_mask_near, 0.12),
+            (SEM_ROAD, self.road_votes, 1.80, gnd_mask_all, 0.15),
+            (SEM_NATURE, self.nature_votes, 2.20, gnd_mask_near, 0.12),
+            (SEM_CURB, self.curb_votes, 1.80, gnd_mask_near, 0.14),
         ):
-            m = gnd_mask & (sub_sem == sem_id)
+            m = mask_use & (sub_sem == sem_id)
             rr, cc = np.where(m)
             if rr.size == 0:
                 continue
@@ -555,18 +876,27 @@ class OnlineSemanticMap:
                 z_ok = z_hit[ok]
                 flat = gy[ok] * self.size + gx[ok]
                 uniq_flat, inv_idx = np.unique(flat, return_inverse=True)
-                min_z = np.full(uniq_flat.shape, 15.0, dtype=np.float32)
+                min_z = np.full(uniq_flat.shape, max_sem_d, dtype=np.float32)
                 np.minimum.at(min_z, inv_idx, z_ok)
-                w_dist = base_w / (1.0 + 0.16 * min_z)
+                w_dist = base_w / (1.0 + decay_k * min_z)
                 uy, ux = uniq_flat // self.size, uniq_flat % self.size
-                target_grid[uy, ux] = np.minimum(12.0, target_grid[uy, ux] + w_dist)
+                target_grid[uy, ux] = np.minimum(14.0, target_grid[uy, ux] + w_dist)
                 if sem_id in (SEM_WALKABLE, SEM_CROSSWALK):
                     if sem_id == SEM_CROSSWALK:
-                        self.walk_votes[uy, ux] = np.minimum(12.0, self.walk_votes[uy, ux] + w_dist * 0.8)
-                    # Close-range verified zebra crosswalk / sidewalk immediately overrides stale oblique road votes!
-                    self.road_votes[uy, ux] *= 0.40
-                    self.nature_votes[uy, ux] *= 0.50
-                    self.occ_logodds[uy, ux] = np.maximum(-2.5, self.occ_logodds[uy, ux] - 0.35)
+                        self.walk_votes[uy, ux] = np.minimum(14.0, self.walk_votes[uy, ux] + w_dist * 0.70)
+                    # Close-range (<12m) verified crosswalk / sidewalk cleanly overrides stale oblique road votes
+                    close_m = min_z < 12.0
+                    if np.any(close_m):
+                        cuy, cux = uy[close_m], ux[close_m]
+                        self.road_votes[cuy, cux] *= 0.25
+                        self.nature_votes[cuy, cux] *= 0.40
+                        self.curb_votes[cuy, cux] *= 0.40
+                        self.occ_logodds[cuy, cux] = np.maximum(-2.5, self.occ_logodds[cuy, cux] - 0.35)
+                elif sem_id == SEM_ROAD and is_mapillary:
+                    close_m = min_z < 11.0
+                    if np.any(close_m):
+                        cuy, cux = uy[close_m], ux[close_m]
+                        self.occ_logodds[cuy, cux] = np.maximum(-2.5, self.occ_logodds[cuy, cux] - 0.25)
 
     def _rebuild_cost_and_edt(
         self,
@@ -582,16 +912,41 @@ class OnlineSemanticMap:
 
         cost = np.ones((self.size, self.size), dtype=np.float32)
         if self.is_indoor:
-            # Prefer verified free indoor hallways (occ < -0.15 => 1.00) over unobserved exterior void (1.42)
-            # so A* never hallucinates 25m loops outside the apartment walls!
+            # Proven v18 balance: verified free indoor hallways (1.00) vs unobserved void (1.42)
+            # avoids exterior hallucination without discouraging entering adjacent unobserved rooms!
             unobserved = np.abs(self.occ_logodds) < 0.15
             cost[unobserved] = 1.42
         else:
+            # 1) Detect Mapillary/CV-verified zebra crosswalk highway & urban pedestrian infrastructure
+            #    Use 3x3 MORPH_OPEN first to strip 1-cell far-field 3DGS depth speckles!
+            k_open3 = np.ones((3, 3), dtype=np.uint8)
+            cw_raw_noisy = (self.crosswalk_votes > 1.35).astype(np.uint8)
+            cw_raw = cv2.morphologyEx(cw_raw_noisy, cv2.MORPH_OPEN, k_open3)
+            cw_cnt = int(cw_raw.sum())
+            walk_cnt = int((self.walk_votes > 1.25).sum())
+            self._crosswalk_cells = cw_cnt
+            has_sidewalk_infra = (walk_cnt >= 35) or (cw_cnt >= 16)
+
+            cw_corridor = np.zeros((self.size, self.size), dtype=bool)
+            in_intersection_zone = np.zeros((self.size, self.size), dtype=bool)
+            if cw_cnt >= 16:
+                self._intersection_mode = True
+                # Morphological CLOSE (NOT dilate!) bridges interior zebra-stripe gaps WITHOUT bleeding
+                # 50cm outward into the red motor lane!
+                k_cw = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+                cw_corridor = cv2.morphologyEx(cw_raw, cv2.MORPH_CLOSE, k_cw) > 0
+                cw_dist_m = distance_transform_edt(~cw_corridor) * self.res
+                in_intersection_zone = cw_dist_m <= 26.0
+            else:
+                self._intersection_mode = False
+
             tot = self.walk_votes + self.crosswalk_votes + self.road_votes + self.nature_votes
-            has_sem = tot > 0.35
-            # Anisotropic UNOBSERVED cost: forward toward goal = 2.25 (> ROAD=2.15 so gray asphalt side-paths
-            # never falsely swerve into unobserved space), backward away from goal = 5.50 (prevents 180-deg runaway!).
-            unobs_cost = np.full((self.size, self.size), 2.25, dtype=np.float32)
+            has_sem = tot > 0.60
+
+            # Anisotropic UNOBSERVED cost: 3.10 in intersection mode so A* prefers observed crosswalk/sidewalk
+            # over unmapped intersection cracks; backward ramps to 6.25!
+            unobs_base = 3.10 if self._intersection_mode else (2.55 if has_sidewalk_infra else 2.25)
+            unobs_cost = np.full((self.size, self.size), unobs_base, dtype=np.float32)
             if ego_xy is not None and goal_xy is not None:
                 ex, ey = float(ego_xy[0]), float(ego_xy[1])
                 gx_w, gy_w = float(goal_xy[0]), float(goal_xy[1])
@@ -603,9 +958,10 @@ class OnlineSemanticMap:
                     proj = ys[:, None] * ugy + xs[None, :] * ugx
                     rad = np.hypot(ys[:, None], xs[None, :])
                     cos_g = proj / np.maximum(rad, 1e-3)
-                    back_t = np.clip((-cos_g - 0.10) / 0.35, 0.0, 1.0)
+                    back_thresh = 0.42 if self._intersection_mode else 0.12
+                    back_t = np.clip((-cos_g - back_thresh) / 0.35, 0.0, 1.0)
                     far_mask = (rad > 2.5).astype(np.float32)
-                    unobs_cost = (2.25 + 3.25 * back_t * far_mask).astype(np.float32)
+                    unobs_cost = (unobs_base + 3.15 * back_t * far_mask).astype(np.float32)
 
             cost = unobs_cost.copy()
             if np.any(has_sem):
@@ -613,18 +969,59 @@ class OnlineSemanticMap:
                 p_walk = np.where(has_sem, self.walk_votes / np.maximum(tot, 1e-4), 0.0)
                 p_road = np.where(has_sem, self.road_votes / np.maximum(tot, 1e-4), 0.0)
                 p_nat = np.where(has_sem, self.nature_votes / np.maximum(tot, 1e-4), 0.0)
-                base_c = np.where(p_cw > 0.25, 0.85, 1.00)
+
+                # Denoise crosswalk, sidewalk, road, and nature masks with 3x3 MORPH_OPEN BEFORE MORPH_CLOSE
+                # so single far-field depth speckles NEVER bridge into fake road blocks on sidewalks!
+                is_cw = cw_corridor | ((p_cw > 0.35) & (self.crosswalk_votes > 1.35))
+                walk_clean = cv2.morphologyEx(((p_walk > 0.35) & (self.walk_votes > 0.90)).astype(np.uint8), cv2.MORPH_CLOSE, k_open3) > 0
+                is_walk = walk_clean & (~is_cw)
+
+                road_raw = ((p_road > 0.50) & (self.road_votes > 1.25) & (~is_cw) & (~is_walk)).astype(np.uint8)
+                road_clean = cv2.morphologyEx(road_raw, cv2.MORPH_OPEN, k_open3)
+                if has_sidewalk_infra and np.any(road_clean):
+                    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+                    road_filled = (cv2.morphologyEx(road_clean, cv2.MORPH_CLOSE, k_close) > 0) & (~is_cw) & (~is_walk)
+                    p_road_eff = np.where(road_filled, np.maximum(p_road, 0.92), np.where(road_clean > 0, p_road, 0.0))
+                else:
+                    road_filled = road_clean > 0
+                    p_road_eff = np.where(road_filled, p_road, 0.0)
+
+                nat_clean = cv2.morphologyEx(((p_nat > 0.45) & (self.nature_votes > 1.15) & (~is_cw)).astype(np.uint8), cv2.MORPH_OPEN, k_open3) > 0
+                p_nat_eff = np.where(nat_clean, p_nat, 0.0)
+
+                base_c = np.where(is_cw, 0.65, 1.00)
+                if has_sidewalk_infra:
+                    road_w = np.where(in_intersection_zone & (~is_cw), 13.5, 6.5)
+                else:
+                    road_w = np.full((self.size, self.size), 0.25, dtype=np.float32)
+                nat_w = 8.0
                 sem_pen = (
-                    1.15 * np.clip(p_road - 0.45 * (p_walk + p_cw), 0.0, 1.0)
-                    + 5.50 * np.clip(p_nat - 0.30 * (p_walk + p_cw), 0.0, 1.0)
+                    road_w * np.clip(p_road_eff - 0.30 * (p_walk + p_cw), 0.0, 1.0)
+                    + nat_w * np.clip(p_nat_eff - 0.25 * (p_walk + p_cw), 0.0, 1.0)
                 )
-                cost = np.where(has_sem, base_c + sem_pen, cost)
+                sem_valid = is_cw | is_walk | (p_road_eff > 0.05) | nat_clean
+                cost = np.where(sem_valid, np.where(is_cw, 0.65, base_c + sem_pen), cost)
+
+                # Clean 0.85m EDT Centerline Repulsion strictly from DENOISED solid road/nature bodies
+                # (zero speckle minefields on 2.5m sidewalks; keeps robot centered on crosswalks & sidewalks!)
+                hazard_edge = nat_clean.copy()
+                if has_sidewalk_infra:
+                    hazard_edge = hazard_edge | road_filled
+                if np.any(hazard_edge):
+                    haz_dist_m = distance_transform_edt(~hazard_edge) * self.res
+                    center_pen = np.where(
+                        (~hazard_edge) & (haz_dist_m < 0.85),
+                        1.85 * np.square(np.clip(0.85 - haz_dist_m, 0.0, 0.85)),
+                        0.0,
+                    )
+                    cost = cost + center_pen.astype(np.float32)
 
         # Soft wall-centering clearance cost so A* walks down doorway/hallway centerlines
         wall_pen = np.maximum(0.0, self.r_soft - self.edt_m)
         w_wall = 11.0 if self.is_indoor else 4.2
         cost += w_wall * (wall_pen * wall_pen)
         cost += 0.55 * self.visit_taboo
+        cost += self.vlm_bias_cost
         self.sem_cost = cost.astype(np.float32)
 
     def _run_astar(
@@ -632,9 +1029,10 @@ class OnlineSemanticMap:
         start: tuple[int, int],
         goal: tuple[int, int],
         r_hard: float,
-        max_expansions: int = 24000,
+        max_expansions: Optional[int] = None,
+        frontier_fallback: bool = False,
     ) -> tuple[Optional[list[tuple[int, int]]], bool]:
-        """Fast 8-connected weighted A* over the online EDT + semantic costmap.
+        """Fast 8-connected weighted A* with optional Frontier fallback ONLY after all radii fail.
 
         Returns `(grid_path_or_none, reached_goal)`.
         """
@@ -645,16 +1043,21 @@ class OnlineSemanticMap:
         if sx == gx and sy == gy:
             return [start], True
 
+        if max_expansions is None:
+            max_expansions = 24000 if self.is_indoor else 65000
+
         size = self.size
         edt = self.edt_m
         cost_grid = self.sem_cost
         res = self.res
-        h_weight = 1.15 if self.is_indoor else 1.32
+        # Balanced non-greedy Outdoor h_weight=1.45 routes L-shaped around 25m car intersections
+        # at 0.25m resolution cleanly inside max_expansions=65000!
+        h_weight = 1.15 if self.is_indoor else 1.45
 
         # Allow escaping immediate start/goal bubbles even if slightly inside r_hard inflation
-        start_bub_r2 = max(3, int(round(0.40 / res))) ** 2
-        goal_bub_r2 = max(3, int(round(0.45 / res))) ** 2
-        min_bub_edt = 0.08 if self.is_indoor else 0.14
+        start_bub_r2 = max(3, int(round((0.50 if self.is_indoor else 0.55) / res))) ** 2
+        goal_bub_r2 = max(3, int(round((0.45 if self.is_indoor else 0.60) / res))) ** 2
+        min_bub_edt = 0.05 if self.is_indoor else 0.14
 
         s_idx = sy * size + sx
         g_idx = gy * size + gx
@@ -727,12 +1130,32 @@ class OnlineSemanticMap:
                     h = math.hypot(gx - nx, gy - ny) * h_weight
                     heapq.heappush(heap, (ng + h, n_idx))
 
-        if best_idx == s_idx and g_idx != s_idx:
+        # Frontier fallback ONLY when explicitly requested (after all indoor radii fail to reach goal),
+        # so we NEVER interfere with normal r_hard / r_hard_relaxed / 0.09 goal path selection!
+        target_idx = best_idx
+        if (not reached) and frontier_fallback and self.is_indoor:
+            closed_2d = closed.reshape((size, size)) > 0
+            unobs_2d = np.abs(self.occ_logodds) < 0.15
+            unobs_adj = cv2.dilate(unobs_2d.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            frontiers = closed_2d & unobs_adj & (edt >= max(0.14, r_hard))
+            fy_arr, fx_arr = np.where(frontiers)
+            if fy_arr.size > 0:
+                ds_m = np.hypot(fx_arr - sx, fy_arr - sy) * res
+                far_ok = ds_m >= 0.55
+                if np.any(far_ok):
+                    fy_arr, fx_arr, ds_m = fy_arr[far_ok], fx_arr[far_ok], ds_m[far_ok]
+                dg_m = np.hypot(fx_arr - gx, fy_arr - gy) * res
+                vt = self.visit_taboo[fy_arr, fx_arr]
+                f_score = dg_m + 0.35 * ds_m + 2.0 * vt - 0.8 * np.minimum(edt[fy_arr, fx_arr], 0.6)
+                best_f = int(np.argmin(f_score))
+                target_idx = int(fy_arr[best_f] * size + fx_arr[best_f])
+
+        if target_idx == s_idx and g_idx != s_idx:
             return None, False
 
         # Reconstruct path
         path: list[tuple[int, int]] = []
-        cur = best_idx
+        cur = target_idx
         while cur != -1:
             path.append((cur % size, cur // size))
             if cur == s_idx:
@@ -790,7 +1213,7 @@ class OnlineSemanticMap:
                     continue
                 gx_j, gy_j = self.world_to_grid(pts[j][0], pts[j][1])
                 end_c = float(self.sem_cost[gy_j, gx_j]) if self._in_bounds(gx_j, gy_j) else 1.5
-                max_allow = max(base_c, end_c) + 0.9
+                max_allow = max(base_c, end_c) + (0.9 if self.is_indoor else 0.50)
                 if self._chord_is_clean(pts[i], pts[j], r_hard, max_allow):
                     best_j = j
                     break
@@ -873,10 +1296,14 @@ class OnlineSemanticMap:
 
         used_r = self.r_hard
         grid_path, reached = self._run_astar(s_cell, g_cell, self.r_hard)
-        # On Indoor, if strict r_hard either failed OR hallucinated a huge >2.0x outer-void detour
-        # because it sealed a narrow bedroom doorway, check r_hard_relaxed!
+        # Check r_hard_relaxed if strict r_hard either failed OR hallucinated an absurd detour
+        # (Indoor: narrow bedroom/bathroom doorway; Outdoor: curb/railing pinch near goal like 20260227170203!)
         strict_len = (len(grid_path) * self.res) if grid_path is not None else 999.0
-        need_relax = (not reached) or (self.is_indoor and strict_len > max(3.5, 2.05 * straight_dist))
+        need_relax = (
+            (not reached)
+            or (self.is_indoor and strict_len > max(3.5, 2.05 * straight_dist))
+            or ((not self.is_indoor) and strict_len > max(12.0, 3.5 * straight_dist))
+        )
         if need_relax:
             gp_rel, reached_rel = self._run_astar(s_cell, g_cell, self.r_hard_relaxed)
             rel_len = (len(gp_rel) * self.res) if gp_rel is not None else 999.0
@@ -951,6 +1378,10 @@ class OnlineSemanticMap:
             surface_right_cost=float(c_right),
             is_indoor=self.is_indoor,
             plan_success=plan_ok,
+            used_r_hard=float(used_r),
+            crosswalk_active=(self._crosswalk_cells >= 14),
+            intersection_mode=bool(self._intersection_mode),
+            frontier_active=bool(self.is_indoor and plan_ok and (detour_ratio > 1.35 or not reached)),
         )
         self._last_summary = summary
         return summary

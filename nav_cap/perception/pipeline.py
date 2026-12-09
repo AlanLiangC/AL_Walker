@@ -95,6 +95,9 @@ class PerceptionPipeline:
         road.surface_center_cost = float(obs.surface_center_cost)
         road.surface_right_cost = float(obs.surface_right_cost)
         road.scene_is_indoor = bool(obs.scene_is_indoor)
+        road.online_crosswalk_active = bool(obs.online_crosswalk_active)
+        road.online_intersection_mode = bool(obs.online_intersection_mode)
+        road.online_used_r_hard = float(obs.online_used_r_hard)
         visual_dets = self.vision_skill.update(ego, obs)
         agents, groups = self.tracker_skill.update(
             ego, road, obs, self.manifold_skill, visual_detections=visual_dets

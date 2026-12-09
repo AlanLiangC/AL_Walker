@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "skills": [
     {
       "name": "RouteGuidedCruiseSkill",
@@ -122,6 +122,18 @@
       "params": {}
     },
     {
+      "name": "CrosswalkIntersectionTopologySkill",
+      "priority": 30,
+      "category": "traffic",
+      "description": "Locks onto pure-CV sharp-p75 + SAN verified zebra crosswalk corridors at multi-lane car intersections, keeping trajectories tightly aligned to the online A* crosswalk/sidewalk corridor without conflicting lateral jitter.",
+      "source_code": "def apply_skill(api):\n    road = api.get_road_geometry()\n    p = api.current_params()\n    if road.scene_is_indoor or (not road.online_intersection_mode):\n        return False\n    if p.full_stop_hold or p.stop_line_active or p.yield_wait:\n        return False\n    sharp = abs(road.online_subgoal_left_rad) >= 0.38\n    api.set_field_params(\n        v_max=min(p.v_max, 0.94 if not sharp else 0.78),\n        k_lane=max(p.k_lane, 1.85),\n        corridor_slack_m=0.40,\n        lookahead_scale=0.78,\n        exploration_temp=0.0,\n        mode_tag=\"CROSSWALK_INTERSECTION_TOPOLOGY\",\n        reason=\"Track verified zebra crosswalk & sidewalk perimeter cleanly across car intersection\",\n    )\n    return True\n",
+      "version": 19,
+      "enabled": true,
+      "origin": "v19-zebra-crosswalk-topology",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
       "name": "AdverseWeatherSkill",
       "priority": 32,
       "category": "weather",
@@ -190,6 +202,18 @@
       "version": 18,
       "enabled": true,
       "origin": "v18-unsealed-doorway-precision",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "IndoorTerminalPrecisionSkill",
+      "priority": 47,
+      "category": "geometry",
+      "description": "Coordinates relaxed 0.12m doorway clearance and <1.4m indoor terminal precision approach without throttling open-hallway cruise speed, paired with narrow-ray LiDAR protection against wall-tunneling.",
+      "source_code": "def apply_skill(api):\n    road = api.get_road_geometry()\n    goal = api.get_nav_goal()\n    p = api.current_params()\n    if not road.scene_is_indoor:\n        return False\n    in_terminal = (goal.checkpoints_remaining == 0 and goal.dist_m <= 1.35)\n    tight_relaxed = (road.online_astar_active and 0.10 <= road.online_used_r_hard <= 0.13 and road.online_corridor_clear_m < 0.28)\n    if not (in_terminal or tight_relaxed):\n        return False\n    # Never throttle speed globally: keep crisp 0.72-0.78 m/s so terminal approach & multi-room doorways finish well under 100 steps!\n    v_cap = 0.72 if in_terminal else 0.76\n    api.set_field_params(\n        v_max=min(max(p.v_max, 0.62), v_cap),\n        k_lane=max(p.k_lane, 2.45),\n        corridor_slack_m=0.20,\n        lookahead_scale=0.55,\n        exploration_temp=0.0,\n        mode_tag=\"INDOOR_TERMINAL_PRECISION\" if in_terminal else \"INDOOR_RELAXED_DOORWAY\",\n        reason=\"Precision zero-clip indoor terminal & narrow-doorway tracking without cruise throttling\",\n    )\n    return True\n",
+      "version": 19,
+      "enabled": true,
+      "origin": "v19-indoor-terminal-precision",
       "metrics_note": "",
       "params": {}
     },

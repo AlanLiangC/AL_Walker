@@ -22,7 +22,8 @@
 #
 #   # Enable Qwen3 explicit <think> reasoning mode
 #   bash scripts/run_all_llm_agents.sh --gpus 8 --tier core --thinking --split test --output .eden/results/full_test_llms_think
-# ==============================================================================
+# ==============================================================================   "deepseek-r1-70b"
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -133,7 +134,6 @@ CORE_LLMS=(
   "qwen3-32b"
   "deepseek-r1-32b"
   "glm-4.5-air-fp8"
-  "deepseek-r1-70b"
   "llama-3.3-70b"
   "qwen3-next-80b"
   "minimax-m2.5"
