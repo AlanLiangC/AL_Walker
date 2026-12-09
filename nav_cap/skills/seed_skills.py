@@ -433,9 +433,9 @@ def build_seed_skills() -> list[SkillRecord]:
             name="CrosswalkIntersectionTopologySkill",
             priority=30,
             category="traffic",
-            description="Locks onto Mapillary Vistas 65-class (or SAN+CV fallback) verified zebra crosswalk & sidewalk corridors at multi-lane car intersections on a 0.25m anti-speckle semantic map, keeping trajectories tightly centered on crosswalks and sidewalks without lateral jitter.",
-            version=20,
-            origin="v20-mapillary-crosswalk-topology",
+            description="Locks onto native 640x720 Mapillary Vistas 65-class verified zebra crosswalk & sidewalk corridors on a 0.25m semantic map with full-width 3.5m medial-axis centering bowl, connected-component sidewalk denoising with pure-road protection, and crosswalk-exempt street curb barriers.",
+            version=30,
+            origin="v30-native640-crosswalk-medial-curb",
             source_code='''def apply_skill(api):
     road = api.get_road_geometry()
     p = api.current_params()

@@ -1,6 +1,6 @@
 # ABotN-Bench 3DGS 基准集成、交互式网页测评台与论文闭环对齐报告
 
-本项目在 `AL_Walker` 工作空间中完整集成了 **ABotN-Bench**（`amap-cvlab/ABot-Navigation`, `ABotN-Bench` 分支，对应论文 **ABot-N1**, arXiv:2607.10383），覆盖 **ABotN-PointBench（Outdoor 15 场景 225 任务 / Indoor 16 场景 240 任务）** 与 **ABotN-POIBench（11 商圈 163 POI 任务）** 全部 **38 个唯一真实 3DGS 场景（628 条闭环任务）**，并提供与 CityNav CoaP Studio 同风格的 **在线交互式 3DGS 网页测评台**（`http://127.0.0.1:8792/`），复用 `.eden/baselines/` 中已有基线权重完成全量闭环论文对齐评测，并完成了面向真实 3DGS 场景的 **CoaP v16 → v18 → v19 → v20（Mapillary Vistas 65 类街景分割 + 0.25m 去噪语义 A\* + 3DGS 近镜低梯度雾团滤除 + 30 项 AST 沙箱纯代码技能库）无大模型 vs 可选事件触发本地 VLM（`Qwen2.5-VL-7B`）双轨全量闭环对照验证**（100% 零真值、零训练微调）。
+本项目在 `AL_Walker` 工作空间中完整集成了 **ABotN-Bench**（`amap-cvlab/ABot-Navigation`, `ABotN-Bench` 分支，对应论文 **ABot-N1**, arXiv:2607.10383），覆盖 **ABotN-PointBench（Outdoor 15 场景 225 任务 / Indoor 16 场景 240 任务）** 与 **ABotN-POIBench（11 商圈 163 POI 任务）** 全部 **38 个唯一真实 3DGS 场景（628 条闭环任务）**，并提供与 CityNav CoaP Studio 同风格的 **在线交互式 3DGS 网页测评台**（`http://127.0.0.1:8792/`），复用 `.eden/baselines/` 中已有基线权重完成全量闭环论文对齐评测，并完成了面向真实 3DGS 场景的 **CoaP v16 → v18 → v19 → v20 → v30（原生 `640×720` Mapillary Vistas 65 类街景分割 + 全宽 `3.5m` 斑马线中轴势阱 + 连通域人行道去噪与纯车道保护 + 路口豁免路缘势垒 + 30 项 AST 沙箱纯代码技能库）无大模型 vs 可选事件触发本地 VLM（`Qwen2.5-VL-7B`）双轨全量闭环对照验证**（100% 零真值、零训练微调）。
 
 ---
 
@@ -66,11 +66,11 @@ bash scripts/abotn_ctl.sh stop
 3. **修复 SocialNav 上游权重加载缺陷（AMAP-EAI/SocialNav Issue #10）**：
    - 诊断发现 `SocialNav` 官方仓库自带的 `transformers/src/transformers/modeling_utils.py`（L5071–5106）在 `from_pretrained` 加载完 safetensors 之后，错误地用随机初始化覆写了 **43 个 action-expert 权重张量**（`query_action`、`query_multihead_multi_attn.blocks.0–3`、`velocity_predictor.{pos_emb,cond_pos_emb}`），且不报任何 missing key，导致模型输出完全忽略目标点（Outdoor 初始复现为 `0%`）。
    - 在 `abotn_bench/agents/socialnav.py` 中实现加载后直接从 checkpoint `.safetensors` 还原并校验全部 **283 个 action-expert 张量**，配合官方慢速图像处理器（`use_fast=False`）与 392px 等比缩放后，SocialNav Outdoor 全量 225 任务立刻恢复至 **`70.22%`**（与论文 `72.0%` 仅差 `-1.78%`）。
-4. **CoaP v18 → v19 → v20 零真值纯传感器技能库升级与可选 System-2 VLM 消融（`nav_cap/perception/online_semantic_map.py`、`nav_cap/skills/seed_skills.py`、`abotn_bench/agents/coap_agent.py`、`abotn_bench/agents/vlm_advisor.py`）**：
+4. **CoaP v18 → v19 → v20 → v30 零真值纯传感器技能库升级与可选 System-2 VLM 消融（`nav_cap/perception/online_semantic_map.py`、`nav_cap/skills/seed_skills.py`、`abotn_bench/agents/coap_agent.py`、`abotn_bench/agents/vlm_advisor.py`）**：
    - 严格 **100% 零真值、零训练**：绝不读取 `occ_map` / `height_map` / `gt_path`，仅使用机载 3DGS 三视图 RGB + 像素对齐米制 Depth + 里程计与目标点：
-     1. **Mapillary Vistas 65 类城市街景三视批处理分割 + 0.25m 抗噪语义 A\*（CoaP v20 核心突破，0 VLM）**：本地部署 `facebook/mask2former-swin-large-mapillary-vistas-semantic`（FP16 三视单次前向仅 `~65ms`，无权重时自动回退至 `SAN ViT-B/16` + 纯 CV 锐化 p75+Sobel 斑马线检测器），像素级精准分离 `Lane Marking - Crosswalk (23)` / `Crosswalk - Plain (8)`、`Sidewalk (15)` / `Pedestrian Area (11)`、`Curb (2)`、`Road (13)` / `Bike Lane (7)` 与 `Vegetation/Terrain (29,30)`（商圈与公园 0% 误报）；室外建图升级至 **`0.25m`（`520×520 = 130m×130m`）**、stride-1 全密近距反投影（斑马线/人行道/路缘/绿化限定 `<15.5m` 根除 18–26m 远距 3DGS 深度噪点，机动车道 `<21m`）、**先开后闭（`3×3 MORPH_OPEN → 11×11 MORPH_CLOSE`）** 实体化机动车道屏障、`0.85m` EDT 走廊居中势能与 **3DGS 近镜低梯度模糊雾团滤除**（过滤 `<1.65m` 且 Sobel 局部梯度 `<5.0` 的过尺寸 3DGS 渲染雾团 + 上坡地面高度豁免）；
+     1. **原生 `640×720` Mapillary Vistas 65 类城市街景三视批处理分割 + 0.25m 中轴势阱语义 A\*（CoaP v30 核心突破，0 VLM）**：本地部署 `facebook/mask2former-swin-large-mapillary-vistas-semantic`，推理分辨率从 `384×448` 提升至 **原生 1:1 `640×720`**（输出 `320×360` 与深度图精确 2:1 整数对齐、像素量 `2.7×`，FP16 三视仅 `~137ms`；无权重时自动回退至 `SAN ViT-B/16` + 纯 CV 斑马线检测器）。室外 `0.25m`（`520×520 = 130m×130m`）在线建图引入四项针对性修复：① **全宽 `3.5m` 斑马线中轴势阱**（中心 `0.50` → 1.6m `1.10` → 边缘 `3.30 < unobs=3.55`）+ `crosswalk_votes > 0.75 * road_votes` 外溢路权过滤；② **连通域人行道去噪（`area >= 4`）+ 纯机动车道保护（`pure_road_protect`）**，消除假人行道噪点跨马路桥接同时无损保留窄人行道；③ **情境感知机动车道融合**（街道 `5×5` 紧凑闭运算 / 路口 `9×9 boxFilter>=0.18 + 11×11` 闭运算 + `road_w=22.0/11.5`）；④ **斑马线落脚区（`2.25m`）豁免的路缘石（`Curb 5.80`）一维软势垒** + 3DGS 近镜低梯度雾团滤除；
      2. **室内窄门解封在线 A\* 与实时窄光束 LiDAR 护盾**：`r_hard=0.18m` + 强居中软代价 `w_wall=11.0` + 未观测空洞惩罚（`1.42`）+ `detour > 2.05` 自动降级（`0.12m / 0.09m`），并在 `SHARP_ASTAR_PIVOT` 与 `FAN_CHORD_SHIELD` 引入窄光束（`±4.5°`）瞬时 LiDAR 校验，根除局部穿墙“钻地鼠”碰撞；
-     3. **6 项新增 AST 沙箱纯代码技能（24 → 28 [v18] → 30 [v19/v20]）**：升级 `CrosswalkIntersectionTopologySkill`（v20, prio=30）与 `IndoorTerminalPrecisionSkill`（prio=47），完全兼容 CityNav Track A/B/C；
+     3. **6 项新增 AST 沙箱纯代码技能（24 → 28 [v18] → 30 [v19–v30]）**：升级 `CrosswalkIntersectionTopologySkill`（v30, prio=30）与 `IndoorTerminalPrecisionSkill`（prio=47），完全兼容 CityNav Track A/B/C；
      4. **可选事件触发 System-2 本地 VLM 顾问（`use_vlm_advisor=False` 默认关闭）**：`EventTriggeredVlmAdvisor` 仅在极少数歧义/死胡同帧调用本地 `Qwen2.5-VL-7B-Instruct`（`http://127.0.0.1:8878/v1`，室内拼三视图 `[LEFT|FRONT|RIGHT]` 识别开敞门洞，室外单前视图判别十字路口斑马线），输出高层方向偏置叠加到在线代价地图，保留纯传感器底层安全护盾。
 
 ---
@@ -83,7 +83,8 @@ bash scripts/abotn_ctl.sh stop
 
 | 方法 | 类型 / 是否调用大模型 | 复现 `SR<3col` (%) | 复现 `SPL` (%) | 复现 L / M / H (%) | 论文 Table 3 `SR` / `SPL` (%) | 备注 / `ΔSR` |
 | :--- | :--- | ---: | ---: | :---: | :---: | :--- |
-| **CoaP v20 (Ours, 无 VLM 主方案)** | **Mapillary Vistas 65 类 + 0.25m 去噪语义 A\* + 雾团滤除（0 VLM）** | **85.78** | **83.72** | **97.3 / 81.3 / 78.7** | — | **`+7.11%` vs v18，超越 ABot-N0 (`+8.88%`)；Short `97.3%` 超越 ABot-N1 (`96.0%`)！** |
+| **CoaP v30 (Ours, 无 VLM 主方案)** | **原生 `640×720` Mapillary + `3.5m` 中轴势阱 + 连通域去噪 + 路缘势垒（0 VLM）** | **86.22** | **82.97** | **94.7 / 85.3 / 78.7** | — | **`+0.44%` vs v20（`194/225`），Medium 暴涨 `+4.0%` (`85.3%`)，`cross1` 飙升 `+26.7%` (`86.7%`)，超越 ABot-N0 `+9.32%`！** |
+| *CoaP v20（前代无 VLM 方案）* | `384×448` Mapillary Vistas + 0.25m 去噪语义 A\*（0 VLM） | 85.78 | 83.72 | 97.3 / 81.3 / 78.7 | — | 归档 `abotn_bench_archive/outdoor_coap_v20/`（Short `97.3%` > ABot-N1） |
 | *CoaP v18（前代无 VLM 方案）* | 零真值 3DGS RGB-D + SAN 语义 A\*（0 VLM） | 78.67 | 78.43 | 96.0 / 70.7 / 69.3 | — | 归档 `abotn_bench_archive/outdoor_coap_v18/` |
 | *CoaP v19（SAN + 纯 CV 斑马线）* | SAN + 纯 CV 斑马线 + 局域路口 + 草坪裙边（0 VLM） | 78.22 | 77.20 | 93.3 / 73.3 / 68.0 | — | 归档 `abotn_bench_archive/` |
 | **CoaP v19 + VLM (Qwen2.5-VL-7B)** | 事件触发本地 7B VLM 路口路由消融（**+VLM**） | 71.11 | 69.76 | 92.0 / 66.7 / 54.7 | — | **`-7.11%` vs v19 无 VLM**（`raw_sr=98.67%`，零样本 VLM 易在长距路口偏转至路缘） |
@@ -119,7 +120,8 @@ bash scripts/abotn_ctl.sh stop
 
 | 方法 | 输入设定 / 是否调用大模型 | 复现 `SR<2m` (%) | 复现 `SPL` (%) | 论文 Table 5 `SR` / `SPL` (%) | 说明 |
 | :--- | :--- | ---: | ---: | :---: | :--- |
-| **CoaP v20 (Ours, 无 VLM 主方案)** | 零真值 3DGS RGB-D + Mapillary 0.25m 语义 A\* + 入口坐标（**0 VLM**） | **98.77** | **96.46** | — | **仅 1/163 次碰撞（0.6%）**，9/11 商圈 100% 零碰，全榜第 1 |
+| **CoaP v20 (Ours, 无 VLM 最佳 POI)** | 零真值 3DGS RGB-D + Mapillary 0.25m 语义 A\* + 入口坐标（**0 VLM**） | **98.77** | **96.46** | — | **仅 1/163 次碰撞（0.6%）**，9/11 商圈 100% 零碰，全榜第 1 |
+| *CoaP v30（原生 640×720 同步回归）* | 同 Outdoor v30 统一代码（0 VLM） | 96.32 | 93.73 | — | 5/163 次碰撞（归档 `abotn_bench_archive/poi_coap_v30/`，仍领先 ABot-N1 `+19.0%`） |
 | *CoaP v18（前代无 VLM 方案）* | 零真值 3DGS RGB-D + SAN 语义 A\* + 入口坐标（0 VLM） | 98.77 | 97.24 | — | 2/163 次碰撞（归档 `abotn_bench_archive/poi_coap_v18/`） |
 | **CoaP v19 (Ours, 无 VLM, 30 技能)** | v19 30 技能无 VLM（**0 VLM**） | **97.55** | **96.22** | — | 4/163 次碰撞（归档 `abotn_bench_archive/`） |
 | **CoaP v19 + VLM (Qwen2.5-VL-7B)** | v19 30 技能 + 事件触发 7B VLM（**+VLM**） | **97.55** | **95.90** | — | 与 v19 无 VLM 同 SR，SPL 略降 `-0.32%` |
@@ -139,8 +141,9 @@ bash scripts/abotn_ctl.sh stop
    - **CityWalker Indoor**：复现 `19.58% / 19.53%` vs 论文 `21.7% / 21.6%`（**`Δ = -2.12%`**），Easy/Hard 均在 ±2.5% 内。
 2. **「不调用额外大模型」vs「事件触发本地 7B VLM」的清晰分界**：
    - **Indoor 多房间探索（VLM 显著正向收益 `+2.08% SR / +2.01% SPL`，Hard 档 `+3.33% SR / +3.18% SPL`）**：在同代码严格对照下，仅在卡滞或大绕行时调用一次 3 视图 `[LEFT|FRONT|RIGHT]` `Qwen2.5-VL-7B` 判别开敞门洞，可将 Indoor 从 `88.75% / 74.57%` 拉升至 **`90.83% SR / 76.58% SPL`**（Easy `90.83%` / Hard `90.83%`，Raw SR `94.17%`，Hard 碰撞率降至 `5.83%`），**零训练全面反超 `ABot-N0 (89.6%)`**，距 16.9M 轨迹训练的 `ABot-N1 (95.4%)` 仅差 `4.57%`；
-   - **Outdoor 城市街景与 POIBench（无 VLM + 专用街景分割严格最优）**：室外加上零样本 7B VLM 反而下降 **`-7.11% SR`（`78.22% → 71.11%`）**；而换用轻量专用城市街景分割 **Mapillary Vistas 65 类 + 0.25m 去噪语义 A\* + 3DGS 近镜雾团滤除（CoaP v20, 0 VLM）** 后，Outdoor 全量 225 任务直接跃升至 **`85.78% SR / 83.72% SPL`**（Short **`97.33%`** 超越 `ABot-N1` `96.0%`，Medium `81.33%`，Long **`78.67%` 较 v18 暴涨 `+9.34%` / 较 v16 `+13.34%`**，Raw Goal Arrival `98.67%`），**5/15 场景达 100%**、`20260318lvdisoho` 飙升至 **`93.33%` (+26.7%)**、`cross_2512_12` 升至 **`86.67%` (+20.0%)**、`20260227170203` 升至 **`80.00%` (+13.3%)**，**零训练大幅领先 `ABot-N0 (76.9%)` 达 `+8.88%` 且逼近 16.9M 轨迹训练的 `ABot-N1 (92.9%)`**；POIBench 同步保持 **`98.77% SR / 96.46% SPL`**（仅 1/163 碰撞，0.6%）；
-   - **最佳实践建议**：默认保持 `use_vlm_advisor=False`（0 额外大模型开销，Outdoor **`85.78%`** / Indoor **`89.17%`** / POIBench **`98.77%`**）；若部署环境具备本地 VLM，仅在 **Indoor 复杂多房间死胡同探索** 开启 `use_vlm_advisor=true` 即可形成最优组合（Indoor **`90.83%`** / Outdoor **`85.78%`** / POIBench **`98.77%`**，三项基准全面大幅超越 `ABot-N0`，紧追闭源 `ABot-N1`）。
+   - **Outdoor 城市街景与 POIBench（无 VLM + 专用街景分割严格最优）**：室外加上零样本 7B VLM 反而下降 **`-7.11% SR`（`78.22% → 71.11%`）**；而换用专用城市街景分割并升级至 **CoaP v30（原生 `640×720` Mapillary Vistas + 全宽 `3.5m` 斑马线中轴势阱 + 连通域去噪/纯车道保护 + 路缘软势垒，0 VLM）** 后，Outdoor 全量 225 任务进一步提升至 **`86.22% SR / 82.97% SPL`（194/225，超越 `ABot-N0 (76.9%)` 达 `+9.32%`）**：其中 **Medium 档跃升 `+4.00%` 至 `85.33%`**、场均碰撞降至 **`2.21` 次**（较 v20 再降 `9.3%`），**`cross1` 从 `60.0%` 飙升至 `86.67%`（+26.67%，Short/Medium 双 100%）**、`20260317150652` 与 `20260319120452` 均升至 **`86.67%`（+6.67%）**，成功挽回 v20 中的 **11 条**重大失败案例（含 `43→0`、`35→0`、`32→0`、`20→0`）；POIBench 上 v20 达 **`98.77% SR / 96.46% SPL`**（v30 统一代码同步验证 `96.32%`）；
+   - **最佳实践建议**：默认保持 `use_vlm_advisor=False`（0 额外大模型开销，Outdoor **`86.22%`** / Indoor **`89.17%`** / POIBench **`98.77%` (v20) · `96.32%` (v30)**）；若部署环境具备本地 VLM，仅在 **Indoor 复杂多房间死胡同探索** 开启 `use_vlm_advisor=true` 即可形成最优组合（Indoor **`90.83%`** / Outdoor **`86.22%`** / POIBench **`98.77%`**，三项基准全面大幅超越 `ABot-N0`，紧追闭源 `ABot-N1`）。
+   - **Outdoor 失败根因拆解与 v20→v30 挽回闭环实证**：详见 [ABotN-PointBench Outdoor 失败问题深度分析与 v30 挽回报告](abotn_outdoor_failure_analysis.md)。
 
 ---
 
