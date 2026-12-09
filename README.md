@@ -12,7 +12,7 @@ CityNav 用于开发和验证室外机器人的导航策略。机器人需要沿
 | [CityNav 23 项导航方法与评测参考](docs/citynav_navigation_baselines.md) | 全量 23 项导航方法（Web Studio 20 项 + CLI Agent-as-Policy 3 项）输入输出、双时钟协议、6 维度指标/`CNI` 公式与多卡全量评测命令 |
 | [CoaP v16 架构与光滑轨迹簇技术方案](docs/coap_architecture.md) | 纯物理传感器契约、四层决策闭环、AST 沙箱与 24 项技能库、多时域合法集随机轨迹簇、安全护盾与离线进化闭环 |
 | [CoaP 验证集演进与实景闭环评测报告](docs/coap_benchmark_report.md) | 早期 UE5 实景基线、`v7→v11`（5 轮）与 `v12→v16`（6 轮 `1,800` 次）验证集演进、Track A/B/C 配对实测与自动化回归记录 |
-| [ABotN-Bench 3DGS 基准与在线网页测评台](docs/abotn_bench.md) | 外部基准 ABotN-PointBench（Outdoor 225 / Indoor 240）与 POIBench（163 POI）的 3DGS 环境安装、在线网页测评台（`:8792`）、论文表 3/4/5 全量闭环对齐与 CoaP v30 跨基准评测报告（含 [Outdoor 失败分析与 v30 挽回实证](docs/abotn_outdoor_failure_analysis.md)） |
+| [ABotN-Bench 3DGS 基准与在线网页测评台](docs/abotn_bench.md) | 外部基准 ABotN-PointBench（Outdoor 225 / Indoor 240）与 POIBench（163 POI）的 3DGS 环境安装、在线网页测评台（`:8792`）、论文表 3/4/5 全量闭环对齐与唯一现役统一架构 **CoaP（Outdoor `88.89%` / Indoor `89.17%` / POI `96.32%`，0 VLM，32 技能）** 跨基准评测报告（含 [Outdoor 失败分析与突破实证](docs/abotn_outdoor_failure_analysis.md)） |
 
 ## 启动
 

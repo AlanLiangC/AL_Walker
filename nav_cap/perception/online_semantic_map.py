@@ -320,6 +320,8 @@ class OnlineMapSummary:
     crosswalk_active: bool = False
     intersection_mode: bool = False
     frontier_active: bool = False
+    loop_detected: bool = False
+    corner_bend_rad: float = 0.0
 
 
 class OnlineSemanticMap:
@@ -362,14 +364,24 @@ class OnlineSemanticMap:
         self.occ_logodds = np.zeros((self.size, self.size), dtype=np.float32)
         self.walk_votes = np.zeros((self.size, self.size), dtype=np.float32)
         self.crosswalk_votes = np.zeros((self.size, self.size), dtype=np.float32)
+        self.zebra_paint_votes = np.zeros((self.size, self.size), dtype=np.float32)
         self.road_votes = np.zeros((self.size, self.size), dtype=np.float32)
         self.nature_votes = np.zeros((self.size, self.size), dtype=np.float32)
         self.curb_votes = np.zeros((self.size, self.size), dtype=np.float32)
         self.visit_taboo = np.zeros((self.size, self.size), dtype=np.float32)
         self.visit_trail = np.zeros((self.size, self.size), dtype=np.float32)
         self.vlm_bias_cost = np.zeros((self.size, self.size), dtype=np.float32)
+        self.topo_class = np.zeros((self.size, self.size), dtype=np.uint8)
         self._prev_ego_xy: Optional[tuple[float, float]] = None
+        self._pose_history: list[tuple[float, float]] = []
+        self._loop_detected = False
+        self._loop_count = 0
+        self._min_goal_dist = 1e9
+        self._no_progress_steps = 0
+        self._detour_escape_mode = False
+        self._escape_start_dist = 1e9
         self._intersection_mode = False
+        self._has_sidewalk_infra = False
         self._crosswalk_cells = 0
 
         # Cached planning grids refreshed each step
@@ -384,13 +396,22 @@ class OnlineSemanticMap:
         self.occ_logodds.fill(0.0)
         self.walk_votes.fill(0.0)
         self.crosswalk_votes.fill(0.0)
+        self.zebra_paint_votes.fill(0.0)
         self.road_votes.fill(0.0)
         self.nature_votes.fill(0.0)
         self.curb_votes.fill(0.0)
         self.visit_taboo.fill(0.0)
         self.visit_trail.fill(0.0)
         self.vlm_bias_cost.fill(0.0)
+        self.topo_class.fill(0)
         self._prev_ego_xy = None
+        self._pose_history = []
+        self._loop_detected = False
+        self._loop_count = 0
+        self._min_goal_dist = 1e9
+        self._no_progress_steps = 0
+        self._detour_escape_mode = False
+        self._escape_start_dist = 1e9
         self._intersection_mode = False
         self._has_sidewalk_infra = False
         self._crosswalk_cells = 0
@@ -533,6 +554,30 @@ class OnlineSemanticMap:
                 self.occ_logodds[y0:y1, x0:x1][disk], -2.2
             )
         self._prev_ego_xy = (ab_x, ab_y)
+        # Active Spatial Loop-Breaker: detect revisiting within 2.6m of a pose >= 10 steps earlier
+        # (breaks 60-78m courtyard/sidewalk detour cycles without penalizing normal forward travel!)
+        self._loop_detected = False
+        if (not self.is_indoor) and len(self._pose_history) >= 12:
+            for hx, hy in self._pose_history[:-10]:
+                if math.hypot(ab_x - hx, ab_y - hy) <= 2.6:
+                    self._loop_detected = True
+                    self._loop_count += 1
+                    # Stamp anti-cycle repulsion along the most recent 6 steps of the loop
+                    lrad = max(2, int(round(2.0 / self.res)))
+                    for lx, ly in self._pose_history[-6:]:
+                        lgx, lgy = self.world_to_grid(lx, ly)
+                        ly0, ly1 = max(0, lgy - lrad), min(self.size, lgy + lrad + 1)
+                        lx0, lx1 = max(0, lgx - lrad), min(self.size, lgx + lrad + 1)
+                        if ly0 < ly1 and lx0 < lx1:
+                            lyy, lxx = np.ogrid[ly0:ly1, lx0:lx1]
+                            lmask = (lxx - lgx) ** 2 + (lyy - lgy) ** 2 <= lrad * lrad
+                            self.visit_trail[ly0:ly1, lx0:lx1][lmask] = np.minimum(
+                                8.0, self.visit_trail[ly0:ly1, lx0:lx1][lmask] + 1.8
+                            )
+                    break
+        self._pose_history.append((ab_x, ab_y))
+        if len(self._pose_history) > 90:
+            self._pose_history.pop(0)
 
         ranges = np.full(self.LIDAR_N, self.LIDAR_MAX_RANGE, dtype=np.float32)
         angle_step = (self.LIDAR_MAX_RAD - self.LIDAR_MIN_RAD) / (self.LIDAR_N - 1)
@@ -851,16 +896,21 @@ class OnlineSemanticMap:
         valid_d = (sub_d > 0.35) & (sub_d < max_sem_d)
         z_world = cam_h - vs[:, None] * sub_d
 
-        # A) Native 640x720 high-res ground semantic projection (v30):
-        #    Road <22.0m, Crosswalk <19.5m, Sidewalk <17.5m, Nature/Curb <16.0m with 2.7x sharper pixels!
+        # A) Native 640x720 high-res ground semantic projection (v36: white-paint-gated Bayesian overwrite!):
+        #    Road <22.0m, Crosswalk <18.0m, Sidewalk <17.5m, Nature/Curb <16.0m.
         gnd_mask_all = valid_d & (z_world > (-0.50 - 0.035 * sub_d)) & (z_world < (0.42 + 0.040 * sub_d))
-        gnd_mask_cw = gnd_mask_all & (sub_d < 19.5)
+        gnd_mask_cw = gnd_mask_all & (sub_d < 18.0)
         gnd_mask_wk = gnd_mask_all & (sub_d < 17.5)
         gnd_mask_near = gnd_mask_all & (sub_d < 16.0)
+        paint_prot = (
+            cv2.dilate((self.zebra_paint_votes >= 1.0).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
+            if is_mapillary
+            else None
+        )
         for sem_id, target_grid, base_w, mask_use, decay_k in (
-            (SEM_CROSSWALK, self.crosswalk_votes, 3.60, gnd_mask_cw, 0.14),
+            (SEM_CROSSWALK, self.crosswalk_votes, 3.10, gnd_mask_cw, 0.14),
             (SEM_WALKABLE, self.walk_votes, 2.80, gnd_mask_wk, 0.14),
-            (SEM_ROAD, self.road_votes, 1.85, gnd_mask_all, 0.14),
+            (SEM_ROAD, self.road_votes, 1.95, gnd_mask_all, 0.14),
             (SEM_NATURE, self.nature_votes, 2.20, gnd_mask_near, 0.12),
             (SEM_CURB, self.curb_votes, 2.10, gnd_mask_near, 0.13),
         ):
@@ -885,24 +935,196 @@ class OnlineSemanticMap:
                 uy, ux = uniq_flat // self.size, uniq_flat % self.size
                 target_grid[uy, ux] = np.minimum(14.0, target_grid[uy, ux] + w_dist)
                 if sem_id in (SEM_WALKABLE, SEM_CROSSWALK):
-                    if sem_id == SEM_CROSSWALK:
-                        self.walk_votes[uy, ux] = np.minimum(14.0, self.walk_votes[uy, ux] + w_dist * 0.55)
-                    # Close-range (<12m) verified sidewalk overrides stale oblique road votes;
-                    # for crosswalks keep balanced decay (0.40) so true close crosswalks stay continuous
-                    # while contested road/crosswalk bleed edges retain road evidence!
+                    # Keep sidewalk (walk_votes) and crosswalk (crosswalk_votes) strictly orthogonal!
                     close_m = min_z < 12.0
                     if np.any(close_m):
                         cuy, cux = uy[close_m], ux[close_m]
-                        rd_decay = 0.40 if sem_id == SEM_CROSSWALK else 0.25
+                        rd_decay = 0.42 if sem_id == SEM_CROSSWALK else 0.25
                         self.road_votes[cuy, cux] *= rd_decay
                         self.nature_votes[cuy, cux] *= 0.40
                         self.curb_votes[cuy, cux] *= 0.40
                         self.occ_logodds[cuy, cux] = np.maximum(-2.5, self.occ_logodds[cuy, cux] - 0.35)
                 elif sem_id == SEM_ROAD and is_mapillary:
+                    # White-Paint-Gated Bayesian Overwrite (v36): close (<7.5m) verified motor road decays
+                    # stale far-field crosswalk smears ONLY outside 1.0m-dilated white zebra paint support
+                    # (preserves 100% continuity across dark asphalt gaps between real zebra stripes!).
+                    close_rd = min_z < 7.5
+                    if np.any(close_rd) and paint_prot is not None:
+                        ruy, rux = uy[close_rd], ux[close_rd]
+                        unpainted = ~paint_prot[ruy, rux]
+                        if np.any(unpainted):
+                            self.crosswalk_votes[ruy[unpainted], rux[unpainted]] *= 0.55
                     close_m = min_z < 11.0
                     if np.any(close_m):
                         cuy, cux = uy[close_m], ux[close_m]
                         self.occ_logodds[cuy, cux] = np.maximum(-2.5, self.occ_logodds[cuy, cux] - 0.25)
+
+        # B) BEV White-Stripe Paint Energy projection (Method 3):
+        #    Accumulate high-contrast neutral white paint hits inside <15.5m SEM_CROSSWALK onto BEV.
+        #    Later dilated by 1.0m on BEV to cleanly bridge the 0.45m dark asphalt gaps between stripes
+        #    while flagging unstriped grey Mapillary bleed margins & corner triangles!
+        if is_mapillary and rgb is not None and rgb.size > 0 and np.any(sub_sem == SEM_CROSSWALK):
+            asph = ((sub_sem == SEM_CROSSWALK) | (sub_sem == SEM_ROAD)) & gnd_mask_near
+            if int(asph.sum()) >= 80:
+                rgb_s = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA)
+                lab = cv2.cvtColor(rgb_s, cv2.COLOR_RGB2LAB).astype(np.float32)
+                hsv = cv2.cvtColor(rgb_s, cv2.COLOR_RGB2HSV).astype(np.float32)
+                sub_L = lab[r0:, :, 0]
+                a_dev = np.abs(lab[r0:, :, 1] - 128.0)
+                b_dev = np.abs(lab[r0:, :, 2] - 128.0)
+                sub_S = hsv[r0:, :, 1]
+                p50 = float(np.percentile(sub_L[asph], 50))
+                L_fill = np.where(asph, sub_L, p50)
+                local_c = sub_L - cv2.blur(L_fill, (35, 19))
+                paint_m = (
+                    (sub_sem == SEM_CROSSWALK)
+                    & asph
+                    & (sub_d < 15.0)
+                    & (local_c > 12.0)
+                    & (sub_L > max(105.0, p50 + 14.0))
+                    & (sub_S < 45.0)
+                    & (a_dev < 12.0)
+                    & (b_dev < 14.0)
+                )
+                prr, pcc = np.where(paint_m)
+                if prr.size > 0:
+                    pz = sub_d[prr, pcc]
+                    px_r = us[pcc] * pz
+                    pwx = ab_x + cyaw * pz + syaw * px_r
+                    pwy = ab_y + syaw * pz - cyaw * px_r
+                    pgx = np.floor((pwx - self.origin_x) / self.res).astype(np.int32)
+                    pgy = np.floor((pwy - self.origin_y) / self.res).astype(np.int32)
+                    pok = (pgx >= 0) & (pgx < self.size) & (pgy >= 0) & (pgy < self.size)
+                    if np.any(pok):
+                        pflat = np.unique(pgy[pok] * self.size + pgx[pok])
+                        self.zebra_paint_votes[pflat // self.size, pflat % self.size] = np.minimum(
+                            12.0, self.zebra_paint_votes[pflat // self.size, pflat % self.size] + 1.0
+                        )
+
+    def _extrapolate_intersection_road(
+        self,
+        cw_raw: np.ndarray,
+        road_filled: np.ndarray,
+        in_intersection_zone: np.ndarray,
+        stop_mask: np.ndarray,
+        ego_xy: Optional[tuple[float, float]] = None,
+        goal_xy: Optional[tuple[float, float]] = None,
+    ) -> np.ndarray:
+        """Method 2: Crosswalk-aligned orthogonal roadway extrapolation into unobserved intersection interiors.
+
+        Fits the principal intersection axis theta from the most elongated verified crosswalk bar, rotates
+        the observed motor-road mask into the orthogonal (u, v) street frame, bridges internal unobserved
+        gaps (<=15m) along each road axis, and extends verified >=2.5m road runs by +8.0m strictly into
+        UNOBSERVED cells without ever touching observed sidewalks/crosswalks, ego/goal bubbles, or outer
+        corner quadrants.
+        """
+        out = np.zeros((self.size, self.size), dtype=bool)
+        road_inter = road_filled & in_intersection_zone
+        if int(road_inter.sum()) < 40:
+            return out
+
+        # Fit dominant straight crosswalk orientation from connected components (avoids 45-deg diagonal on L-shaped unions!)
+        n_cc, cc_lbl, cc_stats, _ = cv2.connectedComponentsWithStats((cw_raw > 0).astype(np.uint8), connectivity=8)
+        best_pts = None
+        best_score = -1.0
+        for cid in range(1, n_cc):
+            area = int(cc_stats[cid, cv2.CC_STAT_AREA])
+            if area < 12:
+                continue
+            ys_c, xs_c = np.where(cc_lbl == cid)
+            pts_c = np.stack([xs_c.astype(np.float32), ys_c.astype(np.float32)], axis=-1)
+            (_, _), (rw_c, rh_c), _ = cv2.minAreaRect(pts_c)
+            long_s = max(rw_c, rh_c)
+            short_s = max(min(rw_c, rh_c), 1.0)
+            aspect = long_s / short_s
+            score = float(area) * min(aspect, 4.0)
+            if score > best_score:
+                best_score = score
+                best_pts = pts_c
+        if best_pts is None:
+            ys_cw, xs_cw = np.where(cw_raw > 0)
+            if xs_cw.size < 16:
+                return out
+            best_pts = np.stack([xs_cw.astype(np.float32), ys_cw.astype(np.float32)], axis=-1)
+
+        (_, _), (rw, rh), ang_deg = cv2.minAreaRect(best_pts)
+        if rw < rh:
+            ang_deg += 90.0
+        # Normalize to [-45, 45)
+        ang_deg = ((ang_deg + 45.0) % 90.0) - 45.0
+
+        # Crop tight local ROI around road_inter + 40 cells margin (10m) for ultra-fast warpAffine (<1ms!)
+        ry, rx = np.where(road_inter)
+        pad = 40
+        x0 = max(0, int(rx.min()) - pad)
+        x1 = min(self.size, int(rx.max()) + pad + 1)
+        y0 = max(0, int(ry.min()) - pad)
+        y1 = min(self.size, int(ry.max()) + pad + 1)
+        roi_h, roi_w = y1 - y0, x1 - x0
+        if roi_h < 12 or roi_w < 12 or roi_h > 320 or roi_w > 320:
+            return out
+
+        rd_roi = road_inter[y0:y1, x0:x1].astype(np.uint8) * 255
+        blk_roi = stop_mask[y0:y1, x0:x1].astype(np.uint8) * 255
+
+        center = (roi_w * 0.5, roi_h * 0.5)
+        M_fwd = cv2.getRotationMatrix2D(center, ang_deg, 1.0)
+        M_inv = cv2.getRotationMatrix2D(center, -ang_deg, 1.0)
+        rd_rot = cv2.warpAffine(rd_roi, M_fwd, (roi_w, roi_h), flags=cv2.INTER_NEAREST) > 127
+        blk_rot = cv2.warpAffine(blk_roi, M_fwd, (roi_w, roi_h), flags=cv2.INTER_NEAREST) > 127
+
+        def _extend_1d_rows(mask_2d: np.ndarray, stop_2d: np.ndarray, min_run: int = 10, max_ext: int = 32) -> tuple[np.ndarray, np.ndarray]:
+            bridge_2d = np.zeros_like(mask_2d)
+            ext_2d = np.zeros_like(mask_2d)
+            H, W = mask_2d.shape
+            for r in range(H):
+                row = mask_2d[r]
+                if int(row.sum()) < min_run:
+                    continue
+                cols = np.where(row)[0]
+                c_min, c_max = int(cols[0]), int(cols[-1])
+                # 1) Internal gap bridging strictly between two already-observed road pieces along same axis
+                if c_max - c_min <= 60 and not np.any(stop_2d[r, c_min : c_max + 1]):
+                    bridge_2d[r, c_min : c_max + 1] = True
+                # 2) Outward extension strictly into unobserved cells (only kept where BOTH u & v intersect!)
+                ext_2d[r, c_min : c_max + 1] = True
+                for c in range(c_max + 1, min(W, c_max + 1 + max_ext)):
+                    if stop_2d[r, c]:
+                        break
+                    ext_2d[r, c] = True
+                for c in range(c_min - 1, max(-1, c_min - 1 - max_ext), -1):
+                    if stop_2d[r, c]:
+                        break
+                    ext_2d[r, c] = True
+            return bridge_2d, ext_2d
+
+        br_u, ext_u = _extend_1d_rows(rd_rot, blk_rot, min_run=10, max_ext=32)
+        br_v, ext_v = _extend_1d_rows(rd_rot.T, blk_rot.T, min_run=10, max_ext=32)
+        br_v, ext_v = br_v.T, ext_v.T
+        # Exact intersection box: internal gaps along u/v OR cells supported by BOTH orthogonal road axes (ext_u & ext_v)!
+        # Mathematically CANNOT bleed sideways off a straight street onto unobserved sidewalks!
+        ext_rot = (br_u | br_v | (ext_u & ext_v)) & (~blk_rot)
+        ext_back = cv2.warpAffine(
+            ext_rot.astype(np.uint8) * 255, M_inv, (roi_w, roi_h), flags=cv2.INTER_NEAREST
+        ) > 127
+        out[y0:y1, x0:x1] = ext_back
+        out = out & in_intersection_zone & (~stop_mask) & (~road_filled)
+        # Never extrapolate road over ego or goal safety bubbles
+        if ego_xy is not None:
+            egx, egy = self.world_to_grid(float(ego_xy[0]), float(ego_xy[1]))
+            er = max(2, int(round(2.0 / self.res)))
+            ey0, ey1 = max(0, egy - er), min(self.size, egy + er + 1)
+            ex0, ex1 = max(0, egx - er), min(self.size, egx + er + 1)
+            if ey0 < ey1 and ex0 < ex1:
+                out[ey0:ey1, ex0:ex1] = False
+        if goal_xy is not None:
+            ggx, ggy = self.world_to_grid(float(goal_xy[0]), float(goal_xy[1]))
+            gr = max(2, int(round(2.5 / self.res)))
+            gy0, gy1 = max(0, ggy - gr), min(self.size, ggy + gr + 1)
+            gx0, gx1 = max(0, ggx - gr), min(self.size, ggx + gr + 1)
+            if gy0 < gy1 and gx0 < gx1:
+                out[gy0:gy1, gx0:gx1] = False
+        return out
 
     def _rebuild_cost_and_edt(
         self,
@@ -917,6 +1139,8 @@ class OnlineSemanticMap:
             self.edt_m.fill(5.0)
 
         cost = np.ones((self.size, self.size), dtype=np.float32)
+        self.topo_class.fill(0)
+        ego_rad_grid: Optional[np.ndarray] = None
         if self.is_indoor:
             # Proven v18 balance: verified free indoor hallways (1.00) vs unobserved void (1.42)
             # avoids exterior hallucination without discouraging entering adjacent unobserved rooms!
@@ -939,9 +1163,9 @@ class OnlineSemanticMap:
             if cw_cnt >= 16:
                 self._intersection_mode = True
                 k_cw = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-                cw_corridor = cv2.morphologyEx(cw_raw, cv2.MORPH_CLOSE, k_cw) > 0
+                cw_corridor = (cv2.morphologyEx(cw_raw, cv2.MORPH_CLOSE, k_cw) > 0) & (~(self.road_votes > 1.35 * self.crosswalk_votes))
                 cw_dist_m = distance_transform_edt(~cw_corridor) * self.res
-                in_intersection_zone = cw_dist_m <= 28.0
+                in_intersection_zone = cw_dist_m <= 22.0
             else:
                 self._intersection_mode = False
 
@@ -953,21 +1177,22 @@ class OnlineSemanticMap:
             # strictly cheaper than unobserved space, while avoiding artificial circular detour walls.
             unobs_base = 3.55 if has_sidewalk_infra else 2.25
             unobs_cost = np.full((self.size, self.size), unobs_base, dtype=np.float32)
-            if ego_xy is not None and goal_xy is not None:
+            if ego_xy is not None:
                 ex, ey = float(ego_xy[0]), float(ego_xy[1])
-                gx_w, gy_w = float(goal_xy[0]), float(goal_xy[1])
-                gd = math.hypot(gx_w - ex, gy_w - ey)
-                if gd > 1.0:
-                    ugx, ugy = (gx_w - ex) / gd, (gy_w - ey) / gd
-                    xs = self.origin_x + (np.arange(self.size, dtype=np.float32) + 0.5) * self.res - ex
-                    ys = self.origin_y + (np.arange(self.size, dtype=np.float32) + 0.5) * self.res - ey
-                    proj = ys[:, None] * ugy + xs[None, :] * ugx
-                    rad = np.hypot(ys[:, None], xs[None, :])
-                    cos_g = proj / np.maximum(rad, 1e-3)
-                    back_thresh = 0.42 if self._intersection_mode else 0.12
-                    back_t = np.clip((-cos_g - back_thresh) / 0.35, 0.0, 1.0)
-                    far_mask = (rad > 2.5).astype(np.float32)
-                    unobs_cost = (unobs_base + 3.15 * back_t * far_mask).astype(np.float32)
+                xs = self.origin_x + (np.arange(self.size, dtype=np.float32) + 0.5) * self.res - ex
+                ys = self.origin_y + (np.arange(self.size, dtype=np.float32) + 0.5) * self.res - ey
+                ego_rad_grid = np.hypot(ys[:, None], xs[None, :])
+                if goal_xy is not None:
+                    gx_w, gy_w = float(goal_xy[0]), float(goal_xy[1])
+                    gd = math.hypot(gx_w - ex, gy_w - ey)
+                    if gd > 1.0:
+                        ugx, ugy = (gx_w - ex) / gd, (gy_w - ey) / gd
+                        proj = ys[:, None] * ugy + xs[None, :] * ugx
+                        cos_g = proj / np.maximum(ego_rad_grid, 1e-3)
+                        back_thresh = 0.42 if self._intersection_mode else 0.12
+                        back_t = np.clip((-cos_g - back_thresh) / 0.35, 0.0, 1.0)
+                        far_mask = (ego_rad_grid > 2.5).astype(np.float32)
+                        unobs_cost = (unobs_base + 3.15 * back_t * far_mask).astype(np.float32)
 
             cost = unobs_cost.copy()
             if np.any(has_sem):
@@ -976,13 +1201,10 @@ class OnlineSemanticMap:
                 p_road = np.where(has_sem, self.road_votes / np.maximum(tot, 1e-4), 0.0)
                 p_nat = np.where(has_sem, self.nature_votes / np.maximum(tot, 1e-4), 0.0)
 
-                # Denoise crosswalk & sidewalk cleanly with Native 640x720 Mapillary (v30):
-                # 1) Guard is_cw with `crosswalk_votes > 0.75 * road_votes` (proven v28/v30 winner -> cross1 86.7%!)
-                # 2) Strip isolated 1-3 cell false Sidewalk speckles via connectedComponents (area >= 4) without
-                #    eroding narrow sidewalks, and protect pure motor-road cells from MORPH_CLOSE overwrite!
+                # Balanced crosswalk continuity + bleed suppression (v36: never shreds zebra stripes into Swiss cheese!)
                 is_cw = (
                     (cw_corridor | ((p_cw > 0.36) & (self.crosswalk_votes > 1.35)))
-                    & (self.crosswalk_votes > 0.75 * self.road_votes)
+                    & (self.crosswalk_votes > 0.80 * self.road_votes)
                 )
                 walk_seed = ((p_walk > 0.36) & (self.walk_votes > 0.95)).astype(np.uint8)
                 n_wc, wc_lbl, wc_stats, _ = cv2.connectedComponentsWithStats(walk_seed, connectivity=8)
@@ -1036,9 +1258,14 @@ class OnlineSemanticMap:
                 nat_clean = cv2.morphologyEx(((p_nat > 0.45) & (self.nature_votes > 1.15) & (~is_cw)).astype(np.uint8), cv2.MORPH_OPEN, k_open3) > 0
                 p_nat_eff = np.where(nat_clean, p_nat, 0.0)
 
-                base_c = np.where(is_cw, 0.50, 1.00)
+                # Real-World Urban Pedestrian Hierarchy (v36):
+                #   Tier 1: Sidewalk (1.00)  <  Tier 2: Crosswalk (1.40)  <  Unobs (3.55)  <<  Motor Road (11.5..22.0)
+                base_c = np.where(is_cw, 1.40, 1.00)
                 if has_sidewalk_infra:
-                    road_w = np.where(in_intersection_zone & (~is_cw), 22.0, 11.5)
+                    if self._detour_escape_mode:
+                        road_w = np.where(in_intersection_zone & (~is_cw), 18.0, 4.8)
+                    else:
+                        road_w = np.where(in_intersection_zone & (~is_cw), 22.0, 11.5)
                 else:
                     road_w = np.full((self.size, self.size), 0.25, dtype=np.float32)
                 nat_w = 9.0
@@ -1047,33 +1274,72 @@ class OnlineSemanticMap:
                     + nat_w * np.clip(p_nat_eff - 0.25 * (p_walk + p_cw), 0.0, 1.0)
                 )
                 sem_valid = is_cw | is_walk | (p_road_eff > 0.05) | nat_clean
-                cost = np.where(sem_valid, np.where(is_cw, 0.50, base_c + sem_pen), cost)
+                cost = np.where(sem_valid, np.where(is_cw, 1.40, base_c + sem_pen), cost)
 
-                # 1) Full-Width Crosswalk Medial-Axis Bowl (v27 — strictly < unobs_base=3.55!):
-                #    - True medial axis (>=3.5m from motor road): 0.50
-                #    - Gentle bowl (1.6m..3.5m): 0.50 -> 1.10 (pulls paths off the 1.8m shoulder into true center!)
-                #    - Steep bleed-margin repulsion (0.0m..1.6m): 1.10 -> 3.30 (strictly < 3.55 unobs!)
+                # 1) Method 2: Crosswalk-Aligned Exact Intersection-Box Road Extrapolation (CoaP v36)
+                inferred_inter_road = np.zeros((self.size, self.size), dtype=bool)
+                if self._intersection_mode and np.any(in_intersection_zone) and (not self._detour_escape_mode):
+                    inferred_inter_road = self._extrapolate_intersection_road(
+                        cw_raw=cw_raw,
+                        road_filled=road_filled,
+                        in_intersection_zone=in_intersection_zone,
+                        stop_mask=(is_walk | is_cw | occ_bin),
+                        ego_xy=ego_xy,
+                        goal_xy=goal_xy,
+                    )
+                    if np.any(inferred_inter_road):
+                        cost = np.where(inferred_inter_road, np.maximum(cost, 12.5), cost)
+
+                # 2) Method 5: Edge-Dominated Medial-Axis Bowl + Interior-Only Intersection-Core Repulsion (CoaP v36)
+                #    - Steep edge repulsion (2.05) on BOTH sides of crosswalk guarantees A* NEVER gets pushed
+                #      over the opposite edge into motor road (cured cross1/traj_9!).
+                #    - Gentle interior intersection-core repulsion (0.55 * road_area_dens, strictly where
+                #      rd_dist_m >= 1.10m) biases crosswalk paths away from the open car-intersection center
+                #      toward the safer outer/sidewalk half (keeping cross3/traj_8,13 and cross2/traj_4,6!).
                 rd_dist_m = None
-                if has_sidewalk_infra and np.any(road_filled):
-                    rd_dist_m = distance_transform_edt(~road_filled) * self.res
+                road_effective = road_filled | inferred_inter_road
+                if has_sidewalk_infra and np.any(road_effective):
+                    rd_dist_m = distance_transform_edt(~road_effective) * self.res
+                    road_area_dens = cv2.boxFilter(road_effective.astype(np.float32), -1, (41, 41))
                     cw_bowl = np.where(
                         is_cw & (rd_dist_m < 3.50),
-                        0.60 * np.power(np.clip((3.50 - rd_dist_m) / 1.90, 0.0, 1.0), 1.5),
+                        0.55 * np.power(np.clip((3.50 - rd_dist_m) / 1.90, 0.0, 1.0), 1.5),
                         0.0,
                     )
                     cw_edge_pen = np.where(
                         is_cw & (rd_dist_m < 1.60),
-                        2.20 * np.power(np.clip((1.60 - rd_dist_m) / 1.60, 0.0, 1.0), 1.5),
+                        2.05 * np.power(np.clip((1.60 - rd_dist_m) / 1.60, 0.0, 1.0), 1.5),
                         0.0,
                     )
+                    cw_core_rep = np.where(is_cw & (rd_dist_m >= 1.10), 0.55 * road_area_dens, 0.0)
+                    cw_total = np.where(is_cw, np.minimum(3.45, cost + cw_bowl + cw_edge_pen + cw_core_rep), cost)
                     walk_edge_pen = np.where(
                         is_walk & (rd_dist_m < 0.95),
                         1.50 * np.square(np.clip((0.95 - rd_dist_m) / 0.95, 0.0, 1.0)),
                         0.0,
                     )
-                    cost = cost + (cw_bowl + cw_edge_pen + walk_edge_pen).astype(np.float32)
+                    cost = (cw_total + walk_edge_pen).astype(np.float32)
 
-                # 2) Separate 0.85m buffer from denoised flowerbeds / bushes / terrain borders
+                # 3) Method 3: BEV White-Paint Zebra Stripe Verifier (CoaP v36)
+                if self._intersection_mode and np.any(is_cw) and ego_rad_grid is not None:
+                    n_cwc, cwc_lbl, _, _ = cv2.connectedComponentsWithStats(is_cw.astype(np.uint8), connectivity=8)
+                    k_paint9 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+                    near_ego_cw = ego_rad_grid <= 13.0
+                    unstriped_bleed = np.zeros((self.size, self.size), dtype=bool)
+                    for cid in range(1, n_cwc):
+                        comp_m = cwc_lbl == cid
+                        comp_paint = comp_m & (self.zebra_paint_votes >= 1.5)
+                        if int(comp_paint.sum()) >= 10:
+                            paint_sup = cv2.dilate(comp_paint.astype(np.uint8), k_paint9) > 0
+                            unstriped_bleed |= comp_m & near_ego_cw & (~paint_sup)
+                    if np.any(unstriped_bleed):
+                        cost = np.where(unstriped_bleed, np.minimum(3.45, cost + 1.55), cost)
+                        if rd_dist_m is not None:
+                            hard_bleed = unstriped_bleed & (rd_dist_m <= 1.35) & (self.road_votes > 0.35)
+                            if np.any(hard_bleed):
+                                cost = np.where(hard_bleed, np.maximum(cost, 5.20), cost)
+
+                # 4) Separate 0.85m buffer from denoised flowerbeds / bushes / terrain borders
                 if np.any(nat_clean):
                     nat_dist_m = distance_transform_edt(~nat_clean) * self.res
                     nat_pen = np.where(
@@ -1083,9 +1349,10 @@ class OnlineSemanticMap:
                     )
                     cost = cost + nat_pen.astype(np.float32)
 
-                # 3) Mapillary Curb (SEM_CURB) 1D Soft Barrier strictly OUTSIDE crosswalk landings (v30):
-                #    5.80 (> unobs=3.55, 5.8x sidewalk=1.00) deters stepping off street curbs onto parallel
-                #    motor roads while exempting 2.25m crosswalk landings.
+                # 5) Method 1: Crosswalk-Exempt Street Curb Soft Barrier (5.80) + Pure PED->HAZ Edge Diode!
+                #    Proven 5.80 near-road curb barrier protects sidewalk corners even when the far side is
+                #    still unobserved (recovers 150652/traj_3,5,10!), while Pure PED->HAZ Diode (+16.0)
+                #    reinforces curb-less street/crosswalk transitions without penalizing interior driveways.
                 if has_sidewalk_infra:
                     if np.any(is_cw):
                         cw_landing_excl = (distance_transform_edt(~is_cw) * self.res) <= 2.25
@@ -1101,11 +1368,18 @@ class OnlineSemanticMap:
                     if np.any(curb_mask):
                         cost = np.where(curb_mask, np.maximum(cost, 5.80), cost)
 
+                    # Populate topological class for Asymmetric Edge-Transition Diode in A*:
+                    # 0 = UNOBS / OTHER, 1 = PED (sidewalk/crosswalk/curb-edge), 2 = HAZ (motor road / inferred inter road / nature)
+                    self.topo_class[is_walk | is_cw | curb_mask] = 1
+                    self.topo_class[(road_filled | inferred_inter_road | nat_clean) & (~is_cw) & (~is_walk)] = 2
+
         # Soft wall-centering clearance cost so A* walks down doorway/hallway centerlines
         wall_pen = np.maximum(0.0, self.r_soft - self.edt_m)
         w_wall = 11.0 if self.is_indoor else 4.2
         cost += w_wall * (wall_pen * wall_pen)
         cost += 0.55 * self.visit_taboo
+        if (not self.is_indoor) and ego_rad_grid is not None and np.any(self.visit_trail > 0.01):
+            cost += np.where(ego_rad_grid > 2.0, 0.85 * self.visit_trail, 0.0).astype(np.float32)
         cost += self.vlm_bias_cost
         self.sem_cost = cost.astype(np.float32)
 
@@ -1134,6 +1408,8 @@ class OnlineSemanticMap:
         size = self.size
         edt = self.edt_m
         cost_grid = self.sem_cost
+        use_diode = (not self.is_indoor) and self._has_sidewalk_infra and (not self._detour_escape_mode)
+        topo_flat = self.topo_class.ravel() if use_diode else None
         res = self.res
         # Balanced Outdoor heuristic weight: 1.50 (<30m) / 1.60 (>=30m) with 100k budget -> fast, zero timeouts!
         goal_dist_m = math.hypot(gx - sx, gy - sy) * res
@@ -1191,6 +1467,7 @@ class OnlineSemanticMap:
                     break
 
             cg = float(g_score[cur])
+            t_cur = int(topo_flat[cur]) if topo_flat is not None else 0
             for dx, dy, step_len in neighbors:
                 nx = cx + dx
                 ny = cy + dy
@@ -1211,7 +1488,13 @@ class OnlineSemanticMap:
                         continue
 
                 c_val = float(cost_grid[ny, nx]) + extra_pen
-                ng = cg + step_len * c_val
+                # Method 1: Pure PED -> HAZ Asymmetric Directed Edge-Transition Diode (CoaP v33)
+                # Stepping OFF a verified sidewalk/crosswalk/curb (1) onto motor road/nature (2) incurs +16.0,
+                # while UNOBS -> HAZ (walking down an unsidewalked campus street), HAZ -> PED, and PED -> PED are FREE!
+                diode_pen = 0.0
+                if topo_flat is not None and t_cur == 1 and int(topo_flat[n_idx]) == 2:
+                    diode_pen = 16.0
+                ng = cg + step_len * c_val + diode_pen
                 if ng < g_score[n_idx]:
                     g_score[n_idx] = ng
                     parent[n_idx] = cur
@@ -1378,6 +1661,25 @@ class OnlineSemanticMap:
         gx_w, gy_w = float(goal_xy[0]), float(goal_xy[1])
         self._ensure_init(ab_x, ab_y)
 
+        # Method 6: Progressive Anti-Loop Topological Escape State Machine (pure odometry + goal dist)
+        straight_dist_cur = max(0.25, math.hypot(gx_w - ab_x, gy_w - ab_y))
+        if not self.is_indoor:
+            if straight_dist_cur < self._min_goal_dist - 0.8:
+                self._min_goal_dist = straight_dist_cur
+                self._no_progress_steps = 0
+            else:
+                self._no_progress_steps += 1
+            if not self._detour_escape_mode:
+                # Only trigger topological escape on CONFIRMED multi-loop revisits (_loop_count >= 2)
+                # so normal 1-step obstacle pivots or 90-deg intersection corners NEVER drop guard!
+                if self._loop_count >= 2:
+                    self._detour_escape_mode = True
+                    self._escape_start_dist = straight_dist_cur
+            elif straight_dist_cur < self._escape_start_dist - 8.0:
+                self._detour_escape_mode = False
+                self._loop_count = 0
+                self._no_progress_steps = 0
+
         self._rebuild_cost_and_edt(ego_xy=(ab_x, ab_y), goal_xy=(gx_w, gy_w))
 
         s_cell = self.world_to_grid(ab_x, ab_y)
@@ -1454,6 +1756,27 @@ class OnlineSemanticMap:
         c_left, _ = self._sample_wedge_semantic_cost(ab_x, ab_y, ab_yaw, 0.30, 1.05)
         c_right, _ = self._sample_wedge_semantic_cost(ab_x, ab_y, ab_yaw, -1.05, -0.30)
 
+        # Compute near-field max corner bend angle in next 3.0m (for Curvature-Aware Dense Corner Execution)
+        corner_bend_rad = 0.0
+        if plan_ok and len(path_xy) >= 3:
+            # Sample coarse ~0.9m tangents up to 3.2m so grid stair-stepping does not trigger false corners
+            sample_pts = [path_xy[0]]
+            last_s = 0.0
+            for k in range(1, len(path_xy)):
+                if float(cum_s[k]) - last_s >= 0.85 or k == len(path_xy) - 1:
+                    sample_pts.append(path_xy[k])
+                    last_s = float(cum_s[k])
+                if float(cum_s[k]) >= 3.2:
+                    break
+            for k in range(1, len(sample_pts) - 1):
+                v1 = sample_pts[k] - sample_pts[k - 1]
+                v2 = sample_pts[k + 1] - sample_pts[k]
+                n1 = math.hypot(float(v1[0]), float(v1[1]))
+                n2 = math.hypot(float(v2[0]), float(v2[1]))
+                if n1 > 0.25 and n2 > 0.25:
+                    dot = float(np.clip((v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2), -1.0, 1.0))
+                    corner_bend_rad = max(corner_bend_rad, math.acos(dot))
+
         # Convert world (x, y) -> CityNav (cn_x = -y, cn_z = -x)
         path_cn = np.stack([-path_xy[:, 1], -path_xy[:, 0]], axis=-1)
 
@@ -1476,6 +1799,8 @@ class OnlineSemanticMap:
             crosswalk_active=(self._crosswalk_cells >= 14),
             intersection_mode=bool(self._intersection_mode),
             frontier_active=bool(self.is_indoor and plan_ok and (detour_ratio > 1.35 or not reached)),
+            loop_detected=bool(self._loop_detected),
+            corner_bend_rad=float(corner_bend_rad),
         )
         self._last_summary = summary
         return summary

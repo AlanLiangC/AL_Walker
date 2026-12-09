@@ -78,6 +78,8 @@ class RawSensorBundle:
     online_crosswalk_active: bool = False
     online_intersection_mode: bool = False
     online_used_r_hard: float = 0.18
+    online_loop_detected: bool = False
+    online_corner_bend_rad: float = 0.0
 
 
 @dataclass(slots=True)
@@ -161,6 +163,8 @@ class RoadGeometry:
     online_crosswalk_active: bool = False  # verified pure-CV+SAN zebra crosswalk corridor active (CoaP v19)
     online_intersection_mode: bool = False # verified multi-lane car intersection zone around zebra crosswalks
     online_used_r_hard: float = 0.18       # active online A* clearance radius (m)
+    online_loop_detected: bool = False     # pure-sensor spatial revisit loop detected (>12 steps)
+    online_corner_bend_rad: float = 0.0    # max near-field A* corner bend angle in next 3.0m (rad)
 
 
 @dataclass(slots=True)

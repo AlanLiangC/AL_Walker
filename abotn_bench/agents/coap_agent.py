@@ -351,6 +351,8 @@ class CoapAbotnAgent(BaseAbotnAgent):
             online_crosswalk_active=map_sum.crosswalk_active,
             online_intersection_mode=map_sum.intersection_mode,
             online_used_r_hard=map_sum.used_r_hard,
+            online_loop_detected=map_sum.loop_detected,
+            online_corner_bend_rad=map_sum.corner_bend_rad,
         )
         self._sim_time += 0.10
         self._step_idx += 1
@@ -495,16 +497,20 @@ class CoapAbotnAgent(BaseAbotnAgent):
         min_edt_thresh: float,
         lidar_ranges: Optional[np.ndarray] = None,
         lidar_margin: float = 0.14,
+        max_sem_thresh: Optional[float] = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Verify all 5 waypoints against online EDT (and near-step live LiDAR) so early-arrival jump never clips!"""
+        """Verify all 5 waypoints against online EDT, near-step LiDAR, and optional semantic corner-clipping guard."""
         safe_pts = pts_fl.copy()
         safe_dirs = dirs_fl.copy()
         last_safe_idx = -1
         for i in range(len(pts_fl)):
-            min_e, _, _ = self.online_map.eval_chord_fl(pose, pts_fl[i])
+            min_e, max_c, _ = self.online_map.eval_chord_fl(pose, pts_fl[i])
             # Check live LiDAR on the immediate execution steps (wp[0], wp[1]) so curved doorways at wp[2..4] aren't falsely truncated
             lidar_ok = True if (lidar_ranges is None or i >= 2) else self._lidar_chord_ok(lidar_ranges, pts_fl[i], lidar_margin)
-            if min_e >= min_edt_thresh and lidar_ok:
+            # Semantic corner-clipping guard (Outdoor): never let wp[1..4] cut a chord across motor road/flowerbed
+            # when ego is currently on verified safe pedestrian ground and wp[0] is safe!
+            sem_ok = True if (max_sem_thresh is None or i == 0) else (max_c < max_sem_thresh)
+            if min_e >= min_edt_thresh and lidar_ok and sem_ok:
                 last_safe_idx = i
             else:
                 if last_safe_idx >= 0:
@@ -552,8 +558,15 @@ class CoapAbotnAgent(BaseAbotnAgent):
             dirs = np.tile(d_vec[None, :], (5, 1))
             return pts, dirs, "SHARP_ASTAR_PIVOT"
 
-        # 2) Build candidates: (a) Verified Online A* path rollout, (b) CoaP Lattice Arc
-        astar_pts, astar_dirs = self.online_map.sample_astar_traj_fl(pose, step_target, dist)
+        # 2) Build candidates: (a) Verified Online A* path rollout (curvature-dense at corners), (b) CoaP Lattice Arc
+        corner_dense = (
+            (not self.is_indoor)
+            and map_sum.astar_active
+            and map_sum.corner_bend_rad > math.radians(24.0)
+            and (map_sum.intersection_mode or map_sum.crosswalk_active or map_sum.surface_hazard_ahead >= 0.5)
+        )
+        astar_step = min(step_target, 0.52) if corner_dense else step_target
+        astar_pts, astar_dirs = self.online_map.sample_astar_traj_fl(pose, astar_step, dist)
         coap_pts, coap_dirs = self._rollout_coap_arc_fl(action, best_arc, step_target, dist)
 
         # Evaluate both step chords [ego -> wp[1]] on the pure-sensor online map + live LiDAR
@@ -561,6 +574,11 @@ class CoapAbotnAgent(BaseAbotnAgent):
         c_edt, c_max_c, c_mean_c = self.online_map.eval_chord_fl(pose, coap_pts[1])
         a_lidar_ok = self._lidar_chord_ok(lidar_ranges, astar_pts[1], lidar_margin)
         c_lidar_ok = self._lidar_chord_ok(lidar_ranges, coap_pts[1], lidar_margin)
+
+        # Semantic corner-clipping guard strictly during sharp corner alignment on safe pedestrian ground
+        sem_clip_thresh = (
+            9.5 if (corner_dense and self.online_map.ego_semantic_cost(pose) < 3.5) else None
+        )
 
         use_astar = False
         reason = ""
@@ -571,6 +589,8 @@ class CoapAbotnAgent(BaseAbotnAgent):
             elif (
                 map_sum.intersection_mode
                 or map_sum.crosswalk_active
+                or corner_dense
+                or map_sum.loop_detected
                 or map_sum.detour_ratio > 1.12
                 or abs(sub_ang) > math.radians(26.0)
                 or map_sum.surface_hazard_ahead >= 0.8
@@ -578,7 +598,9 @@ class CoapAbotnAgent(BaseAbotnAgent):
                 or action.throttle <= 0.05
             ):
                 use_astar = True
-                reason = "ASTAR_INTERSECTION_CORRIDOR" if map_sum.intersection_mode else "ASTAR_SEMANTIC_DETOUR"
+                reason = "ASTAR_CORNER_ALIGN" if corner_dense else (
+                    "ASTAR_INTERSECTION_CORRIDOR" if map_sum.intersection_mode else "ASTAR_SEMANTIC_DETOUR"
+                )
             elif c_edt < min_clear_req and a_edt > c_edt + 0.05:
                 use_astar = True
                 reason = "CHORD_SHIELD_ASTAR"
@@ -587,12 +609,16 @@ class CoapAbotnAgent(BaseAbotnAgent):
                 reason = "SEMANTIC_COST_SHIELD"
 
         if use_astar:
-            pts, dirs = self._truncate_safe_trajectory(pose, astar_pts, astar_dirs, min_clear_req)
+            pts, dirs = self._truncate_safe_trajectory(
+                pose, astar_pts, astar_dirs, min_clear_req, max_sem_thresh=sem_clip_thresh
+            )
             return pts, dirs, reason
 
         # 3) If CoaP arc is verified collision-free and low semantic cost, execute CoaP smooth arc!
         if c_edt >= min_clear_req and (not action.brake) and action.throttle > 0.05:
-            pts, dirs = self._truncate_safe_trajectory(pose, coap_pts, coap_dirs, min_clear_req)
+            pts, dirs = self._truncate_safe_trajectory(
+                pose, coap_pts, coap_dirs, min_clear_req, max_sem_thresh=sem_clip_thresh
+            )
             return pts, dirs, ""
 
         # 4) Fallback Pure-Sensor Fan Search over local bearings [-105°, +105°] strictly gated by LIVE LiDAR + EDT!

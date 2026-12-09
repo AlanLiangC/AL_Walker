@@ -433,9 +433,9 @@ def build_seed_skills() -> list[SkillRecord]:
             name="CrosswalkIntersectionTopologySkill",
             priority=30,
             category="traffic",
-            description="Locks onto native 640x720 Mapillary Vistas 65-class verified zebra crosswalk & sidewalk corridors on a 0.25m semantic map with full-width 3.5m medial-axis centering bowl, connected-component sidewalk denoising with pure-road protection, and crosswalk-exempt street curb barriers.",
-            version=30,
-            origin="v30-native640-crosswalk-medial-curb",
+            description="Locks onto native 640x720 Mapillary Vistas 65-class verified zebra crosswalk & sidewalk corridors with white-paint-gated close-range Bayesian semantic overwrite, real-world Sidewalk(1.00)<Crosswalk(1.40) hierarchy, edge-dominated medial bowl + interior-only intersection-core road-density repulsion, BEV white-stripe paint verification, exact intersection-box road extrapolation, crosswalk-exempt street curbs, and pure PED->HAZ directed edge-transition diode.",
+            version=36,
+            origin="v36-paint-gated-bayesian-hierarchy-diode",
             source_code='''def apply_skill(api):
     road = api.get_road_geometry()
     p = api.current_params()
@@ -451,7 +451,64 @@ def build_seed_skills() -> list[SkillRecord]:
         lookahead_scale=0.76,
         exploration_temp=0.0,
         mode_tag="CROSSWALK_INTERSECTION_TOPOLOGY",
-        reason="Track Mapillary-verified zebra crosswalk & sidewalk centerline across car intersection",
+        reason="Track outer/sidewalk-biased zebra crosswalk & orthogonal intersection topology",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
+            name="CrosswalkCornerAlignmentSkill",
+            priority=31,
+            category="traffic",
+            description="Detects sharp (>24 deg) sidewalk-to-crosswalk or intersection corner bends in the near-field A* trajectory and tightens speed, corridor slack, and lookahead so multi-waypoint execution hugs the corner cleanly instead of clipping adjacent motor-road asphalt.",
+            version=32,
+            origin="v32-curvature-corner-alignment",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    p = api.current_params()
+    if road.scene_is_indoor or (not road.online_astar_active):
+        return False
+    if p.full_stop_hold or p.stop_line_active or p.yield_wait:
+        return False
+    bend = road.online_corner_bend_rad
+    if bend < 0.42:
+        return False
+    if not (road.online_intersection_mode or road.online_crosswalk_active or road.surface_hazard_ahead >= 0.5):
+        return False
+    v_cap = 0.58 if bend >= 0.78 else 0.70
+    api.set_field_params(
+        v_max=min(p.v_max, v_cap),
+        k_lane=max(p.k_lane, 2.30),
+        corridor_slack_m=min(p.corridor_slack_m, 0.24) if p.corridor_slack_m > 0.0 else 0.24,
+        lookahead_scale=min(p.lookahead_scale, 0.58),
+        exploration_temp=0.0,
+        mode_tag="CROSSWALK_CORNER_ALIGNMENT",
+        reason="Tighten corner alignment speed and lookahead to prevent intersection corner clipping",
+    )
+    return True
+''',
+        ),
+        SkillRecord(
+            name="AntiLoopTopologicalSkill",
+            priority=33,
+            category="geometry",
+            description="Responds to pure-sensor spatial revisit loop detection or extreme outdoor detour ratios by elevating topological taboo weight and trajectory commitment to break sidewalk detour cycles cleanly.",
+            version=32,
+            origin="v32-spatial-loop-breaker",
+            source_code='''def apply_skill(api):
+    road = api.get_road_geometry()
+    p = api.current_params()
+    if road.scene_is_indoor or (not road.online_astar_active):
+        return False
+    if (not road.online_loop_detected) and road.online_detour_ratio <= 2.2:
+        return False
+    api.set_field_params(
+        v_max=min(p.v_max, 0.88),
+        taboo_weight=max(p.taboo_weight, 2.60),
+        commit_s=max(p.commit_s, 2.20),
+        exploration_temp=0.0,
+        mode_tag="ANTI_LOOP_TOPOLOGICAL",
+        reason="Break spatial revisit detour cycle using topological trail repulsion",
     )
     return True
 ''',

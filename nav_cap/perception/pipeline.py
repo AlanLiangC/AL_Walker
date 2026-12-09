@@ -98,6 +98,8 @@ class PerceptionPipeline:
         road.online_crosswalk_active = bool(obs.online_crosswalk_active)
         road.online_intersection_mode = bool(obs.online_intersection_mode)
         road.online_used_r_hard = float(obs.online_used_r_hard)
+        road.online_loop_detected = bool(obs.online_loop_detected)
+        road.online_corner_bend_rad = float(obs.online_corner_bend_rad)
         visual_dets = self.vision_skill.update(ego, obs)
         agents, groups = self.tracker_skill.update(
             ego, road, obs, self.manifold_skill, visual_detections=visual_dets
