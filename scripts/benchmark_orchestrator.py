@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import ExitStack
+import hashlib
 import json
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import subprocess
@@ -41,6 +44,13 @@ HEADLESS_METHODS = {"pure-pursuit", "dwa", "orca", "mppi", "coap-headless", "llm
 VLM_METHODS = {"vlm-agent", "vlm-skill-agent", "llm-agent", "vlm-waypoints", "navharness", "coap-rare-vlm"}
 COAP_METHODS = {"coap", "coap-headless", "coap-rare-vlm"}
 IMAGE_GOAL_METHODS = {"gnm", "vint", "nomad"}
+
+_episode_queue = None
+
+
+def _init_episode_queue(queue) -> None:
+    global _episode_queue
+    _episode_queue = queue
 
 # Canonical per-method control ticks (20 Hz / ticks) & recommended default track
 METHOD_DEFAULTS: dict[str, dict[str, Any]] = {
@@ -110,6 +120,27 @@ def partition_episodes_scene_aware(eps: list[dict[str, Any]], n_shards: int) -> 
     return [s for s in shards if s]
 
 
+def partition_rendered_work(
+    eps: list[dict[str, Any]], n_workers: int,
+) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Keep CARLA maps on fixed workers and balance UE5 work through a queue."""
+    native = [ep for ep in eps if ep.get("backend") == "native"]
+    synthetic = [ep for ep in eps if ep.get("backend") != "native"]
+    if n_workers == 1 or not synthetic:
+        return partition_episodes_scene_aware(eps, n_workers), []
+    if not native:
+        return [[] for _ in range(n_workers)], synthetic
+
+    native_seconds = sum(max(1, ep.get("maxSeconds", 1)) for ep in native)
+    synthetic_seconds = sum(max(1, ep.get("maxSeconds", 1)) for ep in synthetic)
+    native_share = round(n_workers * native_seconds / (native_seconds + synthetic_seconds))
+    native_maps = len({ep.get("sceneId") for ep in native})
+    native_workers = min(len(native), n_workers - 1, max(native_maps, native_share, n_workers - len(synthetic)))
+    shards = partition_episodes_scene_aware(native, native_workers)
+    shards.extend([] for _ in range(min(len(synthetic), n_workers - len(shards))))
+    return shards, synthetic
+
+
 def _run_coap_episode(
     ep: dict[str, Any],
     out_dir: Path,
@@ -121,15 +152,20 @@ def _run_coap_episode(
     vlm_model: str,
     ticks: int,
     track: str,
+    clock_mode: str,
+    deadlock_s: float,
     max_steps: int,
     exact_pose: bool,
     vision_gpu: int,
+    coap_config: dict[str, Any],
     agent_cache: dict[str, Any],
+    resources: ExitStack,
 ) -> dict[str, Any]:
     os.environ["COAP_VISION_GPU"] = str(vision_gpu)
     from nav_cap.adapters.citynav_adapter import DEFAULT_SENSOR_SUITE, CityNavPhysicalAdapter
     from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
-    from nav_cap.eval.metrics import EpisodeResult
+    from nav_cap.eval.metrics import EpisodeResult, MovementWatchdog
+    from nav_cap.types import ActionCommand
 
     eid = ep["id"]
     ep_dir = out_dir / eid
@@ -139,7 +175,7 @@ def _run_coap_episode(
 
     if "agent" not in agent_cache:
         mode_str = "code+rare-vlm" if method == "coap-rare-vlm" else "code-only"
-        ag = CodeOnlyPolicyAgent(mode=mode_str)
+        ag = CodeOnlyPolicyAgent(coap_config, mode=mode_str)
         if endpoint is None or method == "coap-headless":
             ag.perception.vision_skill.enabled = False
         else:
@@ -149,7 +185,7 @@ def _run_coap_episode(
             ag.perception.vlm_oracle.model = vlm_model
         agent_cache["agent"] = ag
     agent = agent_cache["agent"]
-    agent.reset()
+    agent.reset(seed=ep["seed"])
 
     if exact_pose:
         sensors = [dict(s) for s in DEFAULT_SENSOR_SUITE]
@@ -160,7 +196,6 @@ def _run_coap_episode(
         ]
 
     track_override = None if track == "auto" else track
-    render_method = "city-native" if ep.get("backend") == "native" else "city-ue"
     t0 = time.perf_counter()
     times_ms: list[float] = []
     path_len = 0.0
@@ -169,54 +204,83 @@ def _run_coap_episode(
     prev_thr = prev_trn = 0
     cells: Counter[tuple[int, int]] = Counter()
     last_rem = float(ep.get("length", 50.0))
-
-    with CityNavPhysicalAdapter(
-        episode=eid,
-        robot=robot,
-        endpoint=None if method == "coap-headless" else endpoint,
-        method=render_method,
-        ticks=ticks,
-        sensors=sensors,
-        terminate_on_critical=True,
-        native_sensors=bool(endpoint and method != "coap-headless"),
-        eval_track=track_override,
-    ) as env:
-        obs, info = env.reset(seed=ep["seed"])
-        route_len = float(ep.get("length", 50.0))
-        done = False
-        for _ in range(max_steps):
-            ts = time.perf_counter()
-            act = agent.act(obs, blocking_vlm=False)
-            times_ms.append((time.perf_counter() - ts) * 1000.0)
-            w = getattr(agent, "_last_world", None)
-            if w is not None:
-                xy = (w.ego.x, w.ego.z)
-                if prev_xy is not None:
-                    path_len += float(((xy[0] - prev_xy[0]) ** 2 + (xy[1] - prev_xy[1]) ** 2) ** 0.5)
-                prev_xy = xy
-                last_rem = float(w.goal.remaining_route_m)
-                cells[(int(round(xy[0] / 0.5)), int(round(xy[1] / 0.5)))] += 1
-            thr_s = 1 if act.throttle > 0.05 else (-1 if act.throttle < -0.05 else 0)
-            if thr_s and prev_thr and thr_s != prev_thr:
-                reversals += 1
-            if thr_s:
-                prev_thr = thr_s
-            trn_s = 1 if act.turn > 0.25 else (-1 if act.turn < -0.25 else 0)
-            if trn_s and prev_trn and trn_s != prev_trn:
-                yaw_flips += 1
-            if trn_s:
-                prev_trn = trn_s
-            obs, _, term, trunc, info = env.step(act.throttle, act.turn, act.brake)
+    watchdog = MovementWatchdog(deadlock_s)
+    deadlocked = False
+    delay_ticks_total = 0
+    prior_action = ActionCommand(throttle=0.0, turn=0.0, brake=True)
+    traffic_counts: Counter[str] = Counter()
+    shield_counts: Counter[str] = Counter()
+    skill_counts: Counter[str] = Counter()
+    sensor_counts: Counter[str] = Counter()
+    render_wait_s = 0.0
+    env = agent_cache.get("environment")
+    if env is None:
+        env = resources.enter_context(CityNavPhysicalAdapter(
+            episode=eid, robot=robot, endpoint=None if method == "coap-headless" else endpoint,
+            ticks=ticks, sensors=sensors, terminate_on_critical=True,
+            native_sensors=bool(endpoint and method != "coap-headless"), eval_track=track_override,
+        ))
+        agent_cache["environment"] = env
+    obs, info = env.reset(episode=eid, seed=ep["seed"])
+    route_len = float(info.get("referenceLengthM", ep.get("length", 50.0)))
+    done = False
+    for _ in range(max_steps):
+        ts = time.perf_counter()
+        act = agent.act(obs, blocking_vlm=False)
+        compute_s = time.perf_counter() - ts
+        times_ms.append(compute_s * 1000.0)
+        w = agent._last_world
+        xy = (w.ego.x, w.ego.z)
+        if prev_xy is not None:
+            path_len += float(((xy[0] - prev_xy[0]) ** 2 + (xy[1] - prev_xy[1]) ** 2) ** 0.5)
+        prev_xy = xy
+        last_rem = float(w.goal.remaining_route_m)
+        cells[(int(round(xy[0] / 0.5)), int(round(xy[1] / 0.5)))] += 1
+        traffic_counts[f"{w.traffic.state}/{w.traffic.source}"] += 1
+        if act.shield_triggered:
+            shield_counts[act.shield_reason.split("(", 1)[0]] += 1
+        skill_counts.update(agent._last_fired_skills)
+        sensor_counts["rgb"] += obs.rgb is not None
+        sensor_counts["depth"] += obs.depth is not None
+        sensor_counts["lidar"] += obs.lidar_valid
+        if watchdog.expired(xy, obs.sim_time):
+            deadlocked = done = True
+            break
+        if clock_mode == "realtime" and compute_s > obs.step_dt:
+            delay = min(60, max(1, int(round((compute_s - obs.step_dt) / 0.05))))
+            delay_ticks_total += delay
+            obs, _, term, trunc, info = env.step(
+                prior_action.throttle, prior_action.turn, prior_action.brake, render=False, ticks=delay,
+            )
             done = term or trunc or info.get("status") != "running"
             if done:
                 break
-        tele = agent.telemetry(include_arrows=False)
+        thr_s = 1 if act.throttle > 0.05 else (-1 if act.throttle < -0.05 else 0)
+        if thr_s and prev_thr and thr_s != prev_thr:
+            reversals += 1
+        if thr_s:
+            prev_thr = thr_s
+        trn_s = 1 if act.turn > 0.25 else (-1 if act.turn < -0.25 else 0)
+        if trn_s and prev_trn and trn_s != prev_trn:
+            yaw_flips += 1
+        if trn_s:
+            prev_trn = trn_s
+        step_started = time.perf_counter()
+        obs, _, term, trunc, info = env.step(act.throttle, act.turn, act.brake)
+        render_wait_s += time.perf_counter() - step_started
+        prior_action = act
+        done = term or trunc or info.get("status") != "running"
+        if done:
+            break
+    tele = agent.telemetry(include_arrows=False)
 
+    last_rem = float(info.get("referenceRemainingM", last_rem))
+    path_len = float(info.get("distanceTraveledM", path_len))
     events = info.get("events", [])
     social = info.get("social", {})
     crit_n = sum(bool(e.get("critical")) for e in events)
     success = (info.get("status") == "success") and (crit_n == 0)
-    reason = info.get("reason") or info.get("trainingTermination") or "step-limit"
+    reason = "deadlock-timeout" if deadlocked else info.get("reason") or info.get("trainingTermination") or "step-limit"
     revisit_pct = round(sum(v - 1 for v in cells.values() if v > 8) / max(1, len(times_ms)) * 100.0, 2)
     progress = round(max(0.0, min(1.0, 1.0 - last_rem / max(1.0, route_len))), 4)
     vlm_calls = int((tele.get("vlm") or {}).get("vlm_calls", 0))
@@ -225,7 +289,7 @@ def _run_coap_episode(
         episode_id=eid,
         robot_id=robot,
         mode=method,
-        status=str(info.get("status", "failed")),
+        status="failed" if deadlocked else str(info.get("status", "failed")),
         reason=str(reason),
         success=success,
         score=float(info.get("score", 0.0)),
@@ -246,11 +310,24 @@ def _run_coap_episode(
         p95_step_ms=round(sorted(times_ms)[int(0.95 * (len(times_ms) - 1))], 2) if times_ms else 0.0,
         vlm_calls=vlm_calls,
         vlm_call_rate_pct=round(100.0 * vlm_calls / max(1, len(times_ms)), 3),
+        active_skill_histogram=dict(skill_counts),
     )
     ep_dir.mkdir(parents=True, exist_ok=True)
     payload = {
         "result": res.to_dict(),
         "seed": ep["seed"],
+        "planner_seed": ep["seed"],
+        "registry_version": agent.registry.version,
+        "clock_mode": clock_mode,
+        "delay_ticks_total": delay_ticks_total,
+        "deadlock_s": deadlock_s,
+        "render_method": env.method if env.endpoint else None,
+        "sensor_frames": dict(sensor_counts),
+        "traffic_frames": dict(traffic_counts),
+        "shield_frames": dict(shield_counts),
+        "environment_step_s": round(render_wait_s, 2),
+        "last_ego": tele.get("ego", {}),
+        "last_traffic": tele.get("traffic", {}),
         "eval_track": obs.eval_track,
         "guidance_level": obs.guidance_level,
         "corridor_width_m": obs.corridor_width_m,
@@ -275,7 +352,9 @@ def _run_coap_episode(
 def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
     """Worker process executing one shard of episodes with persistent in-memory model weights."""
     method = shard_cfg["method"]
-    eps = shard_cfg["episodes"]
+    queue = _episode_queue if shard_cfg["pull_episodes"] else None
+    eps = iter(queue.get, None) if queue is not None else shard_cfg["episodes"]
+    workload = "queue" if queue is not None else str(len(eps))
     out_dir = Path(shard_cfg["out_dir"])
     device = shard_cfg["device"]
     endpoint = shard_cfg["endpoint"]
@@ -295,20 +374,23 @@ def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
     results = []
     if method in COAP_METHODS:
         cache: dict[str, Any] = {}
-        for idx, ep in enumerate(eps, 1):
-            r = _run_coap_episode(
-                ep, out_dir, method=method, robot=robot, endpoint=endpoint,
-                vlm_url=vlm_url, vlm_model=vlm_model, ticks=ticks, track=track,
-                max_steps=max_steps, exact_pose=exact_pose, vision_gpu=vision_gpu,
-                agent_cache=cache,
-            )
-            results.append(r)
-            if not r.get("skipped"):
-                print(
-                    f"[shard {shard_id:02d} {idx}/{len(eps)}] {method} {ep['id']} -> "
-                    f"{'SUCC' if r['success'] else r['reason']} sc={r['score']:.1f} ({r['wall_s']:.1f}s)",
-                    flush=True,
+        with ExitStack() as resources:
+            for idx, ep in enumerate(eps, 1):
+                r = _run_coap_episode(
+                    ep, out_dir, method=method, robot=robot, endpoint=endpoint,
+                    vlm_url=vlm_url, vlm_model=vlm_model, ticks=ticks, track=track,
+                    clock_mode=clock_mode, deadlock_s=shard_cfg["deadlock_s"],
+                    max_steps=max_steps, exact_pose=exact_pose, vision_gpu=vision_gpu,
+                    coap_config=shard_cfg["coap_config"],
+                    agent_cache=cache, resources=resources,
                 )
+                results.append(r)
+                if not r.get("skipped"):
+                    print(
+                        f"[shard {shard_id:02d} {idx}/{workload}] {method} {ep['id']} -> "
+                        f"{'SUCC' if r['success'] else r['reason']} sc={r['score']:.1f} ({r['wall_s']:.1f}s)",
+                        flush=True,
+                    )
         return results
 
     if method == "navharness":
@@ -336,7 +418,7 @@ def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
             if ok:
                 (ep_dir / ".done").write_text("ok\n", encoding="utf-8")
             results.append({"episode_id": eid, "ok": ok, "wall_s": round(time.perf_counter() - t0, 1)})
-            print(f"[shard {shard_id:02d} {idx}/{len(eps)}] navharness {eid} ok={ok}", flush=True)
+            print(f"[shard {shard_id:02d} {idx}/{workload}] navharness {eid} ok={ok}", flush=True)
         return results
 
     # Standard nav_baselines runner with PERSISTENT GPU-resident policy weights across shard!
@@ -382,6 +464,7 @@ def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
                 ticks=ticks,
                 seed=ep["seed"],
                 max_steps=max_steps,
+                deadlock_s=shard_cfg["deadlock_s"],
                 shield=shield,
                 track=track,
                 clock_mode=clock_mode,
@@ -403,12 +486,12 @@ def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
                 wall_s = round(time.perf_counter() - t0, 1)
                 results.append({"episode_id": eid, "success": res.success, "score": res.score, "reason": res.reason, "wall_s": wall_s})
                 print(
-                    f"[shard {shard_id:02d} {idx}/{len(eps)}] {method} {eid} -> "
+                    f"[shard {shard_id:02d} {idx}/{workload}] {method} {eid} -> "
                     f"{'SUCC' if res.success else res.reason} sc={res.score:.1f} stp={res.steps} ({wall_s:.1f}s)",
                     flush=True,
                 )
             except Exception as exc:
-                print(f"[shard {shard_id:02d} {idx}/{len(eps)}] ERROR {method} {eid}: {exc}", flush=True)
+                print(f"[shard {shard_id:02d} {idx}/{workload}] ERROR {method} {eid}: {exc}", flush=True)
                 results.append({"episode_id": eid, "error": str(exc)})
     finally:
         cached_pol = policy_holder.get("policy")
@@ -423,6 +506,7 @@ def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--method", required=True, choices=sorted(METHOD_DEFAULTS.keys()))
+    ap.add_argument("--coap-config", type=Path, help="Global YAML overrides for the CoaP policy configuration")
     ap.add_argument("--split", default="test", choices=("train", "validation", "test"))
     ap.add_argument("--ids", default="", help="Optional comma-separated explicit episode IDs")
     ap.add_argument("--limit", type=int, default=0)
@@ -431,10 +515,14 @@ def main() -> None:
     ap.add_argument("--robot", default="go2", choices=("go2", "b2", "g1"))
     ap.add_argument("--ticks", type=int, default=0, help="0 = canonical method default")
     ap.add_argument("--max-steps", type=int, default=6000)
+    ap.add_argument("--deadlock-seconds", type=float, default=0.0,
+                    help="Shared optional cutoff for remaining within 0.5 m (0 = disabled)")
     ap.add_argument("--clock-mode", default="step-locked", choices=("step-locked", "realtime"))
     ap.add_argument("--shield", action="store_true")
     ap.add_argument("--no-exact-pose", action="store_true")
     ap.add_argument("--render-urls", default="", help="Comma-separated render server URLs")
+    ap.add_argument("--render-queue", action="store_true",
+                    help="Dynamically dispatch synthetic CoaP episodes while keeping native scenes together")
     ap.add_argument("--devices", default="cpu", help="Comma-separated policy devices (e.g. cuda:0,cuda:1)")
     ap.add_argument("--vlm-urls", default="", help="Comma-separated local OpenAI-compatible vLLM URLs")
     ap.add_argument("--vlm-model", default="auto")
@@ -442,6 +530,29 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=1, help="Total parallel worker shards")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
+    if args.max_steps < 1 or not 0 <= args.deadlock_seconds < float("inf"):
+        ap.error("--max-steps must be positive and --deadlock-seconds nonnegative and finite")
+    if args.render_queue and args.method not in {"coap", "coap-rare-vlm"}:
+        ap.error("--render-queue requires coap or coap-rare-vlm")
+    if args.coap_config is not None and args.method not in COAP_METHODS:
+        ap.error("--coap-config requires a CoaP method")
+    coap_config = {}
+    if args.method in COAP_METHODS:
+        import yaml
+        from nav_cap.harness.policy_engine import load_config
+
+        coap_config = load_config()
+        if args.coap_config is not None:
+            try:
+                overrides = yaml.safe_load(args.coap_config.read_text(encoding="utf-8"))
+            except (OSError, yaml.YAMLError) as exc:
+                ap.error(f"cannot load {args.coap_config}: {exc}")
+            if not isinstance(overrides, dict) or any(not isinstance(v, dict) for v in overrides.values()):
+                ap.error("--coap-config must give a mapping of policy sections to setting mappings")
+            if "track_overrides" in overrides:
+                ap.error("--coap-config accepts one global policy configuration for all tracks")
+            for section, values in overrides.items():
+                coap_config[section] = {**coap_config.get(section, {}), **values}
 
     meta = METHOD_DEFAULTS[args.method]
     ticks = args.ticks if args.ticks > 0 else meta["ticks"]
@@ -453,8 +564,33 @@ def main() -> None:
     render_urls = [u.strip() for u in args.render_urls.split(",") if u.strip()]
     devices = [d.strip() for d in args.devices.split(",") if d.strip()] or ["cpu"]
     vlm_urls = [u.strip() for u in args.vlm_urls.split(",") if u.strip()]
+    if meta["needs_render"] and not render_urls:
+        ap.error(f"{args.method} requires --render-urls")
 
     args.output.mkdir(parents=True, exist_ok=True)
+    protocol_path = args.output / "_protocol.json"
+    protocol = {
+        "method": args.method, "split": args.split, "track": track, "robot": args.robot,
+        "ticks": ticks, "max_steps": args.max_steps, "clock_mode": args.clock_mode,
+        "deadlock_seconds": args.deadlock_seconds, "shield": args.shield,
+        "exact_pose": not args.no_exact_pose,
+        "manifest_sha256": hashlib.sha256((ROOT / "benchmark" / "episodes.json").read_bytes()).hexdigest(),
+    }
+    if args.method in VLM_METHODS:
+        protocol.update(vlm_model=args.vlm_model, vlm_interval=args.vlm_interval)
+    if args.method in COAP_METHODS:
+        config_bytes = yaml.safe_dump(coap_config, sort_keys=True).encode("utf-8")
+        protocol["coap_config_sha256"] = hashlib.sha256(config_bytes).hexdigest()
+    if protocol_path.exists():
+        previous = json.loads(protocol_path.read_text(encoding="utf-8"))
+        changes = sorted(key for key in protocol.keys() | previous.keys() if protocol.get(key) != previous.get(key))
+        if changes:
+            ap.error(f"{protocol_path} has different {', '.join(changes)}; use a separate --output")
+    elif not any(args.output.glob("*/result.json")):
+        protocol_path.write_text(json.dumps(protocol, indent=2) + "\n", encoding="utf-8")
+    elif args.method in COAP_METHODS:
+        ap.error(f"{args.output} has results without a recorded CoaP configuration; use a separate --output")
+
     # Filter already-completed episodes BEFORE sharding so 24h-cutoff resumes
     # re-balance remaining episodes evenly across all GPUs and skip done methods instantly!
     pending_eps = []
@@ -474,11 +610,20 @@ def main() -> None:
         )
     else:
         n_workers = max(1, min(args.workers, len(pending_eps)))
-        shards = partition_episodes_scene_aware(pending_eps, n_workers)
+        if meta["needs_render"]:
+            n_workers = min(n_workers, len(render_urls))
+        queued_eps = []
+        if args.method in HEADLESS_METHODS and n_workers > 1:
+            shards = [[] for _ in range(n_workers)]
+            queued_eps = pending_eps
+        elif args.render_queue:
+            shards, queued_eps = partition_rendered_work(pending_eps, n_workers)
+        else:
+            shards = partition_episodes_scene_aware(pending_eps, n_workers)
         print(
             f"=== Orchestrator: method={args.method} split={args.split} "
             f"pending={len(pending_eps)}/{len(eps)} (resumed_skip={skipped_n}) "
-            f"track={track} ticks={ticks} workers={len(shards)} devices={devices} ===",
+            f"track={track} ticks={ticks} workers={len(shards)} queued={len(queued_eps)} devices={devices} ===",
             flush=True,
         )
 
@@ -490,6 +635,7 @@ def main() -> None:
                 "shard_id": i,
                 "method": args.method,
                 "episodes": shard_eps,
+                "pull_episodes": not shard_eps,
                 "out_dir": str(args.output),
                 "device": dev,
                 "vision_gpu": v_gpu,
@@ -502,17 +648,37 @@ def main() -> None:
                 "track": track,
                 "clock_mode": args.clock_mode,
                 "max_steps": args.max_steps,
+                "deadlock_s": args.deadlock_seconds,
                 "shield": args.shield,
                 "exact_pose": not args.no_exact_pose,
+                "coap_config": coap_config,
             })
 
         t0 = time.perf_counter()
         if len(shard_cfgs) == 1:
             _run_shard(shard_cfgs[0])
+        elif queued_eps:
+            ctx = get_context()
+            queue = ctx.Queue()
+            try:
+                with ProcessPoolExecutor(max_workers=len(shard_cfgs), mp_context=ctx,
+                                         initializer=_init_episode_queue, initargs=(queue,)) as ex:
+                    futures = [ex.submit(_run_shard, cfg) for cfg in shard_cfgs]
+                    for ep in sorted(queued_eps, key=lambda e: (e.get("maxSeconds", 0), e.get("length", 0)), reverse=True):
+                        queue.put(ep)
+                    for cfg in shard_cfgs:
+                        if cfg["pull_episodes"]:
+                            queue.put(None)
+                    for future in as_completed(futures):
+                        future.result()
+            finally:
+                # The parent only writes to the pipe. If workers fail before
+                # draining it, teardown must still be able to exit.
+                queue.cancel_join_thread()
+                queue.close()
         else:
             with ProcessPoolExecutor(max_workers=len(shard_cfgs)) as ex:
-                futs = [ex.submit(_run_shard, cfg) for cfg in shard_cfgs]
-                for f in as_completed(futs):
+                for f in as_completed([ex.submit(_run_shard, cfg) for cfg in shard_cfgs]):
                     f.result()
         elapsed = time.perf_counter() - t0
         print(
@@ -542,6 +708,8 @@ def main() -> None:
     (rep_dir / "leaderboard.md").write_text(md, encoding="utf-8")
     (rep_dir / "leaderboard.tex").write_text(render_latex_leaderboard(report), encoding="utf-8")
     print(md, flush=True)
+    if done_total != len(eps):
+        raise SystemExit(f"{args.method}: only {done_total}/{len(eps)} episodes completed")
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ SIGNAL_RULE_CODES = {"red-light", "stop-sign", "guard-closed", "work-zone", "loa
 STATIC_COLL_CODES = {"collision-static", "obstacle-hit", "obstacle_hit", "wall-hit"}
 PED_COLL_CODES = {"collision-pedestrian", "pedestrian-hit", "pedestrian_hit"}
 BIKE_COLL_CODES = {"collision-bike", "bike-hit", "cyclist-hit"}
-VEH_COLL_CODES = {"collision-vehicle", "vehicle-hit", "vehicle_hit"}
+VEH_COLL_CODES = {"collision-car", "collision-vehicle", "vehicle-hit", "vehicle_hit"}
 SOFT_CODES = {"speeding", "crosswalk-linger", "cycle-lane", "personal-space", "group-cut", "unsafe-gap"}
 
 

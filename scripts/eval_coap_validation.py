@@ -34,7 +34,7 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
         agent.perception.vision_skill.enabled = False
     else:
         agent.perception.vision_skill.async_mode = False
-    agent.reset()
+    agent.reset(seed=seed)
     fired_counts: Counter[str] = Counter()
     shield_hits = 0
     steps = 0
@@ -55,6 +55,7 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
         eval_track=track_override,
     ) as env:
         obs, info = env.reset(seed=seed)
+        length = float(info.get("referenceLengthM", ep.get("length", 50.0)))
         while True:
             act = agent.act(obs, blocking_vlm=False)
             if act.shield_triggered:
@@ -92,9 +93,10 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
     )
     status = info.get("status", "failed")
     reason = info.get("reason") or info.get("trainingTermination") or status
-    rem = float(last_tele.get("goal", {}).get("remaining_m", ep.get("length", 50.0)))
-    length = max(1.0, float(ep.get("length", 50.0)))
-    progress = max(0.0, min(1.0, 1.0 - rem / length))
+    rem = float(info.get("referenceRemainingM", last_tele.get("goal", {}).get("remaining_m", length)))
+    path_length = float(info.get("distanceTraveledM", length))
+    progress = max(0.0, min(1.0, 1.0 - rem / max(1.0, length)))
+    spl = length / max(length, path_length, 1e-6) if status == "success" and not crit_events else 0.0
     ego = last_tele.get("ego", {})
     road = last_tele.get("road", {})
     return {
@@ -112,12 +114,14 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
         "crossings": [c.get("mode") for c in ep.get("crossings", [])],
         "length": round(length, 1),
         "remaining_m": round(rem, 2),
+        "path_length_m": round(path_length, 2),
         "progress": round(progress, 3),
+        "spl": round(spl, 4),
         "status": status,
         "reason": reason,
         "score": round(float(info.get("score", 0.0)), 1),
         "steps": steps,
-        "sim_time": round(float(last_tele.get("sim_time", 0.0)), 2),
+        "sim_time": round(obs.sim_time, 2),
         "wall_s": round(time.perf_counter() - t0, 2),
         "first_crit": crit_tag,
         "crit_codes": [e["code"] for e in crit_events],

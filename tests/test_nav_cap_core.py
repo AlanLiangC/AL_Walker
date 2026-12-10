@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 import unittest
 
@@ -10,13 +11,18 @@ import numpy as np
 from nav_cap.adapters.citynav_adapter import CityNavPhysicalAdapter
 from nav_cap.field.streamline_controller import StreamlineController
 from nav_cap.harness.api_primitives import SkillApiContext
-from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
+from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent, load_config
 from nav_cap.harness.safety_shield import SafetyShield
 from nav_cap.harness.sandbox import AstSandbox, SandboxError
 from nav_cap.perception.local_manifold import build_corner_safe_manifold
+from nav_cap.perception.local_surface import _ground_risk_map, _project_surface, _surface_costs
+from nav_cap.perception.online_semantic_map import SEM_CROSSWALK, SEM_ROAD, SEM_WALKABLE
+from nav_cap.perception.open_vocab_vision import _classify_traffic_light_roi, _is_amber_housing
 from nav_cap.perception.pipeline import PerceptionPipeline
+from nav_cap.perception.traffic_semantic import TrafficSemanticSkill
 from nav_cap.skills.registry import SkillRegistry
-from nav_cap.types import ActionCommand, FieldParams, RawSensorBundle
+from nav_cap.types import ActionCommand, EgoState, FieldParams, RawSensorBundle, TrackedAgent, VisualDetection
+from services.eden.photo_packet import pack_frame, unpack_frame
 
 
 def _make_synthetic_bundle(
@@ -61,6 +67,48 @@ def _make_synthetic_bundle(
 
 
 class TestNavCapCore(unittest.TestCase):
+    def test_signal_classifier_uses_lit_lens_in_amber_housing(self) -> None:
+        rgb = np.full((30, 20, 3), (176, 129, 44), dtype=np.uint8)
+        box = (0, 0, 20, 30)
+        for lens, color in (((235, 40, 24), "RED"), ((44, 218, 72), "GREEN")):
+            with self.subTest(color=color):
+                rgb[10:16, 6:12] = lens
+                self.assertEqual(_classify_traffic_light_roi(rgb, *box), "YELLOW")
+                self.assertEqual(_classify_traffic_light_roi(rgb, *box, require_bright_amber=True), color)
+        rgb[10:16, 6:12] = (23, 24, 22)
+        self.assertEqual(_classify_traffic_light_roi(rgb, *box, require_bright_amber=True), "UNKNOWN")
+        rgb[:] = (23, 24, 22)
+        rgb[10:16, 6:12] = (248, 178, 31)
+        self.assertEqual(_classify_traffic_light_roi(rgb, *box, require_bright_amber=True), "YELLOW")
+
+    def test_amber_housing_matches_only_the_neighboring_lens_on_same_fixture(self) -> None:
+        housing = VisualDetection(
+            label="traffic light", category="TRAFFIC_LIGHT", score=0.55, bbox_norm=(0.125, 0.0, 0.179, 0.09),
+            dist_m=4.10, rel_forward=3.52, rel_left=2.12, wx=0.0, wz=0.0, light_color="YELLOW",
+        )
+        lens = replace(housing, bbox_norm=(0.178, 0.001, 0.211, 0.124), light_color="RED", rel_left=1.94)
+        self.assertTrue(_is_amber_housing(housing, lens))
+        self.assertFalse(_is_amber_housing(housing, replace(lens, rel_forward=5.0)))
+        self.assertFalse(_is_amber_housing(housing, replace(lens, bbox_norm=(0.4, 0.001, 0.43, 0.124))))
+
+    def test_rgbd_surface_cost_preserves_walkable_side_and_marked_crossing(self) -> None:
+        depth = np.full((72, 128), 2.0, dtype=np.float32)
+        labels = np.full(depth.shape, SEM_ROAD, dtype=np.uint8)
+        labels[:, 80:] = SEM_WALKABLE
+        hazard, left, center, right = _surface_costs(*_project_surface(labels, depth, 86.0))
+        self.assertEqual(hazard, 1.0)
+        self.assertGreater(min(left, center), right + 1.0)
+        labels[:, 48:80] = SEM_CROSSWALK
+        projected = _project_surface(labels, depth, 86.0)
+        hazard, _, center, _ = _surface_costs(*projected)
+        self.assertEqual(hazard, 0.0)
+        self.assertEqual(center, 1.0)
+        ego = EgoState(x=3.0, z=2.0, y=0.0, yaw=math.pi / 2, speed=0.0, yaw_rate=0.0)
+        ground_map = _ground_risk_map(*projected, ego)
+        risk = ground_map.sample(np.array([5.25, 5.25, 5.25]), np.array([1.2, 2.0, 2.8]))
+        self.assertGreater(risk[0], 0.8)
+        np.testing.assert_array_equal(risk[1:], [0.0, 0.0])
+
     def test_corner_safe_manifold_does_not_overshoot(self) -> None:
         route = np.array([[0.0, 0.0], [0.0, -10.0], [10.0, -10.0]], dtype=np.float32)
         m = build_corner_safe_manifold(route, fillet_radius=0.65, step_m=0.35)
@@ -108,6 +156,155 @@ class TestNavCapCore(unittest.TestCase):
         self.assertEqual(w2.traffic.state, "RED")
         self.assertIn(w2.traffic.source, ("rgb_cv", "open_vocab_vision"))
         self.assertGreater(w2.traffic.confidence, 0.5)
+
+    def test_stop_entrance_survives_lost_detection_and_downstream_red(self) -> None:
+        bundle = _make_synthetic_bundle(sim_time=0.0)
+        world = PerceptionPipeline().process(bundle)
+        ego = replace(world.ego, x=0.0, z=0.0, yaw=0.0, speed=0.0)
+        sign = VisualDetection("stop sign", "STOP_SIGN", 0.8, (.1, .2, .14, .3),
+                               5.4, 5.4, -1.0, 1.0, -5.4)
+        distant_red = VisualDetection("traffic light", "TRAFFIC_LIGHT", 0.8, (.5, .1, .54, .2),
+                                      13.4, 13.4, 0.0, 0.0, -13.4, light_color="RED")
+        skill = TrafficSemanticSkill()
+        for i in range(12):
+            state = skill.update(ego, world.road, [], replace(bundle, sim_time=i * .05),
+                                 visual_detections=[sign, distant_red])
+            self.assertEqual(state.state, "STOP_SIGN")
+            self.assertAlmostEqual(state.dist_to_stop_line_m, 6.15)
+            self.assertFalse(state.stop_sign_cleared)
+
+        for i in range(12, 26):
+            state = skill.update(replace(ego, z=-5.1), world.road, [],
+                                 replace(bundle, sim_time=i * .05))
+        self.assertAlmostEqual(state.dist_to_stop_line_m, 1.05)
+        self.assertTrue(state.stop_sign_cleared)
+
+    def test_preceding_red_takes_priority_over_overlapping_stop_label(self) -> None:
+        bundle = _make_synthetic_bundle(sim_time=0.0)
+        world = PerceptionPipeline().process(bundle)
+        ego = replace(world.ego, x=0.0, z=0.0, yaw=0.0)
+        sign = VisualDetection("stop sign", "STOP_SIGN", 0.8, (.1, .2, .14, .3),
+                               8.0, 8.0, -1.0, 1.0, -8.0)
+        red = replace(sign, category="TRAFFIC_LIGHT", light_color="RED")
+        downstream_sign = replace(sign, rel_forward=10.0, wz=-10.0)
+        skill = TrafficSemanticSkill()
+        traffic = skill.update(ego, world.road, [], bundle, visual_detections=[sign, red, downstream_sign])
+        self.assertEqual(traffic.state, "RED")
+        self.assertAlmostEqual(traffic.dist_to_stop_line_m, 3.5)
+        traffic = skill.update(ego, world.road, [], replace(bundle, sim_time=.05),
+                               visual_detections=[downstream_sign])
+        self.assertEqual(traffic.state, "RED")
+        self.assertEqual(traffic.source, "red_curb_latch")
+        traffic = skill.update(ego, world.road, [], replace(bundle, sim_time=3.2),
+                               visual_detections=[downstream_sign])
+        self.assertEqual(traffic.state, "STOP_SIGN")
+        self.assertAlmostEqual(traffic.dist_to_stop_line_m, 10.75)
+
+    def test_confirmed_red_brakes_at_nearby_paint_with_distant_signal_head(self) -> None:
+        rgb = np.full((180, 320, 3), 70, dtype=np.uint8)
+        for row in (113, 127, 141, 155, 169):
+            rgb[row:row + 3, 90:230] = 220
+        bundle = replace(_make_synthetic_bundle(rgb=rgb), depth=np.full((180, 320), 1.8, dtype=np.float32))
+        world = PerceptionPipeline({"open_vocab_vision": {"enabled": False}}).process(bundle)
+        ego = replace(world.ego, yaw=0.0)
+        red = VisualDetection("traffic light", "TRAFFIC_LIGHT", 0.8, (.5, .1, .54, .2),
+                              10.0, 10.0, 0.0, 0.0, -10.0, light_color="RED")
+        state = TrafficSemanticSkill().update(ego, world.road, [], bundle, visual_detections=[red])
+        self.assertEqual(state.state, "RED")
+        self.assertAlmostEqual(state.dist_to_stop_line_m, 1.8, places=5)
+
+    def test_red_associated_with_same_near_crosswalk_overrides_stop_detection(self) -> None:
+        rgb = np.full((180, 320, 3), 70, dtype=np.uint8)
+        for row in (113, 127, 141, 155, 169):
+            rgb[row:row + 3, 90:230] = 220
+        bundle = replace(_make_synthetic_bundle(rgb=rgb), depth=np.full((180, 320), 1.45, dtype=np.float32))
+        world = PerceptionPipeline({"open_vocab_vision": {"enabled": False}}).process(bundle)
+        ego = replace(world.ego, x=0.0, z=0.0, yaw=0.0)
+        stop = VisualDetection("stop sign", "STOP_SIGN", 0.8, (.1, .2, .14, .3), 1.7, 1.7, 1.2, -1.2, -1.7)
+        red = VisualDetection("traffic light", "TRAFFIC_LIGHT", 0.8, (.5, .1, .54, .2),
+                              8.5, 8.5, -2.2, 2.2, -8.5, light_color="RED")
+        skill = TrafficSemanticSkill({"associate_nearby_signal_with_paint": True})
+        traffic = skill.update(ego, world.road, [], bundle, visual_detections=[stop, red])
+        self.assertEqual(traffic.state, "RED")
+        self.assertAlmostEqual(traffic.dist_to_stop_line_m, 1.70, places=4)
+        traffic = skill.update(ego, world.road, [], replace(bundle, sim_time=bundle.sim_time + .05),
+                               visual_detections=[stop])
+        self.assertEqual(traffic.source, "red_curb_latch")
+
+    def test_crosswalk_uses_pedestrian_signal_below_motor_signal(self) -> None:
+        rgb = np.full((180, 320, 3), 70, dtype=np.uint8)
+        for row in (113, 127, 141, 155, 169):
+            rgb[row:row + 3, 90:230] = 220
+        bundle = replace(_make_synthetic_bundle(rgb=rgb), depth=np.full((180, 320), 2.40, dtype=np.float32))
+        world = PerceptionPipeline({"open_vocab_vision": {"enabled": False}}).process(bundle)
+        overhead = VisualDetection("traffic light", "TRAFFIC_LIGHT", 0.68, (.345, .063, .372, .142),
+                                   9.1, 8.85, 2.27, -2.27, -8.85, light_color="RED")
+        lower = VisualDetection("traffic light", "TRAFFIC_LIGHT", 0.57, (.377, .329, .397, .381),
+                                11.5, 11.3, 2.33, -2.33, -11.3, light_color="GREEN")
+        for lights, expected in (([overhead, lower], "GREEN"), ([overhead], "RED"),
+                                 ([overhead, replace(lower, light_color="RED")], "RED"),
+                                 ([overhead, replace(lower, rel_left=-2.33)], "RED")):
+            with self.subTest(lights=lights):
+                skill = TrafficSemanticSkill({"prefer_pedestrian_signal": True})
+                skill.update(world.ego, world.road, [], bundle, visual_detections=lights)
+                traffic = skill.update(world.ego, world.road, [], replace(bundle, sim_time=bundle.sim_time + 0.1),
+                                       visual_detections=lights)
+                self.assertEqual(traffic.state, expected)
+                if len(lights) == 2 and lights[1].rel_left > 0.0:
+                    self.assertAlmostEqual(traffic.dist_to_stop_line_m, 2.65, places=4)
+
+    def test_stalled_robot_realigns_toward_route_behind_open_forward_gap(self) -> None:
+        bundle = _make_synthetic_bundle()
+        world = PerceptionPipeline().process(bundle)
+        world.ego = replace(world.ego, x=0.0, z=0.0, yaw=math.pi - 0.15, speed=0.0,
+                            stuck_duration_s=6.0, net_progress_4s_m=0.0)
+        world.road = replace(world.road, active_seg_end_x=0.0, active_seg_end_z=-10.0,
+                             best_gap_left_rad=0.0, best_gap_depth_m=9.0, long_clear_center_m=9.0)
+        planner = StreamlineController({"stalled_route_realign": True})
+        act, _ = planner.compute_action(world, FieldParams(mode_tag="ANTI_FREEZE_RECOVERY"))
+        self.assertEqual(act.throttle, 0.0)
+        self.assertLess(act.turn, -0.08)
+        self.assertFalse(act.brake)
+
+        world.agents = [TrackedAgent(
+            track_id=1, x=2.9, z=0.0, vx=0.0, vz=0.5, speed=0.5, radius=0.32,
+            rel_forward=0.0, rel_left=2.9, dist_m=2.9, surface_dist_m=2.12, ttc_s=99.0,
+            agent_type="PED", is_oncoming=False, is_crossing=True,
+        )]
+        guarded = StreamlineController({"stalled_route_realign": True, "route_realign_actor_clearance_m": 3.6})
+        guarded.compute_action(world, FieldParams(mode_tag="ANTI_FREEZE_RECOVERY"))
+        self.assertEqual(guarded.lattice._route_realign_sign, 0.0)
+
+    def test_painted_entrance_persists_when_close_stripes_leave_view(self) -> None:
+        bundle = _make_synthetic_bundle()
+        ego = replace(PerceptionPipeline().process(bundle).ego, x=0.0, z=0.0, yaw=0.0)
+        skill = TrafficSemanticSkill({"track_painted_entrance": True})
+        self.assertIsNone(skill._observe_painted_entrance(ego, 1.0, 3.0, 0.0))
+        self.assertAlmostEqual(skill._observe_painted_entrance(replace(ego, z=-0.2), 1.2, 2.8, 0.0), 2.8)
+        near = replace(ego, z=-2.6)
+        self.assertAlmostEqual(skill._observe_painted_entrance(near, 3.6, 1.7, 0.0), 0.4)
+        self.assertAlmostEqual(skill._observe_painted_entrance(near, 3.8, None, 0.0), 0.4)
+        self.assertIsNone(skill._observe_painted_entrance(replace(near, yaw=math.pi / 2), 4.0, None, 0.0))
+
+    def test_default_policy_follows_public_landmarks_for_coarse_guidance(self) -> None:
+        bundle = replace(_make_synthetic_bundle(), guidance_level="coarse", corridor_width_m=6.5,
+                         macro_waypoints=np.array([[0.0, 0.0], [2.0, -6.0], [10.0, -10.0]], dtype=np.float32))
+        pipeline = PerceptionPipeline(load_config())
+        world = pipeline.process(bundle)
+        self.assertEqual((world.road.active_seg_end_x, world.road.active_seg_end_z), (2.0, -6.0))
+        pipeline.reset()
+        world = pipeline.process(replace(bundle, guidance_level="precise"))
+        self.assertEqual((world.road.active_seg_end_x, world.road.active_seg_end_z), (0.0, -10.0))
+
+    def test_rgbd_packet_roundtrip(self) -> None:
+        depth = np.array([.42, 2.5, 7.25, 300], dtype="<f4")
+        sensors = {"width": 2, "height": 2, "sampleTick": 5, "lidar": {"ranges": [2.5, 4.0]}}
+        packet = pack_frame(b"color-image", "image/jpeg", sensors, depth.tobytes())
+        image, image_type, decoded, depth_buffer = unpack_frame(packet)
+        self.assertEqual((image, image_type, decoded), (b"color-image", "image/jpeg", sensors))
+        np.testing.assert_array_equal(np.frombuffer(depth_buffer, dtype="<f4"), depth)
+        with self.assertRaises(ValueError):
+            unpack_frame(packet[:-1])
 
     def test_safety_shield_hard_lidar_brake(self) -> None:
         pipe = PerceptionPipeline()

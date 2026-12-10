@@ -7,9 +7,10 @@ import sys
 from native_city import NativeCity
 
 
-def reply(meta,data=b""):
+def reply(meta,data=b"",depth=b""):
     sys.stdout.buffer.write(("CITYNAV "+json.dumps(meta,separators=(",",":"))+"\n").encode())
     if data:sys.stdout.buffer.write(data)
+    if depth:sys.stdout.buffer.write(depth)
     sys.stdout.buffer.flush()
 
 
@@ -21,8 +22,8 @@ def main():
         for line in sys.stdin:
             job=json.loads(line)
             try:
-                meta,data=city.capture(job["state"])
-                reply({**meta,"id":job["id"],"bytes":len(data)},data)
+                meta,data,depth=city.capture(job["state"])
+                reply({**meta,"id":job["id"],"bytes":len(data),"nativeDepthBytes":len(depth)},data,depth)
             except Exception as error:reply({"id":job["id"],"error":str(error)})
     finally:city.close()
 

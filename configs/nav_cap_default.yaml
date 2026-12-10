@@ -1,4 +1,4 @@
-# AL_Walker Code-Only-as-Policy (CoaP) 物理纯传感器默认配置
+# AL_Walker CoaP v36 统一物理传感器配置
 robot:
   default_id: go2
   specs:
@@ -26,6 +26,8 @@ perception:
   group_link_dist_m: 1.95
   group_vel_diff_mps: 0.55
   gps_mahalanobis_gate_m: 3.5
+  preserve_close_visual_tracks: true
+  prefer_public_landmark_route: true
 
 field:
   v_max: 1.35
@@ -41,6 +43,8 @@ field:
   rk4_dt: 0.08
   lookahead_min_m: 1.10
   lookahead_max_m: 3.20
+  stalled_route_realign: true
+  route_realign_actor_clearance_m: 3.6
 
 shield:
   hard_stop_margin_m: 0.42
@@ -48,6 +52,7 @@ shield:
   crossing_speed_cap_mps: 1.02
   open_speed_cap_mps: 1.75
   stop_sign_hold_s: 0.55
+  associate_nearby_signal_with_paint: true
 
 rare_vlm:
   enabled: false              # code-only 模式默认 false；code+rare-vlm 设为 true

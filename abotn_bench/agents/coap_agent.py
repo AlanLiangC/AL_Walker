@@ -1,26 +1,8 @@
-"""CoaP v17 (Code-Only-as-Policy) adapter for ABotN-PointBench & ABotN-POIBench.
+"""CoaP adapter for ABotN-PointBench and ABotN-POIBench.
 
-100% Zero-GT pure-sensor transfer of AL_Walker's CoaP v17 navigation stack to
-real-world 3DGS scenes:
-  1. Requests pixel-aligned 3DGS Metric Depth + RGB from the render server for
-     the tri-view cameras (left -90°, front 0°, right +90° => 290° panoramic
-     RGB-D coverage!). Always uses full 3-view depth on Indoor scenes.
-  2. Maintains a per-episode pure-sensor `OnlineSemanticMap`:
-       - 3x3 median-denoised metric depth + 3rd/5th-percentile virtual 240°
-         LiDAR (preserving thin chair legs, doorframes, curbs, and signposts).
-       - Log-odds occupancy grid + free-space ray carving + EDT clearance.
-       - Outdoor GPU open-vocabulary traversability segmentation (SAN ViT-B/16,
-         ~10ms/frame) projected via metric depth onto the ground plane to prefer
-         sidewalks/crosswalks and avoid asphalt roadways, lawns, and flowerbeds.
-       - Fast clearance- and semantic-aware online A* planner producing smooth
-         pure-sensor macro corridors around dividing walls & intersections.
-  3. Runs CoaP's full PerceptionPipeline + 28-skill AST-sandboxed registry
-     (including v17's `OnlineSemanticAStarSkill`, `SemanticSurfaceGuardSkill`,
-     `IndoorDoorwayPrecisionSkill`, and `OnlineDeadEndEscapeSkill`) + Smooth
-     Trajectory Lattice + Safety Shield.
-  4. Applies a Pure-Sensor Chord Safety Shield verifying all 5 predicted
-     waypoints (`wp[0..4]`) against the online sensor EDT + semantic costmap
-     and issuing crisp, zero-clip turns using `WaypointPrediction.directions`.
+Builds a per-episode map from 3DGS RGB-D and odometry, supplies the online
+A* route to the shared CoaP policy, and checks its waypoints against the
+observed clearance and semantic cost map before execution.
 """
 from __future__ import annotations
 
@@ -33,6 +15,7 @@ from scipy.spatial.transform import Rotation
 from abotn_bench.agents.base import BaseAbotnAgent, fl_to_rf, obs_rgb_uint8
 from abotn_bench.agents.vlm_advisor import EventTriggeredVlmAdvisor
 from abotn_bench.config import ensure_abotn_on_path
+from nav_cap import COAP_NAME
 from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
 from nav_cap.perception.online_semantic_map import (
     OnlineMapSummary,
@@ -47,7 +30,7 @@ from abotn_evaluator.render_client import xyz_euler_trans_gs_colmap  # noqa: E40
 
 
 class CoapAbotnAgent(BaseAbotnAgent):
-    """Zero-GT transfer of AL_Walker CoaP v17 onto ABotN-Bench 3DGS scenes."""
+    """Run the shared CoaP policy using ABotN-Bench sensor observations."""
 
     LIDAR_N = OnlineSemanticMap.LIDAR_N
     LIDAR_MIN_RAD = OnlineSemanticMap.LIDAR_MIN_RAD
@@ -270,7 +253,7 @@ class CoapAbotnAgent(BaseAbotnAgent):
         # Plan pure-sensor online A* corridor & semantic summary
         map_sum = self.online_map.plan_and_summarize(pose, goal_xy)
 
-        # Optional System-2 Event-Triggered VLM routing advisor (disabled by default in canonical No-VLM CoaP v19)
+        # The optional VLM advisor can adjust online routing costs.
         vlm_note = ""
         if self._vlm_advisor is not None and self._vlm_advisor.available:
             tgt_fl = np.asarray(observation.target_position, dtype=np.float64)
@@ -306,7 +289,7 @@ class CoapAbotnAgent(BaseAbotnAgent):
         if rgb is None:
             rgb = obs_rgb_uint8(observation.images["front"])
 
-        # Construct strict zero-GT RawSensorBundle for CoaP v17 (with online A* & SAN summary)
+        # Pass the observed route and semantic map summary to CoaP.
         bundle = RawSensorBundle(
             sim_time=self._sim_time,
             step_dt=0.10,
@@ -366,7 +349,7 @@ class CoapAbotnAgent(BaseAbotnAgent):
                 best_arc = arc
                 break
 
-        # Modulate step length using active CoaP v19 skill v_max + corridor EDT clearance
+        # Use the active skill's speed cap and observed clearance to size the step.
         skill_v_max = float((telem.get("field_params") or {}).get("v_max", 1.0))
         mid_i = self.LIDAR_N // 2
         front_cone = lidar_ranges[max(0, mid_i - 16) : min(self.LIDAR_N, mid_i + 17)]
@@ -398,7 +381,7 @@ class CoapAbotnAgent(BaseAbotnAgent):
 
         wp_rf = fl_to_rf(traj_fl)
         self.last_debug = {
-            "mode": f"COAP_v19 ({telem.get('active_skill', 'Cruise')})",
+            "mode": f"{COAP_NAME} ({telem.get('active_skill', 'Cruise')})",
             "active_skill": telem.get("active_skill", ""),
             "mode_tag": telem.get("mode_tag", ""),
             "shield": shield_tag or (action.shield_reason if action.shield_triggered else ""),

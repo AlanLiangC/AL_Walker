@@ -14,7 +14,12 @@ from nav_cap.types import (
     WorldState,
 )
 
+COAP_VERSION = 36
+COAP_NAME = f"CoaP v{COAP_VERSION}"
+
 __all__ = [
+    "COAP_NAME",
+    "COAP_VERSION",
     "ActionCommand",
     "EgoState",
     "FieldParams",

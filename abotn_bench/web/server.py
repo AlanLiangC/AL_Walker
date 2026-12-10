@@ -637,6 +637,7 @@ def collect_saved_results() -> list[dict[str, Any]]:
                     "path": str(comp_file.parent),
                     "split": data.get("split", ""),
                     "method": data.get("method", ""),
+                    "version": data.get("version"),
                     "wall_seconds": data.get("wall_seconds", 0.0),
                     "reproduced": repro,
                     "paper": comp.get("paper"),

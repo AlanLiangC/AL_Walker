@@ -610,14 +610,19 @@ class NativeCity:
         image=self._matched(self.rgb_queue,frame)
         pixels=np.frombuffer(image.raw_data,dtype=np.uint8).reshape(image.height,image.width,4)
         native_data=None
+        depth_packet=b""
         if self.depth:
             depth=self._matched(self.depth_queue,frame)
             rgba=np.frombuffer(depth.raw_data,dtype=np.uint8).reshape(depth.height,depth.width,4).astype(np.float32)
             meters=(rgba[...,2]+256*rgba[...,1]+65536*rgba[...,0])*(1000/16777215)
+            values=meters.astype(np.float64).round(4).reshape(-1)
             native_data={"frame":frame,"sampleTick":state["tick"],"width":256,"height":144,
-                         "depthMeters":meters.astype(np.float64).round(4).reshape(-1).tolist(),
                          "synchronous":True,"depthSensorId":self.depth_config['id'] if self.depth_config else None,
                          "depthEncoding":"meters-carla-packed24"}
+            if state.get("packetSensors"):
+                depth_packet=values.astype("<f4").tobytes()
+            else:
+                native_data["depthMeters"]=values.tolist()
             def intrinsics(width,height,fov):
                 focal=width/(2*math.tan(math.radians(fov)/2))
                 return {'width':width,'height':height,'fx':focal,'fy':focal,'cx':width/2,'cy':height/2}
@@ -646,7 +651,7 @@ class NativeCity:
         return {"ms":(end-start)*1000,"timings":{"state":(updated-start)*1000,
             "renderReadback":(captured-updated)*1000,"encode":(end-captured)*1000},
             "contentType":"image/jpeg" if jpeg else "image/png","nativeFrame":frame,
-            **({"nativeSensors":native_data} if native_data else {})},data
+                **({"nativeSensors":native_data} if native_data else {})},data,depth_packet
 
     def close(self):
         for actor in self.sensors:

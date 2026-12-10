@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+from nav_cap import COAP_NAME
+
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = Path(os.environ.get("CITYNAV_EDEN_ROOT", ROOT / ".eden")) / "baselines"
@@ -26,8 +28,8 @@ class Method:
 
 
 METHODS = {
-    "code-only": Method("CoaP", "CoaP", "路线 · 物理传感器"),
-    "code+rare-vlm": Method("CoaP + Rare-VLM", "CoaP", "路线 · 物理传感器 · 视觉语义"),
+    "code-only": Method(COAP_NAME, "CoaP", "路线 · 物理传感器"),
+    "code+rare-vlm": Method(f"{COAP_NAME} + Rare-VLM", "CoaP", "路线 · 物理传感器 · 视觉语义"),
     "pure-pursuit": Method("Pure Pursuit", "经典控制", "路线与估计位姿"),
     "dwa": Method("DWA", "经典控制", "局部点目标与测距"),
     "orca": Method("ORCA", "经典控制", "局部点目标与动态跟踪"),

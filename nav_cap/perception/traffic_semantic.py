@@ -12,6 +12,7 @@ Strictly pure sensors (LiDAR + optional RGB + optional Depth). Zero GT signals.
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 import math
 from typing import Any
 
@@ -29,28 +30,60 @@ from nav_cap.types import (
 )
 
 
+@dataclass(slots=True)
+class _StopApproach:
+    """A detected entrance anchored in world coordinates so a missed frame cannot move it."""
+
+    x: float
+    z: float
+    fx: float
+    fz: float
+    last_seen: float
+    confidence: float
+    hold_s: float = 0.0
+    cleared: bool = False
+
+    def distance(self, ego: EgoState) -> float:
+        return (self.x - ego.x) * self.fx + (self.z - ego.z) * self.fz
+
+
+@dataclass(slots=True)
+class _PaintEntrance:
+    x: float
+    z: float
+    fx: float
+    fz: float
+    last_seen: float
+    observations: int = 1
+
+
 class TrafficSemanticSkill:
     """Zero-GT physical traffic-rule perception from LiDAR flow + OpenCV RGB (+ optional rare VLM)."""
 
     def __init__(self, cfg: dict[str, Any] | None = None) -> None:
         cfg = cfg or {}
         self.stop_sign_hold_s = float(cfg.get("stop_sign_hold_s", 0.55))
+        self.associate_nearby_signal_with_paint = bool(cfg.get("associate_nearby_signal_with_paint", False))
+        self.prefer_pedestrian_signal = bool(cfg.get("prefer_pedestrian_signal", False))
+        self.track_painted_entrance = bool(cfg.get("track_painted_entrance", False))
         self.reset()
 
     def reset(self) -> None:
         self._signal_votes: deque[str] = deque(maxlen=6)
+        self._rgb_signal_votes: deque[str] = deque(maxlen=6)
+        self._signal_position: tuple[float, float] | None = None
         self._stop_hold_s = 0.0
         self._stop_cleared_until = -1.0
         self._stop_cleared_s = -999.0
+        self._stop_approach: _StopApproach | None = None
+        self._paint_entrance: _PaintEntrance | None = None
         self._last_time = 0.0
         # Temporal + odometer latches so traffic signs/lights scrolling above the top FOV edge
         # right before the curb stay active until the mandatory stop completes!
         self._red_latch_until = -1.0
         self._red_latch_dist = 99.0
         self._red_latch_conf = 0.0
-        self._stop_latch_until = -1.0
-        self._stop_latch_dist = 99.0
-        self._stop_latch_conf = 0.0
+        self._red_latch_matches_stop = False
         self._in_crosswalk_s = 0.0
         self.last_water_hazard = False
 
@@ -100,9 +133,9 @@ class TrafficSemanticSkill:
         self,
         rgb: np.ndarray,
         depth: np.ndarray | None,
+        rgb_fov_deg: float = 86.0,
     ) -> dict[str, Any]:
         """Deterministic <2ms OpenCV signal, crosswalk, stop-sign & work-zone detector."""
-        h, w = rgb.shape[:2]
         # Downsample for fast, noise-resistant analysis (320x180)
         small = cv2.resize(rgb, (320, 180), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
@@ -190,6 +223,7 @@ class TrafficSemanticSkill:
         crosswalk_detected = horiz_cw or vert_cw
         cw_dist = 5.5 if crosswalk_detected else 99.0
         cw_center_u = 0.0
+        cw_depth_m = None
         if crosswalk_detected:
             col_weights = stripe_mask.sum(axis=0)
             w_sum = float(np.sum(col_weights))
@@ -199,10 +233,20 @@ class TrafficSemanticSkill:
                 cw_center_u = float(np.clip((cx_full / 320.0 - 0.5) * 2.0, -1.0, 1.0))
             if depth is not None and depth.size > 0:
                 dh, dw = depth.shape
-                patch = depth[int(dh * 0.62) : int(dh * 0.92), int(dw * 0.28) : int(dw * 0.72)]
-                valid_d = patch[np.isfinite(patch) & (patch > 0.4) & (patch < 25.0)]
-                if len(valid_d) > 10:
-                    cw_dist = float(np.percentile(valid_d, 20))
+                # Match the depth samples to paint pixels rather than quantiling the
+                # foreground sidewalk or objects between the camera and the crossing.
+                crosswalk_x = np.arange(256) + 32
+                crosswalk_y = np.arange(74) + 104
+                patch = depth[np.ix_(crosswalk_y * dh // 180, crosswalk_x * dw // 320)]
+                fwd = patch + 0.25
+                lateral = (crosswalk_x / 160.0 - 1.0) * math.tan(math.radians(rgb_fov_deg) / 2) * patch
+                valid = (
+                    (stripe_mask > 0) & np.isfinite(patch) & (patch > 0.4) & (patch < 25.0)
+                    & (np.abs(lateral) < 1.0)
+                )
+                if np.count_nonzero(valid) > 10 and np.count_nonzero(np.any(valid, axis=1)) >= 3:
+                    cw_depth_m = float(np.percentile(fwd[valid], 15))
+                    cw_dist = cw_depth_m
             else:
                 # Flat-ground pinhole projection (cam_h=0.66m, fy=172px at 180p) using nearest stripe row!
                 stripe_rows = np.nonzero(row_prof > 0.18)[0]
@@ -246,12 +290,120 @@ class TrafficSemanticSkill:
             "confidence": signal_conf,
             "crosswalk_detected": crosswalk_detected,
             "crosswalk_dist_m": cw_dist,
+            "crosswalk_depth_m": cw_depth_m,
             "crosswalk_center_u": cw_center_u,
             "work_zone_ahead": work_zone_ahead,
             "orange_ratio": orange_ratio,
             "water_ahead": water_ahead,
             "road_asphalt_side": road_asphalt_side,
         }
+
+    def _observe_stop_approach(
+        self, ego: EgoState, sim_time: float, detections: list[VisualDetection], paint_dist: float | None,
+        lights: list[VisualDetection],
+    ) -> _StopApproach | None:
+        fx, fz = math.sin(ego.yaw), -math.cos(ego.yaw)
+        approach = self._stop_approach
+        if approach is not None:
+            remaining = approach.distance(ego)
+            lateral = abs((approach.x - ego.x) * approach.fz - (approach.z - ego.z) * approach.fx)
+            if remaining < -2.0 or lateral > 3.0 or fx * approach.fx + fz * approach.fz < 0.3:
+                approach = self._stop_approach = None
+            elif sim_time - approach.last_seen > 12.0 and remaining > 2.0:
+                approach = self._stop_approach = None
+
+        sign = min(
+            (d for d in detections if d.category == "STOP_SIGN" and d.score >= 0.42
+             and 0.35 < d.rel_forward < 12.0 and abs(d.rel_left) < 3.3
+             and not any(
+                 abs(d.rel_forward - light.rel_forward) < 0.45 and abs(d.rel_left - light.rel_left) < 0.45
+                 and max(d.bbox_norm[1], light.bbox_norm[1]) < min(d.bbox_norm[3], light.bbox_norm[3])
+                 for light in lights
+             )),
+            key=lambda d: d.rel_forward,
+            default=None,
+        )
+        if sign is None:
+            return approach
+
+        # A near-side sign poses a constraint at the crossing beyond its post.
+        # Only accept the paint estimate when it describes the same entrance.
+        distance = sign.rel_forward + 0.75
+        if paint_dist is not None and abs(paint_dist - distance) < 1.1:
+            distance = 0.75 * distance + 0.25 * paint_dist
+        confidence = min(0.88, sign.score + 0.15)
+        if approach is None:
+            approach = self._stop_approach = _StopApproach(
+                ego.x + fx * distance, ego.z + fz * distance, fx, fz, sim_time, confidence
+            )
+        else:
+            error = distance - approach.distance(ego)
+            if abs(error) < 1.7:
+                approach.last_seen = sim_time
+                approach.confidence = max(approach.confidence, confidence)
+                if not approach.cleared and approach.hold_s == 0.0:
+                    approach.x += approach.fx * (0.35 * error)
+                    approach.z += approach.fz * (0.35 * error)
+        return approach
+
+    def _observe_painted_entrance(
+        self, ego: EgoState, sim_time: float, paint_dist: float | None, center_u: float,
+    ) -> float | None:
+        fx, fz = math.sin(ego.yaw), -math.cos(ego.yaw)
+        entrance = self._paint_entrance
+        if entrance is not None:
+            dx, dz = entrance.x - ego.x, entrance.z - ego.z
+            remaining = dx * entrance.fx + dz * entrance.fz
+            lateral = abs(dx * entrance.fz - dz * entrance.fx)
+            if (remaining < -0.7 or lateral > 1.45 or fx * entrance.fx + fz * entrance.fz < 0.65
+                    or sim_time - entrance.last_seen > 7.0):
+                entrance = self._paint_entrance = None
+
+        if entrance is None:
+            if paint_dist is not None and 2.4 < paint_dist < 6.5 and abs(center_u) < 0.28:
+                self._paint_entrance = _PaintEntrance(
+                    ego.x + fx * paint_dist, ego.z + fz * paint_dist, fx, fz, sim_time,
+                )
+            return None
+
+        # The nearest stripes leave the bottom of the image on approach. Keep
+        # the observed world position when farther stripes take their place.
+        if paint_dist is not None and abs(center_u) < 0.32 and sim_time > entrance.last_seen:
+            error = paint_dist - remaining
+            if abs(error) < 0.65:
+                entrance.observations += 1
+                if remaining > 2.5:
+                    entrance.x += 0.15 * error * entrance.fx
+                    entrance.z += 0.15 * error * entrance.fz
+                    remaining += 0.15 * error
+                entrance.last_seen = sim_time
+            elif entrance.observations >= 2 and 0.0 < remaining < 2.5 and 0.0 < error < 2.3:
+                entrance.last_seen = sim_time
+        return remaining if entrance.observations >= 2 and 0.0 < remaining < 6.5 else None
+
+    @staticmethod
+    def _pedestrian_signal(
+        overhead: VisualDetection, lights: list[VisualDetection], obs: RawSensorBundle, paint_dist: float,
+    ) -> VisualDetection | None:
+        if obs.rgb is None:
+            return None
+        height, width = obs.rgb.shape[:2]
+        vertical_scale = 2.0 * height / width * math.tan(math.radians(obs.rgb_fov_deg) / 2)
+
+        def lamp_height(light: VisualDetection) -> float:
+            _, y1, _, y2 = light.bbox_norm
+            return 0.66 + (0.5 - 0.5 * (y1 + y2)) * vertical_scale * max(0.0, light.rel_forward - 0.25)
+
+        if lamp_height(overhead) < 3.5:
+            return None
+        return max(
+            (light for light in lights if light.score >= 0.44 and light.light_color != "UNKNOWN"
+             and 1.65 < lamp_height(light) < 3.2
+             and abs(light.rel_forward - overhead.rel_forward) < 4.0
+             and abs(light.rel_left - overhead.rel_left) < 0.85
+             and 1.0 < light.rel_forward - paint_dist < 11.0),
+            key=lambda light: light.score, default=None,
+        )
 
     def update(
         self,
@@ -262,7 +414,7 @@ class TrafficSemanticSkill:
         vlm_fact: SemanticFact | None = None,
         visual_detections: list[VisualDetection] | None = None,
     ) -> TrafficLightState:
-        dt = obs.step_dt if self._last_time <= 0 else max(0.01, obs.sim_time - self._last_time)
+        dt = obs.step_dt if self._last_time <= 0 else max(0.0, obs.sim_time - self._last_time)
         self._last_time = obs.sim_time
 
         incoming_cross, cross_gap_s, lidar_cw_dist = self._detect_lidar_cross_traffic(ego, road, agents)
@@ -274,19 +426,13 @@ class TrafficSemanticSkill:
         work_zone = False
         source = "lidar_flow" if incoming_cross else "none"
 
-        # L2a: Open-Vocabulary Grounding-DINO ROI traffic lights (full FOV 0.01..0.99!), stop signs & work zones
-        # Advance odometer distance on any active latches
-        ds_ego = max(0.0, abs(ego.speed) * dt)
+        ds_ego = ego.speed * dt
         if obs.sim_time < self._red_latch_until:
             self._red_latch_dist = max(0.3, self._red_latch_dist - ds_ego)
-        if obs.sim_time < self._stop_latch_until:
-            self._stop_latch_dist = max(0.3, self._stop_latch_dist - ds_ego)
 
-        # First run fast OpenCV detector so horizontal zebra-stripe curb distance (`cw_dist`) is available
-        # to calibrate far-side traffic lights and stop signs!
         cv_res: dict[str, Any] | None = None
         if obs.rgb is not None:
-            cv_res = self._detect_rgb_cv(obs.rgb, obs.depth)
+            cv_res = self._detect_rgb_cv(obs.rgb, obs.depth, obs.rgb_fov_deg)
             cw_detected = cw_detected or bool(cv_res["crosswalk_detected"])
             work_zone = work_zone or bool(cv_res["work_zone_ahead"])
             if cv_res["crosswalk_detected"]:
@@ -298,84 +444,107 @@ class TrafficSemanticSkill:
         else:
             self.last_water_hazard = False
 
-        if visual_detections:
-            for vd in visual_detections:
-                cx_norm = 0.5 * (vd.bbox_norm[0] + vd.bbox_norm[2])
-                if vd.category == "TRAFFIC_LIGHT" and 0.01 <= cx_norm <= 0.99 and vd.light_color in ("RED", "YELLOW", "GREEN"):
-                    bh_norm = max(0.01, vd.bbox_norm[3] - vd.bbox_norm[1])
-                    est_tl_d = vd.dist_m if vd.dist_m < 28.0 else min(35.0, 0.62 / bh_norm)
-                    if est_tl_d > 16.5 and not cw_detected:
-                        continue  # Ignore tiny distant traffic lights far down the avenue
-                    self._signal_votes.append(vd.light_color)
-                    counts = {k: self._signal_votes.count(k) for k in set(self._signal_votes)}
-                    top_sig, top_cnt = max(counts.items(), key=lambda kv: kv[1])
-                    if top_cnt >= 2 or (vd.light_color == "RED" and vd.score >= 0.38):
-                        # Safety precedence: never let a GREEN vote overwrite a detected RED/YELLOW
-                        if state not in ("RED", "YELLOW") or top_sig in ("RED", "YELLOW"):
-                            state = top_sig
-                            conf = max(conf, min(0.92, 0.55 + 0.45 * vd.score))
-                            source = "open_vocab_vision"
-                        # Signal poles frequently sit on the FAR side of the 5-6m crosswalk!
-                        if est_tl_d < 18.0:
-                            dist_stop = min(dist_stop, max(0.5, est_tl_d - 4.5))
-                        elif dist_stop > 15.0:
-                            dist_stop = 7.5
-                elif vd.category == "STOP_SIGN" and vd.score >= 0.38 and 0.4 < vd.dist_m < 13.5 and 0.02 <= cx_norm <= 0.98:
-                    if state == "NONE":
-                        state = "STOP_SIGN"
-                        conf = max(conf, min(0.88, vd.score + 0.15))
-                        # Stop signs often sit across/beside the crosswalk -> subtract 4.2m curb offset
-                        # (and if zebra stripes are visible, `dist_stop` already snaps to exact near-curb `cw_dist`!)
-                        dist_stop = min(dist_stop, max(0.4, vd.dist_m - 4.2))
-                        source = "open_vocab_vision"
-                elif (
-                    vd.category == "WORK_ZONE"
-                    and vd.score >= 0.48
-                    and 0.6 < vd.rel_forward < 6.5
-                    and abs(vd.rel_left) < 1.45
-                ):
-                    work_zone = True
+        detections = visual_detections or []
+        lights = [d for d in detections if d.category == "TRAFFIC_LIGHT" and d.score >= 0.34
+                  and 0.5 < d.rel_forward < 16.5 and abs(d.rel_left) < 4.5]
+        paint_dist = cv_res["crosswalk_depth_m"] if cv_res is not None else None
+        paint_entrance = None
+        if self.track_painted_entrance and cv_res is not None:
+            paint_entrance = self._observe_painted_entrance(
+                ego, obs.sim_time, paint_dist, float(cv_res["crosswalk_center_u"]),
+            )
+            if paint_entrance is not None:
+                cw_detected = True
+                dist_stop = min(dist_stop, paint_entrance)
+        ungrounded_red = obs.depth is None and cv_res is not None and cv_res["signal"] == "RED"
+        approach = self._observe_stop_approach(
+            ego, obs.sim_time, [] if ungrounded_red else detections,
+            paint_entrance if paint_entrance is not None else paint_dist, lights,
+        )
+        stop_entry = approach.distance(ego) if approach is not None else float("inf")
+        work_zone = work_zone or any(
+            d.category == "WORK_ZONE" and d.score >= 0.48
+            and 0.6 < d.rel_forward < 6.5 and abs(d.rel_left) < 1.45
+            for d in detections
+        )
+        light = min((d for d in lights if d.light_color != "UNKNOWN"), key=lambda d: d.rel_forward, default=None)
+        pedestrian_light = None
+        if (self.prefer_pedestrian_signal and light is not None and paint_dist is not None
+                and 0.55 < paint_dist <= 4.2 and abs(float(cv_res["crosswalk_center_u"])) < 0.32):
+            pedestrian_light = self._pedestrian_signal(light, lights, obs, paint_dist)
+            if pedestrian_light is not None:
+                light = pedestrian_light
+        signal_precedes_stop = False
+        red_matches_stop = False
+        if light is not None:
+            light_entry = max(0.5, light.rel_forward - 4.5)
+            # A red light beyond visible near-field stripes can govern the same
+            # crossing as a stop-shaped detection on the opposite shoulder.
+            red_at_paint = light.light_color == "RED" and (
+                pedestrian_light is not None
+                or (self.associate_nearby_signal_with_paint and light.score >= 0.38 and paint_dist is not None
+                    and 0.45 < paint_dist <= 3.2 and 0.8 < light.rel_forward - paint_dist < 7.0
+                    and abs(light.rel_left) < 3.5 and abs(float(cv_res["crosswalk_center_u"])) < 0.34)
+            )
+            if paint_dist is not None and (pedestrian_light is not None or red_at_paint or abs(paint_dist - light_entry) < 2.0):
+                light_entry = paint_dist
+            if paint_entrance is not None and (red_at_paint or abs(paint_entrance - light_entry) < 1.5):
+                light_entry = min(light_entry, paint_entrance)
+            red_matches_stop = red_at_paint and approach is not None and abs(light_entry - stop_entry) < 1.35
+            signal_precedes_stop = red_matches_stop or light_entry + 1.0 < stop_entry
+            if signal_precedes_stop:
+                if self._signal_position is None or math.dist(self._signal_position, (light.wx, light.wz)) > 2.5:
+                    self._signal_votes.clear()
+                    self._red_latch_until = -1.0
+                self._signal_position = (light.wx, light.wz)
+                self._signal_votes.append(light.light_color)
+                if self._signal_votes.count(light.light_color) >= 2 or (light.light_color == "RED" and light.score >= 0.38):
+                    state = light.light_color
+                    conf = min(0.92, 0.55 + 0.45 * light.score)
+                    source = "open_vocab_vision"
+                    dist_stop = light_entry
 
         # L2b: Deterministic OpenCV RGB fallback (safety-priority RED lamp check)
-        if cv_res is not None:
-            if cv_res["signal"] != "NONE" and (state == "NONE" or cv_res["signal"] == "RED"):
-                self._signal_votes.append(cv_res["signal"])
-                counts = {k: self._signal_votes.count(k) for k in set(self._signal_votes)}
-                top_sig, top_cnt = max(counts.items(), key=lambda kv: kv[1])
-                if (top_cnt >= 2 or cv_res["signal"] == "RED") and (state == "NONE" or top_sig == "RED"):
-                    state = top_sig
-                    conf = max(conf, float(cv_res["confidence"]))
-                    source = "rgb_cv" if source == "none" else source
-                    if dist_stop > 15.0:
-                        dist_stop = 6.5
+        if approach is None and cv_res is not None and state == "NONE":
+            cv_signal = cv_res["signal"]
+            self._rgb_signal_votes.append(cv_signal)
+            if cv_signal != "NONE" and (cv_signal == "RED" or self._rgb_signal_votes.count(cv_signal) >= 2):
+                state = cv_signal
+                conf = float(cv_res["confidence"])
+                source = "rgb_cv"
+                if dist_stop > 15.0:
+                    dist_stop = min(6.5, self._red_latch_dist) if obs.sim_time < self._red_latch_until else 6.5
+
+        if (state == "RED" and approach is None and cv_res is not None and cv_res["crosswalk_detected"]
+                and obs.depth is not None and 3.2 < dist_stop < 7.0):
+            # A confirmed red with visible road paint warrants braking if the near
+            # approach is already in view. This guard does not estimate a stop-sign
+            # entrance or complete the mandatory stop timer.
+            height, width = obs.depth.shape
+            foreground = obs.depth[int(height * 0.62):int(height * 0.92), int(width * 0.28):int(width * 0.72)]
+            valid = foreground[(foreground > 0.4) & (foreground < 25.0)]
+            if valid.size > 10:
+                dist_stop = min(dist_stop, float(np.percentile(valid, 20)))
 
         # Update / apply temporal latches so signals/signs scrolling off the top/side of FOV right before
         # the curb never vanish prematurely!
-        if state == "GREEN":
+        if state == "GREEN" or (not self._red_latch_matches_stop and self._red_latch_dist + 1.0 >= stop_entry):
             self._red_latch_until = -1.0
-        elif state in ("RED", "GUARD_CLOSED") and conf >= 0.48 and dist_stop < 10.0:
+        if state in ("RED", "GUARD_CLOSED") and conf >= 0.48 and dist_stop < 10.0:
             self._red_latch_until = obs.sim_time + 3.0
-            self._red_latch_dist = min(self._red_latch_dist, dist_stop) if obs.sim_time < self._red_latch_until else dist_stop
+            self._red_latch_dist = dist_stop
             self._red_latch_conf = max(conf, 0.65)
+            self._red_latch_matches_stop = red_matches_stop
         elif state == "NONE" and obs.sim_time < self._red_latch_until and (cw_detected or self._red_latch_dist < 4.5):
             state = "RED"
             conf = max(conf, self._red_latch_conf)
-            dist_stop = min(dist_stop, self._red_latch_dist)
+            dist_stop = self._red_latch_dist
             source = "red_curb_latch"
+            signal_precedes_stop = True
 
         stop_cleared_now = (obs.sim_time < self._stop_cleared_until) and (road.s < self._stop_cleared_s + 5.0)
-        if state == "STOP_SIGN" and conf >= 0.48 and dist_stop < 9.0 and not stop_cleared_now:
-            self._stop_latch_until = obs.sim_time + 6.0
-            self._stop_latch_dist = min(dist_stop, self._stop_latch_dist)
-            self._stop_latch_conf = max(conf, 0.72)
-        elif state == "NONE" and obs.sim_time < self._stop_latch_until and not stop_cleared_now:
-            state = "STOP_SIGN"
-            conf = max(conf, self._stop_latch_conf)
-            dist_stop = min(dist_stop, self._stop_latch_dist)
-            source = "stop_curb_latch"
-
         # L3: Merge fresh Rare-VLM semantic fact if present and higher confidence
-        if vlm_fact is not None and (obs.sim_time - vlm_fact.timestamp) <= vlm_fact.ttl_s:
+        if approach is None and vlm_fact is not None and (obs.sim_time - vlm_fact.timestamp) <= vlm_fact.ttl_s:
             if vlm_fact.crosswalk_ahead:
                 cw_detected = True
                 dist_stop = min(dist_stop, 6.5)
@@ -391,7 +560,7 @@ class TrafficSemanticSkill:
 
         # If approaching an unsignalized zebra crosswalk (no RED/GREEN light detected), perform a brief
         # real-world curb "Look-Both-Ways" pause (<1.35m, strictly inside the real <1.8m curb stop box!)
-        if state == "NONE" and cw_detected and 0.3 <= dist_stop < 1.35 and not stop_cleared_now:
+        if approach is None and state == "NONE" and cw_detected and 0.3 <= dist_stop < 1.35 and not stop_cleared_now:
             state = "STOP_SIGN"
             conf = max(conf, 0.75)
             source = "curb_look_both_ways"
@@ -405,15 +574,28 @@ class TrafficSemanticSkill:
         # Manage full-stop hold timer for STOP_SIGN (MUST occur strictly inside <1.32m near-curb stop box
         # so the robot stops dead-center inside the <1.8m curb zone and never clears prematurely at 2.5m!)
         stop_cleared = stop_cleared_now
-        if state == "STOP_SIGN" and not stop_cleared and dist_stop < 1.32:
+        if approach is not None and not signal_precedes_stop:
+            remaining = stop_entry
+            if not approach.cleared:
+                if 0.0 < remaining < 1.32 and abs(ego.speed) < 0.10:
+                    approach.hold_s += dt
+                    approach.cleared = approach.hold_s >= self.stop_sign_hold_s
+                else:
+                    approach.hold_s = 0.0
+            stop_cleared = approach.cleared
+            self._stop_hold_s = approach.hold_s
+            state = "YIELD_TRAFFIC" if stop_cleared and incoming_cross and remaining > 0.0 else "STOP_SIGN"
+            dist_stop = max(0.0, remaining)
+            cw_detected = 0.0 <= remaining < 3.0
+            conf = approach.confidence
+            source = "stop_entrance_track"
+        elif state == "STOP_SIGN" and not stop_cleared and dist_stop < 1.32:
             if abs(ego.speed) < 0.10:
                 self._stop_hold_s += dt
                 if self._stop_hold_s >= 0.70:
                     stop_cleared = True
                     self._stop_cleared_until = obs.sim_time + 8.0
                     self._stop_cleared_s = road.s
-                    self._stop_latch_until = -1.0
-                    self._stop_latch_dist = 99.0
                     self._stop_hold_s = 0.0
             else:
                 self._stop_hold_s = 0.0

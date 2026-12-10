@@ -68,9 +68,9 @@ class CodeOnlyPolicyAgent:
         self._last_fired_skills: list[str] = []
         self._last_step_ms: float = 0.0
 
-    def reset(self) -> None:
+    def reset(self, *, seed: int | None = None) -> None:
         self.perception.reset()
-        self.controller.reset()
+        self.controller.reset(seed=seed)
         self.shield.reset()
         self._last_action = None
         self._last_waiting = False

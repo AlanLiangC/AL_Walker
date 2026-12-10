@@ -76,6 +76,7 @@ class DynamicTrackerSkill:
         self.euclid_m = float(cfg.get("cluster_euclid_m", 0.50))
         self.group_link_dist_m = float(cfg.get("group_link_dist_m", 1.95))
         self.group_vel_diff_mps = float(cfg.get("group_vel_diff_mps", 0.55))
+        self.preserve_close_visual_tracks = bool(cfg.get("preserve_close_visual_tracks", False))
         self.reset()
 
     def reset(self) -> None:
@@ -109,6 +110,11 @@ class DynamicTrackerSkill:
         a = angles[idx]
         wx = sx + (fx * np.cos(a) + rx * np.sin(a)) * r
         wz = sz + (fz * np.cos(a) + rz * np.sin(a)) * r
+        close_visual = [
+            t for t in self._tracks
+            if self.preserve_close_visual_tracks and t.visual_type in ("PED", "BIKE")
+            and t.visual_ttl > 0 and t.hits >= 4 and math.hypot(t.x - ego.x, t.z - ego.z) < 3.2
+        ]
 
         # Segment contiguous polar beams into clusters
         clusters_raw: list[list[int]] = [[0]]
@@ -142,7 +148,8 @@ class DynamicTrackerSkill:
             )
             static_ratio = static_votes / max(1, len(group))
             static_cut = 0.86 if d_ray < 3.5 else 0.72
-            if static_ratio > static_cut:
+            known_person = span < 1.20 and any(math.hypot(cx - t.x, cz - t.z) < 0.62 for t in close_visual)
+            if static_ratio > static_cut and not known_person:
                 continue
             if len(group) == 1 and float(r[group[0]]) > 6.5:
                 continue
@@ -232,6 +239,9 @@ class DynamicTrackerSkill:
                     tr.age += 1
                     tr.hits += 1
                     tr.missed = 0
+                    if (self.preserve_close_visual_tracks and tr.visual_type in ("PED", "BIKE")
+                            and tr.visual_ttl > 0 and span < 1.20 and math.hypot(tr.x - ego.x, tr.z - ego.z) < 3.2):
+                        tr.visual_ttl = max(tr.visual_ttl, 5)
                     matched_tracks.add(r_i)
                     matched_dets.add(c_j)
 
@@ -306,8 +316,14 @@ class DynamicTrackerSkill:
                     )
                     self._next_id += 1
 
-        # Prune stale tracks (generous coasting window prevents brief occlusion flicker)
-        self._tracks = [t for t in self._tracks if t.missed <= 6]
+        # Keep a visually confirmed nearby person through short dropout, with
+        # the label renewed only by a real cluster or another visual detection.
+        close_coasting = {
+            t.track_id for t in self._tracks
+            if self.preserve_close_visual_tracks and t.visual_type in ("PED", "BIKE")
+            and t.visual_ttl > 0 and t.hits >= 4 and math.hypot(t.x - ego.x, t.z - ego.z) < 2.4
+        }
+        self._tracks = [t for t in self._tracks if t.missed <= 6 or t.track_id in close_coasting]
 
         # 5. Convert to TrackedAgent list (full 240-deg pure-sensor LiDAR + RGB-D FOV!)
         fx, fz = math.sin(ego.yaw), -math.cos(ego.yaw)
@@ -327,7 +343,9 @@ class DynamicTrackerSkill:
             # pedestrians/cyclists enter TTC braking with ZERO 2-frame lag!
             near_front_emerg = (dist < 3.4 and rel_fwd > -0.15 and abs(rel_left) < 2.2 and tr.missed == 0)
             # Anti-flicker: coast confirmed tracks smoothly for up to 3 missed frames (~0.3s)
-            if tr.missed > 3 or (tr.hits < 2 and tr.visual_ttl <= 0 and not near_front_emerg):
+            if (tr.missed > 3 and tr.track_id not in close_coasting) or (
+                tr.hits < 2 and tr.visual_ttl <= 0 and not near_front_emerg
+            ):
                 continue
             # Full physical 240-deg LiDAR FOV (pure sensor-inferred, zero GT!)
             bearing = abs(math.atan2(rel_left, rel_fwd))

@@ -1,6 +1,6 @@
-# AL_Walker Code-Only-as-Policy (CoaP) 城市社交导航详细架构设计
+# AL_Walker Code-Only-as-Policy（CoaP v36）架构
 
-本文档位于项目工作空间内（`docs/coap_architecture.md`），完整阐述当前 **CoaP `v16`（24 项纯代码技能库 · 长视野远视 + 抗振荡记忆 + 严格合法集随机探索）** 城市社交导航框架的**物理观测边界、完整输入/中间状态/输出数据契约、四层端到端决策逻辑、24 项技能优先级叠加机制、多时域合法集随机轨迹簇规划数学细节、独立安全护盾与离线进化闭环**。
+**CoaP v36** 是 CityNav 与 ABotN-Bench 共用的导航策略。两套基准共用感知、AST 技能、光滑轨迹簇和安全护盾四层决策核心。CityNav 提供机载传感器与 Track A/B/C 引导，ABotN-Bench 从 3DGS RGB-D、里程计和任务目标生成在线地图与 A\* 路径。
 
 ---
 
@@ -8,7 +8,7 @@
 
 ### 1.1 核心定位：Code-Only-as-Policy（CoaP）
 CoaP 将城市社交导航拆解为**离线代码进化**与**在线纯代码闭环**两个解耦阶段：
-- **在线默认模式（`code-only`）**：**0 次 LLM/VLM 推理调用**，全部决策由 AST 沙箱编译的纯 Python 技能库（当前 `v16` 共 24 项技能）+ 多时域光滑轨迹簇规划 + 确定性安全护盾完成，单步纯控延迟约 **`8–12 ms`**，逻辑完全可审计、可热编辑、无幻觉抖动。
+- **在线默认模式（`code-only`）**：每步通过 AST 沙箱编译的 Python 技能、多时域光滑轨迹簇和确定性安全护盾完成控制，LLM/VLM 调用次数为 0。v36 的种子库包含 32 项技能。
 - **在线混合模式（`code+rare-vlm`）**：保持相同快回路，仅在低置信度模糊路口、未知静障或长期卡滞时以非阻塞异步线程触发极低频本地 VLM（`< 2%` 帧），且 VLM 仅输出结构化语义事实 `SemanticFact`（严禁直接输出底盘控制动作）。
 - **零真值泄漏原则**：由 [`CityNavPhysicalAdapter`](../nav_cap/adapters/citynav_adapter.py) 强制隔离仿真器内部状态，任何策略技能与规划器均无法访问行人真值坐标、信号灯真值相态、NavMesh 边界或 Web Studio 专用的 `district_map` 街区底图元数据。
 
@@ -39,7 +39,8 @@ CoaP 将城市社交导航拆解为**离线代码进化**与**在线纯代码闭
 | **2D LiDAR** | `lidar_valid`, `lidar_ranges`, `lidar_angle_min`, `lidar_angle_step`, `lidar_max_range`, `lidar_forward_offset` | `(361,) float32` | 仅原始距离值（`-120°..+120°`，量程 `35m`），无语义类别标签、受视线遮挡与雨雾丢点影响 | 360° 全知障碍/行人列表 |
 | **IMU** | `imu_valid`, `imu_ang_vel`, `imu_spec_force`, `imu_sample_time` | `(3,) float32` | 三轴角速度与比力测量（含域随机化偏置/延迟或 RTK 精确模式） | 无 |
 | **GPS / RTK** | `gps_valid`, `gps_pos`, `gps_sample_time`, `gps_exact`, `gps_heading`, `gps_speed` | `(3,) float32`, `bool`, `float?` | 支持高精度 RTK（`exact=True`，20 Hz 零延迟）或带城市峡谷多径噪声与遮挡丢星的普通 GPS | 外部目标位置 |
-| **相机与深度** | `rgb`, `depth`, `rgb_fov_deg` | `(H,W,3) uint8`, `(144,256) float32`, `86°` | UE5（合成 `city-ue` 与原生 `city-native` 均支持）同步前视 RGB 与米制 Depth；无渲染模式下为 `None` | 语义分割真值、3D 框真值、红绿灯相态真值 |
+| **相机与深度** | `rgb`, `depth`, `rgb_fov_deg` | `(H,W,3) uint8`, `(H_d,W_d) float32`, `float` | CityNav 支持同步前视 RGB 与 `144×256` 米制深度。ABotN 适配器将前视 RGB-D 交给决策核心，并用多视角观测更新在线地图。CityNav 无渲染模式下图像为 `None` | 语义分割真值、3D 框真值、红绿灯相态真值 |
+| **在线建图摘要** | `online_astar_active`, `online_subgoal_left_rad`, `online_corridor_clear_m`, `online_detour_ratio`, `online_corner_bend_rad`, `online_loop_detected` 等 | `bool / float` | ABotN 适配器从在线地图生成局部子目标、净空、路口形状与重访状态 | 官方占据图、高度图、参考路径 |
 
 > **Web 街区小地图隔离说明**：仿真器 `reset` 返回的 `districtMap`（建筑/道路/人行道/斑马线多边形）在适配器入口即被 `pop()` 存入 `adapter.district_map` 仅供前端 Canvas 渲染，**绝不写入 `RawSensorBundle`**。
 
@@ -84,6 +85,8 @@ Layer 4 输出最终控制指令 [`ActionCommand`](../nav_cap/types.py)：
 
 ## 3. 四层端到端架构与单步决策闭环
 
+下图以 CityNav 的传感器与控制接口为例。ABotN 的观测、路线和航点接口见第 4.6 节。
+
 ```mermaid
 flowchart TB
   OBS["输入: RawSensorBundle<br/>2D LiDAR (-120°~+120°) · IMU · GPS/RTK · Route/Guidance · 可选 RGB + Metric Depth"] --> L1
@@ -100,7 +103,7 @@ flowchart TB
 
   L1 -->|"WorldState"| L2
 
-  subgraph L2["Layer 2 · AST 沙箱与 24 技能分层叠加决策 (nav_cap/skills & harness)"]
+  subgraph L2["Layer 2 · AST 沙箱与分层技能决策 (nav_cap/skills & harness)"]
     direction TB
     CTX["SkillApiContext (9 只读观测原语 + 唯一写出口 set_field_params)"]
     ROUTE["按 priority 升序依次执行全部启用技能 (AstSandbox < 10ms/skill)<br/>10~18 巡航/限速/自然探索 -> 20~28 走廊/路缘/斑马线 -> 32~44 天气/弯道/远视缺口/占道<br/>-> 56~76 社交/贴肩/群组/骑行者 -> 82~90 施工/交规 -> 95~100 防振荡与安全脱困"]
@@ -183,9 +186,15 @@ flowchart TB
   - **时间+里程锁存与路缘停牌状态机**：对临近路缘即将滑出相机顶部视野的红灯（3s）与停牌（6s）按自车里程递减锁存；无灯斑马线临近路缘（`0.3–1.35m`）自动执行“一停二看”；停牌必须在 `< 1.32m` 路缘框内以 `|v| < 0.10 m/s` 停稳 `>= 0.70s` 方可放行（`stop_sign_cleared=True`）；同时累积过街持续时间 `in_crosswalk_s` 防逗留。
 - **L3（仅 `code+rare-vlm` 启用）**：在冷却 `3.5s` 外遇到低置信度路口（`conf < 0.65`）、静障卡滞（`> 1.2s`）或长期卡滞（`>= 4.0s`）时，异步调用本地 vLLM 返回 `SemanticFact`（有效期 `2.5–6.0s`）。
 
+### 4.6 ABotN 在线语义地图与航点接口
+
+[`CoapAbotnAgent`](../abotn_bench/agents/coap_agent.py) 将三视角米制深度和里程计融合到 [`OnlineSemanticMap`](../nav_cap/perception/online_semantic_map.py) 的占据栅格中。室外将 Mapillary Vistas 语义投影到 0.25 m 栅格，以近距白漆证据校验斑马线，优先沿人行道行走，并用路口拓扑与路缘代价约束过街。室内通过墙距代价和窄门净空调整生成 A\* 路径。
+
+适配器将 A\* 路径、局部语义摘要、前视 RGB-D 和由深度重建的 LiDAR 扫描送入 `RawSensorBundle`。控制核心执行技能和安全检查后，适配器结合候选轨迹与近场净空输出评测器要求的 `[right, forward]` 航点。策略的地图由传感器在线构建，官方占据图、高度图和参考路径用于独立评测。 [ABotN 评测协议](abotn_bench.md#3-官方评测协议与关键工程对齐要点)
+
 ---
 
-## 5. Layer 2：AST 安全沙箱与 CoaP `v16` 24 技能决策逻辑
+## 5. Layer 2：AST 安全沙箱与 CoaP v36 技能决策
 
 ### 5.1 零信任 AST 沙箱（[`sandbox.py`](../nav_cap/harness/sandbox.py)）
 每段技能代码在注册/热加载时均须通过 `AstSandbox.validate_source` 静态审查与受限命名空间编译：
@@ -201,7 +210,9 @@ flowchart TB
   - **缓冲与走廊取宽**：`social_radius = max(p.social_radius, ...)`、`corridor_slack_m = max(p.corridor_slack_m, ...)`、`k_repulse = max(p.k_repulse, ...)`；
   - **横向偏置与停车标记由高优先级覆盖**：保证“交规 > 施工/危险 > 骑行者/群组/贴肩/近距礼让 > 占道/弯道/天气 > 粗略走廊与视觉路缘 > 基础巡航限速”的严格决策层级。
 
-### 5.3 CoaP `v16` 全部 24 项技能完整规格（[`seed_skills.py`](../nav_cap/skills/seed_skills.py) / [`skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)）
+### 5.3 CityNav 基础技能
+
+下表记录 v16 阶段的 24 项基础技能及当时的阈值。v36 的具体技能参数见 [`seed_skills.py`](../nav_cap/skills/seed_skills.py)。
 
 | 优先级 | 技能名 | 领域 | 触发条件（纯传感器） | 核心决策与参数调制逻辑 |
 | :---: | :--- | :---: | :--- | :--- |
@@ -229,6 +240,23 @@ flowchart TB
 | **90** | `CrosswalkRuleSkill` | 交规 | 红/黄灯/护学、未清停牌、横向来车或处于斑马线 | 硬守红灯/停牌/横穿车流间隙；已放行斑马线干脆通过防 `crosswalk-linger` |
 | **95** | `AntiOscillationBreakoutSkill` | 脱困 | `oscillation_score ≥ 0.42`、`reversal ≥ 3`、`revisit_heat ≥ 0.55` 或滞停 `≥1.75s` 且前方 `1.95m` 内无人类 | **治愈前后往复**：大幅抬高合法集温度（`0.42–0.78`）、禁忌权重（`3.0`）、远视倍率（`1.90`）与承诺窗（`2.4s`），沿非车行道深缺口果断破振 |
 | **100** | `SmartSafeRecoverySkill` | 脱困 | 非交规等待、`stuck ≥ 2.2s` 且前方无移动行人/车 | 协同 `taboo_weight=3.2`、`exploration_temp=0.62`、`horizon_scale=1.85` 宽绕行；无近人且前距 `<1.15m` 才触发单次闭环短倒车 |
+
+### 5.4 v36 在线建图与拓扑技能
+
+v36 的 32 项种子技能包含上述 24 项基础技能和以下 8 项扩展。技能按当前观测与地图摘要触发。
+
+| 优先级 | 技能 | 作用 |
+| :---: | :--- | :--- |
+| 25 | `OnlineSemanticAStarSkill` | 根据 A\* 子目标和走廊净空调整限速、前瞻及跟踪强度。 |
+| 29 | `SemanticSurfaceGuardSkill` | 根据室外地面语义降低车速，或向净空充足的可步行侧偏移。 |
+| 30 | `CrosswalkIntersectionTopologySkill` | 沿已验证的斑马线和外侧人行道通行，收紧路口走廊并关闭随机探索。 |
+| 31 | `CrosswalkCornerAlignmentSkill` | 在路口急弯处降低车速，缩短前瞻并收窄跟踪走廊，减少切角。 |
+| 33 | `AntiLoopTopologicalSkill` | 检测到室外重访循环或过长绕行时，提高重访代价并延长对当前分支的承诺。 |
+| 46 | `IndoorDoorwayPrecisionSkill` | 在窄门和家具间收窄走廊、居中通过。 |
+| 47 | `IndoorTerminalPrecisionSkill` | 控制室内终点的精准接近与窄走廊跟踪。 |
+| 96 | `OnlineDeadEndEscapeSkill` | 在卡角或反复重访时，沿在线 A\* 提供的绕行路径脱困。 |
+
+[`SkillRegistry`](../nav_cap/skills/registry.py) 优先加载仓库中的 [v36 注册表](../nav_cap/skills/evolved/skill_registry.json)，其中包含全部 32 项技能。注册表缺失时也会用 v36 的种子库初始化。
 
 ---
 
@@ -292,7 +320,7 @@ flowchart LR
   FOR --> ARC["LLMArchitect / 工程师修订<br/>生成或优化纯 Python 技能源码"]
   ARC --> SBX["AstSandbox 静态 AST + 计时验证"]
   SBX --> GATE["多轮验证集指标门控<br/>(Success · 碰撞 · 超时 · 违规 · 实景复测)"]
-  GATE -->|"通过晋升"| REG["nav_cap/skills/evolved/skill_registry.json (v16 · 24 技能)"]
+  GATE -->|"通过晋升"| REG["nav_cap/skills/evolved/skill_registry.json"]
   REG --> WEB["Web Studio 热加载 + 回归测试"]
 ```
 
@@ -308,8 +336,9 @@ flowchart LR
 - [`nav_cap/adapters/citynav_adapter.py`](../nav_cap/adapters/citynav_adapter.py)：零真值泄漏物理传感器适配层（同步对接 UE5 `city-ue` / CARLA `city-native`，隔离 `district_map`）
 - [`nav_cap/perception/`](../nav_cap/perception/)：
   - [`pipeline.py`](../nav_cap/perception/pipeline.py) · [`state_estimator.py`](../nav_cap/perception/state_estimator.py) · [`local_manifold.py`](../nav_cap/perception/local_manifold.py)
-  - [`open_vocab_vision.py`](../nav_cap/perception/open_vocab_vision.py) · [`dynamic_tracker.py`](../nav_cap/perception/dynamic_tracker.py) · [`traffic_semantic.py`](../nav_cap/perception/traffic_semantic.py) · [`rare_vlm_oracle.py`](../nav_cap/perception/rare_vlm_oracle.py)
-- [`nav_cap/skills/`](../nav_cap/skills/)：24 项 CoaP `v16` 纯代码技能 [`seed_skills.py`](../nav_cap/skills/seed_skills.py)、注册表 [`registry.py`](../nav_cap/skills/registry.py) 与版本化存储 [`evolved/skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)
+  - [`open_vocab_vision.py`](../nav_cap/perception/open_vocab_vision.py) · [`dynamic_tracker.py`](../nav_cap/perception/dynamic_tracker.py) · [`traffic_semantic.py`](../nav_cap/perception/traffic_semantic.py) · [`rare_vlm_oracle.py`](../nav_cap/perception/rare_vlm_oracle.py) · [`online_semantic_map.py`](../nav_cap/perception/online_semantic_map.py)
+- [`nav_cap/skills/`](../nav_cap/skills/)：CoaP v36 的 32 项种子技能 [`seed_skills.py`](../nav_cap/skills/seed_skills.py)、注册表 [`registry.py`](../nav_cap/skills/registry.py) 与版本化存储 [`evolved/skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)
+- [`abotn_bench/agents/coap_agent.py`](../abotn_bench/agents/coap_agent.py) 将 ABotN 观测接入共用策略，并输出评测航点。
 - [`nav_cap/harness/`](../nav_cap/harness/)：主策略引擎 [`policy_engine.py`](../nav_cap/harness/policy_engine.py)、受控 API [`api_primitives.py`](../nav_cap/harness/api_primitives.py)、AST 沙箱 [`sandbox.py`](../nav_cap/harness/sandbox.py) 与独立安全护盾 [`safety_shield.py`](../nav_cap/harness/safety_shield.py)
 - [`nav_cap/field/`](../nav_cap/field/)：光滑轨迹簇主规划器 [`trajectory_lattice.py`](../nav_cap/field/trajectory_lattice.py)、兼容控制与 BEV 场采样 [`streamline_controller.py`](../nav_cap/field/streamline_controller.py)
 - [`nav_cap/evolution/`](../nav_cap/evolution/) & [`scripts/eval_coap_validation.py`](../scripts/eval_coap_validation.py)：离线失败取证、vLLM 技能进化与 64 核并行验证集评测

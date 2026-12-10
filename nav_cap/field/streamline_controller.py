@@ -25,8 +25,8 @@ class StreamlineController:
         self.lattice = SmoothTrajectoryLatticePlanner(cfg)
         self._last_streamline: list[tuple[float, float]] = []
 
-    def reset(self) -> None:
-        self.lattice.reset()
+    def reset(self, *, seed: int | None = None) -> None:
+        self.lattice.reset(seed=seed)
         self._last_streamline = []
 
     def evaluate_field(

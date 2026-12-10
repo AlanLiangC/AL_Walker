@@ -36,6 +36,8 @@ TRACK=""
 ROBOT="go2"
 TICKS=0
 MAX_STEPS=6000
+DEADLOCK_SECONDS=0
+COAP_CONFIG=""
 CLOCK_MODE="step-locked"
 SHIELD=0
 NO_EXACT_POSE=0
@@ -43,6 +45,8 @@ BACKEND="all"
 IDS=""
 LIMIT=0
 CPU_WORKERS=0
+RENDER_REPLICAS_PER_GPU=1
+RENDER_QUEUE=0
 VLM_MODEL=""
 VLM_TP="auto"
 VLM_MAX_LEN=8192
@@ -78,7 +82,11 @@ Optional:
   --ids CSV                Explicit comma-separated episode IDs
   --limit N                Evaluate only first N episodes (great for quick checks)
   --max-steps N            Max steps per episode (default: 6000)
-  --cpu-workers N          CPU worker count for headless methods (default: min(nproc, 64))
+  --cpu-workers N          CPU worker count for headless methods (default: available CPU quota)
+  --render-replicas-per-gpu N  Independent render servers per selected render GPU (default: 1)
+  --render-queue           Dynamically dispatch synthetic jobs for rendered CoaP methods
+  --deadlock-seconds N     Same optional no-motion cutoff for all methods (default: 0)
+  --coap-config FILE       Global YAML overrides for the CoaP methods in this run
   --vlm-model PATH|ALIAS   Local vLLM weight path or alias:
                              qwen2.5-vl-7b | qwen2.5-vl-32b | qwen2.5-vl-72b | qwen3.6-35b |
                              qwen3-vl-235b | gemma-3-27b | deepseek-v4-flash | qwen3-32b | glm-5
@@ -102,6 +110,8 @@ while [[ $# -gt 0 ]]; do
     --robot) ROBOT="$2"; shift 2 ;;
     --ticks) TICKS="$2"; shift 2 ;;
     --max-steps) MAX_STEPS="$2"; shift 2 ;;
+    --deadlock-seconds) DEADLOCK_SECONDS="$2"; shift 2 ;;
+    --coap-config) COAP_CONFIG="$2"; shift 2 ;;
     --clock-mode) CLOCK_MODE="$2"; shift 2 ;;
     --shield) SHIELD=1; shift ;;
     --no-exact-pose) NO_EXACT_POSE=1; shift ;;
@@ -109,6 +119,8 @@ while [[ $# -gt 0 ]]; do
     --ids) IDS="$2"; shift 2 ;;
     --limit) LIMIT="$2"; shift 2 ;;
     --cpu-workers) CPU_WORKERS="$2"; shift 2 ;;
+    --render-replicas-per-gpu) RENDER_REPLICAS_PER_GPU="$2"; shift 2 ;;
+    --render-queue) RENDER_QUEUE=1; shift ;;
     --vlm-model) VLM_MODEL="$2"; shift 2 ;;
     --vlm-tp) VLM_TP="$2"; shift 2 ;;
     --vlm-max-len) VLM_MAX_LEN="$2"; shift 2 ;;
@@ -125,6 +137,11 @@ done
 if [[ -z "$METHODS_RAW" ]]; then
   echo "[ERROR] --method is required." >&2
   usage
+  exit 1
+fi
+
+if [[ ! "$RENDER_REPLICAS_PER_GPU" =~ ^[1-9][0-9]*$ ]]; then
+  echo '[ERROR] --render-replicas-per-gpu must be a positive integer.' >&2
   exit 1
 fi
 
@@ -275,12 +292,19 @@ LOG_DIR="$OUT_DIR/_logs"
 mkdir -p "$OUT_DIR" "$LOG_DIR"
 
 source "$ROOT/tools/eden/env.sh"
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 HF_HUB_OFFLINE=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1 HF_HUB_OFFLINE=1
 export NO_PROXY="127.0.0.1,localhost,::1${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="127.0.0.1,localhost,::1${no_proxy:+,$no_proxy}"
-NPROC="$(nproc --all 2>/dev/null || nproc 2>/dev/null || echo 16)"
+NPROC="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null || echo 16)"
+if [[ -r /sys/fs/cgroup/cpu.max ]]; then
+  read -r quota period < /sys/fs/cgroup/cpu.max
+  if [[ "$quota" =~ ^[0-9]+$ && "$period" =~ ^[1-9][0-9]*$ ]]; then
+    budget=$(( (quota + period - 1) / period ))
+    (( budget < NPROC )) && NPROC="$budget"
+  fi
+fi
 if (( CPU_WORKERS <= 0 )); then
-  CPU_WORKERS=$(( NPROC > 64 ? 64 : NPROC ))
+  CPU_WORKERS="$NPROC"
 fi
 
 SPAWNED_PIDS=()
@@ -324,13 +348,18 @@ wait_http_ok() {
 
 start_render_servers() {
   local -n _gpus_ref=$1
+  local render_devices=()
+  local gpu replica
+  for ((replica=0; replica<RENDER_REPLICAS_PER_GPU; replica++)); do
+    for gpu in "${_gpus_ref[@]}"; do render_devices+=("$gpu"); done
+  done
   local base_port=18771
   local carla_base_port=24600
   RENDER_URLS_LIST=()
   local _pids=()
   local _logs=()
-  for idx in "${!_gpus_ref[@]}"; do
-    local g="${_gpus_ref[$idx]}"
+  for idx in "${!render_devices[@]}"; do
+    local g="${render_devices[$idx]}"
     local port=$((base_port + idx))
     local carla_port=$((carla_base_port + idx * 10))
     local ue_inst="bench_r${idx}_gpu${g}_p${port}"
@@ -544,6 +573,7 @@ for method in "${METHODS[@]}"; do
     --split "$SPLIT"
     --robot "$ROBOT"
     --max-steps "$MAX_STEPS"
+    --deadlock-seconds "$DEADLOCK_SECONDS"
     --clock-mode "$CLOCK_MODE"
     --backend "$BACKEND"
     --workers "$M_WORKERS"
@@ -553,6 +583,12 @@ for method in "${METHODS[@]}"; do
     --output "$M_OUT"
   )
   [[ -n "$TRACK" ]] && CMD+=(--track "$TRACK")
+  if [[ -n "$COAP_CONFIG" && ( "$method" == coap || "$method" == coap-headless || "$method" == coap-rare-vlm ) ]]; then
+    CMD+=(--coap-config "$COAP_CONFIG")
+  fi
+  if (( RENDER_QUEUE )) && [[ "$method" == coap || "$method" == coap-rare-vlm ]]; then
+    CMD+=(--render-queue)
+  fi
   (( TICKS > 0 )) && CMD+=(--ticks "$TICKS")
   (( SHIELD )) && CMD+=(--shield)
   (( NO_EXACT_POSE )) && CMD+=(--no-exact-pose)

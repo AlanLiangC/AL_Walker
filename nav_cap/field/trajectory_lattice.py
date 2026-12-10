@@ -37,11 +37,13 @@ class SmoothTrajectoryLatticePlanner:
         cfg = cfg or {}
         self.horizon_m = float(cfg.get("horizon_m", 2.4))
         self.n_samples = int(cfg.get("lattice_samples", 14))
+        self.stalled_route_realign = bool(cfg.get("stalled_route_realign", False))
+        self.route_realign_actor_clearance_m = max(2.6, float(cfg.get("route_realign_actor_clearance_m", 2.6)))
         self._fixed_seed = cfg.get("stochastic_seed", None)
         self.reset()
 
-    def reset(self) -> None:
-        self._rng = np.random.default_rng(self._fixed_seed)
+    def reset(self, *, seed: int | None = None) -> None:
+        self._rng = np.random.default_rng(self._fixed_seed if seed is None else seed)
         self._prev_kappa = 0.0
         self._prev_v_cmd = 0.0
         self._prev_turn_cmd = 0.0
@@ -64,8 +66,10 @@ class SmoothTrajectoryLatticePlanner:
         self._drift_goal_r: float = 0.0
         self._pivot_latch_sign: float = 0.0
         self._pivot_latch_until: float = -1.0
+        self._route_realign_sign = 0.0
+        self._route_rejoin_until = -1.0
         self._last_best_arc: list[tuple[float, float]] = []
-        self._last_candidate_arcs: list[dict[str, Any]] = []
+        self._last_candidate_arcs: list[tuple[bool, bool, list[tuple[float, float]]]] = []
 
     @staticmethod
     def _rear_clear_m(world: WorldState) -> float:
@@ -352,6 +356,7 @@ class SmoothTrajectoryLatticePlanner:
         if (
             self._escape_phase == "NONE"
             and not at_final_goal
+            and world.sim_time >= self._route_rejoin_until
             and (
                 params.reverse_escape
                 or params.mode_tag in ("ANTI_FREEZE_RECOVERY", "ANTI_OSCILLATION_BREAKOUT")
@@ -523,7 +528,8 @@ class SmoothTrajectoryLatticePlanner:
                 la_f = (wx_bp - ego.x) * fx + (wz_bp - ego.z) * fz
                 la_r_adj = (wx_bp - ego.x) * rx + (wz_bp - ego.z) * rz
                 lattice_shift_r = -bypass_lat
-        elif params.mode_tag in ("ANTI_FREEZE_RECOVERY", "ANTI_OSCILLATION_BREAKOUT"):
+        elif (world.sim_time >= self._route_rejoin_until
+              and params.mode_tag in ("ANTI_FREEZE_RECOVERY", "ANTI_OSCILLATION_BREAKOUT")):
             gap_l = float(world.road.best_gap_left_rad)
             gap_d = float(world.road.best_gap_depth_m)
             if world.road.long_clear_center_m < 2.6 and gap_d >= 3.0:
@@ -542,6 +548,45 @@ class SmoothTrajectoryLatticePlanner:
         # Pivot ONLY when truly reversed on an open route — NEVER blind-pivot back into a blocking wall
         # while rounding a building corner/planter (independent of which higher-priority skill overwrote mode_tag!)
         bearing_raw = math.atan2(la_r, la_f)
+        if self._route_realign_sign and abs(bearing_raw) < 0.38:
+            self._route_realign_sign = 0.0
+            self._escape_phase = "NONE"
+            self._escape_timer = 0.0
+            self._route_rejoin_until = world.sim_time + 3.0
+            self._prev_kappa = 0.0
+            self._prev_turn_cmd = 0.0
+            in_bypass = False
+            la_r_adj = la_r
+            lattice_shift_r = 0.0
+            bearing_la = bearing_raw
+        stalled_backward = (
+            ego.stuck_duration_s >= 6.0 and ego.net_progress_4s_m < 0.35
+            and abs(bearing_raw) > 1.85 and not at_final_goal and world.sim_time >= self._route_rejoin_until
+        )
+        needs_realign = self.stalled_route_realign and (self._route_realign_sign != 0.0 or stalled_backward)
+        if needs_realign:
+            # A forward LiDAR gap cannot fix a stalled robot pointing away from
+            # the route. Turn toward the active segment while still stationary.
+            clearance = np.hypot(obs_fr_all[:, 0], obs_fr_all[:, 1]) - obs_pad_all
+            clear_to_turn = (
+                world.raw_lidar_valid and (not len(clearance) or float(np.min(clearance)) > ego.robot_radius + 0.06)
+                and not any(
+                    a.dist_m < self.route_realign_actor_clearance_m and a.agent_type in ("PED", "BIKE", "VEH")
+                    for a in world.agents
+                )
+                and not params.stop_line_active and world.traffic.dist_to_stop_line_m > 2.5
+            )
+            if clear_to_turn:
+                if not self._route_realign_sign:
+                    self._route_realign_sign = math.copysign(1.0, bearing_raw)
+                direction = self._route_realign_sign if abs(bearing_raw) > 2.65 else math.copysign(1.0, bearing_raw)
+                target_turn = direction * min(0.64, abs(bearing_raw) * 0.85)
+                self._prev_turn_cmd += float(np.clip(target_turn - self._prev_turn_cmd, -2.2 * dt, 2.2 * dt))
+                self._prev_v_cmd = 0.0
+                self._last_best_arc = [(ego.x, ego.z)]
+                self._last_candidate_arcs = []
+                return ActionCommand(throttle=0.0, turn=self._prev_turn_cmd, brake=abs(ego.speed) >= 0.12), self._last_best_arc
+            self._route_realign_sign = 0.0
         detouring_wall = (
             in_bypass
             or is_coarse
@@ -698,13 +743,16 @@ class SmoothTrajectoryLatticePlanner:
         # Hard Traversable Corridor Constraint:
         # Honors mission_corridor_width_m & skill corridor_slack_m so coarse/waypoint-only corridors
         # let skills stay on real sidewalks while precise corridors still prevent wandering into roadways/canals!
+        rejoining_route = world.sim_time < self._route_rejoin_until
         blocked_center = (
             (pp_min_d < hard_clear + 0.12)
-            or (params.mode_tag in ("ANTI_FREEZE_RECOVERY", "SIDEWALK_CLUTTER_SLALOM", "WORK_ZONE_BYPASS"))
+            or (not rejoining_route and params.mode_tag in ("ANTI_FREEZE_RECOVERY", "SIDEWALK_CLUTTER_SLALOM", "WORK_ZONE_BYPASS"))
             or in_bypass
         )
         cur_abs_lat = abs(world.road.center_offset_m)
-        crawl_detour = in_bypass or (ego.stuck_duration_s >= 2.2) or (params.mode_tag == "ANTI_FREEZE_RECOVERY")
+        crawl_detour = not rejoining_route and (
+            in_bypass or ego.stuck_duration_s >= 2.2 or params.mode_tag == "ANTI_FREEZE_RECOVERY"
+        )
         water_near = bool(world.diagnostics.get("water_hazard_ahead"))
         mission_half_w = max(0.72, 0.5 * world.road.mission_corridor_width_m)
         if is_coarse and not water_near:
@@ -736,6 +784,7 @@ class SmoothTrajectoryLatticePlanner:
 
         grazing_mask = obs_d0 < hard_clear + 0.14 if len(obs_fr) > 0 else np.zeros(0, dtype=bool)
         min_d0 = float(np.min(obs_d0)) if len(obs_d0) > 0 else 6.0
+        ground_risk = world.ground_risk if is_coarse and not at_final_goal else None
 
         for ci, kap in enumerate(cand_kappas):
             af, ar = self._generate_arc_local(float(kap), horizon, n_pts)
@@ -812,6 +861,15 @@ class SmoothTrajectoryLatticePlanner:
 
             wx = ego.x + fx * af + rx * ar
             wz = ego.z + fz * af + rz * ar
+            if ground_risk is not None:
+                # A material edge can be clear in LiDAR. Score the arc and
+                # its immediate continuation against the observed ground.
+                end_yaw = ego.yaw + float(kap) * horizon
+                footprint = ground_risk.sample(
+                    np.append(wx, wx[-1] + 0.65 * math.sin(end_yaw)),
+                    np.append(wz, wz[-1] - 0.65 * math.cos(end_yaw)),
+                )
+                cost += 18.0 * float(np.max(footprint)) + 12.0 * float(np.mean(footprint))
 
             # Long-horizon 2-stage continuation foresight (+1.6m and +3.2m beyond arc end in rolling SDF!)
             # Eliminates short-sighted walking straight into dead-end alcoves/planters/corners!
@@ -917,11 +975,7 @@ class SmoothTrajectoryLatticePlanner:
 
         step_vis = max(1, len(arc_records) // 10)
         self._last_candidate_arcs = [
-            {
-                "feasible": bool(rec["feasible"]),
-                "selected": bool(i == best_idx),
-                "pts": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in rec["pts"][::2]],
-            }
+            (bool(rec["feasible"]), bool(i == best_idx), rec["pts"])
             for i, rec in enumerate(arc_records)
             if (i % step_vis == 0) or (i == best_idx)
         ]
@@ -1015,4 +1069,11 @@ class SmoothTrajectoryLatticePlanner:
 
     @property
     def last_candidate_arcs(self) -> list[dict[str, Any]]:
-        return self._last_candidate_arcs
+        return [
+            {
+                "feasible": feasible,
+                "selected": selected,
+                "pts": [[round(float(x), 2), round(float(z), 2)] for x, z in points[::2]],
+            }
+            for feasible, selected, points in self._last_candidate_arcs
+        ]

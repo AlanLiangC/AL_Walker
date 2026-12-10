@@ -1112,7 +1112,7 @@ $("sel-scene").onchange = populateTasks;
 $("sel-method").onchange = onMethodChange;
 
 /* Tab 2: Paper Alignment Leaderboard & Batch Eval */
-function fmtVal(v) { return (v == null || Number.isNaN(v)) ? "—" : Number(v).toFixed(1); }
+function fmtVal(v, digits = 1) { return (v == null || Number.isNaN(v)) ? "—" : Number(v).toFixed(digits); }
 function fmtDelta(d) {
   if (d == null) return "";
   const cls = Math.abs(d) <= 6 ? "ok" : "mid";
@@ -1177,14 +1177,17 @@ function renderSplitTable(split, tblId, paperRows, reproAll) {
   for (const [mid, rep] of Object.entries(bestByMethod)) {
     if (seen.has(mid)) continue;
     const rr = rep.reproduced;
-    const cls = mid === "coap" ? "ours" : "repro";
-    const tag = mid === "coap" ? `<span class="pill emerald">Ours</span>` : `<span class="pill violet">扩展</span>`;
+    const ours = mid === "coap";
+    const name = ours && /^CoaP v\d+$/.test(rep.version) ? rep.version : mid;
+    const cls = ours ? "ours" : "repro";
+    const tag = ours ? `<span class="pill emerald">Ours</span>` : `<span class="pill violet">扩展</span>`;
+    const metric = value => fmtVal(value, ours ? 2 : 1);
     if (split === "outdoor") {
-      body += `<tr class="${cls}"><td>${mid} ${tag}</td><td>${rr.count}</td><td><b>${fmtVal(rr.sr_all)}</b></td><td>${fmtVal(rr.sr_l)}</td><td>${fmtVal(rr.sr_m)}</td><td>${fmtVal(rr.sr_h)}</td><td><b>${fmtVal(rr.spl_all)}</b></td><td>—</td></tr>`;
+      body += `<tr class="${cls}"><td>${name} ${tag}</td><td>${rr.count}</td><td><b>${metric(rr.sr_all)}</b></td><td>${metric(rr.sr_l)}</td><td>${metric(rr.sr_m)}</td><td>${metric(rr.sr_h)}</td><td><b>${metric(rr.spl_all)}</b></td><td>—</td></tr>`;
     } else if (split === "indoor") {
-      body += `<tr class="${cls}"><td>${mid} ${tag}</td><td>${rr.count}</td><td><b>${fmtVal(rr.sr_all)}</b></td><td>${fmtVal(rr.sr_l)}</td><td>${fmtVal(rr.sr_h)}</td><td><b>${fmtVal(rr.spl_all)}</b></td><td>—</td></tr>`;
+      body += `<tr class="${cls}"><td>${name} ${tag}</td><td>${rr.count}</td><td><b>${metric(rr.sr_all)}</b></td><td>${metric(rr.sr_l)}</td><td>${metric(rr.sr_h)}</td><td><b>${metric(rr.spl_all)}</b></td><td>—</td></tr>`;
     } else {
-      body += `<tr class="${cls}"><td>${mid} ${tag}</td><td>${rr.count}</td><td><b>${fmtVal(rr.sr_all)}</b></td><td><b>${fmtVal(rr.spl_all)}</b></td><td>—</td></tr>`;
+      body += `<tr class="${cls}"><td>${name} ${tag}</td><td>${rr.count}</td><td><b>${metric(rr.sr_all)}</b></td><td><b>${metric(rr.spl_all)}</b></td><td>—</td></tr>`;
     }
   }
   tbl.innerHTML = `<thead>${head}</thead><tbody>${body}</tbody>`;

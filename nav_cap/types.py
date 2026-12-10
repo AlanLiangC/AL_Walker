@@ -13,6 +13,7 @@ Coordinate convention (matching CityNav src/math.mjs):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any, Literal
 import numpy as np
 
@@ -327,6 +328,29 @@ class ActionCommand:
         )
 
 
+@dataclass(slots=True)
+class GroundRiskMap:
+    """Ground costs in the camera capture frame, indexed by forward then right."""
+
+    costs: np.ndarray
+    x: float
+    z: float
+    yaw: float
+    resolution_m: float
+    left_edge_m: float
+
+    def sample(self, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+        sine, cosine = math.sin(self.yaw), math.cos(self.yaw)
+        dx, dz = x - self.x, z - self.z
+        rows = np.floor((dx * sine - dz * cosine) / self.resolution_m).astype(int)
+        cols = np.floor((dx * cosine + dz * sine - self.left_edge_m) / self.resolution_m).astype(int)
+        height, width = self.costs.shape
+        valid = (rows >= 0) & (rows < height) & (cols >= 0) & (cols < width)
+        sampled = np.zeros_like(x, dtype=np.float32)
+        sampled[valid] = self.costs[rows[valid], cols[valid]]
+        return sampled
+
+
 @dataclass
 class WorldState:
     """Unified physical-world state reconstructed strictly from raw sensors."""
@@ -361,3 +385,4 @@ class WorldState:
     # Rolling spatial taboo anchors [(wx, wz, strength), ...] where oscillation/dead-end stops occurred
     taboo_points: list[tuple[float, float, float]] = field(default_factory=list)
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    ground_risk: GroundRiskMap | None = None

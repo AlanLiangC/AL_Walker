@@ -122,6 +122,7 @@ class LocalManifoldSkill:
         self.static_decay = float(cfg.get("static_decay", 0.92))
         self.static_hit_inc = float(cfg.get("static_hit_inc", 0.35))
         self.static_free_dec = float(cfg.get("static_free_dec", 0.14))
+        self.prefer_public_landmark_route = bool(cfg.get("prefer_public_landmark_route", False))
         self.reset()
 
     def reset(self) -> None:
@@ -488,7 +489,11 @@ class LocalManifoldSkill:
         return False, 99.0
 
     def update(self, ego: EgoState, obs: RawSensorBundle) -> tuple[RoadGeometry, NavGoal, np.ndarray]:
-        manifold = self._ensure_manifold(obs.route, obs.checkpoints)
+        route = obs.route
+        if self.prefer_public_landmark_route and obs.guidance_level == "coarse" and len(obs.macro_waypoints) >= 2:
+            # Published landmarks anchor the coarse map ribbon to the sidewalk.
+            route = obs.macro_waypoints
+        manifold = self._ensure_manifold(route, obs.checkpoints)
         self._update_sdf(ego, obs)
 
         # Restrict projection search window to active checkpoint leg so looping/crossing routes never jump
@@ -579,8 +584,8 @@ class LocalManifoldSkill:
         guidance_lvl = str(getattr(obs, "guidance_level", "precise") or "precise")
         reach_r = 0.32 if eval_track == "track-c" else min(2.6, mission_cw * 0.34)
         pass_r = 1.80 if eval_track == "track-c" else min(7.5, mission_cw * 0.85)
-        seg_end_x = float(obs.route[-1, 0])
-        seg_end_z = float(obs.route[-1, 1])
+        seg_end_x = float(route[-1, 0])
+        seg_end_z = float(route[-1, 1])
         seg_rem = 99.0
         if len(self._raw_route) >= 2:
             while self._active_wp_idx < len(self._raw_route) - 1:
@@ -604,7 +609,7 @@ class LocalManifoldSkill:
         # Track legal macro corner waypoints (used by Track A/B fair Point-Goal & CoaP U-corridor!)
         obs_macro = getattr(obs, "macro_waypoints", None)
         if obs_macro is None or len(obs_macro) < 2:
-            obs_macro = obs.route
+            obs_macro = route
         obs_macro = np.asarray(obs_macro, dtype=np.float32).reshape(-1, 2)
         if len(self._macro_wps) != len(obs_macro) or (
             len(obs_macro) > 0 and float(np.max(np.abs(self._macro_wps - obs_macro))) > 0.05
@@ -699,7 +704,7 @@ class LocalManifoldSkill:
             gx, gz = float(obs.checkpoints[obs.next_checkpoint, 0]), float(obs.checkpoints[obs.next_checkpoint, 1])
             mode = "CHECKPOINT"
         else:
-            gx, gz = float(obs.route[-1, 0]), float(obs.route[-1, 1])
+            gx, gz = float(route[-1, 0]), float(route[-1, 1])
             mode = "POINT"
         dist_goal = math.hypot(gx - ego.x, gz - ego.z)
         remaining_m = max(0.0, total_len - s_now)

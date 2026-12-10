@@ -20,6 +20,7 @@ from PIL import Image
 import requests
 
 from nav_cap.types import ROBOT_SPECS, RawSensorBundle
+from services.eden.photo_packet import MEDIA_TYPE, unpack_frame
 
 
 DEFAULT_SENSOR_SUITE: list[dict[str, Any]] = [
@@ -279,6 +280,7 @@ class CityNavPhysicalAdapter:
             resp = self._http.post(
                 f"{self.endpoint}/eden/photo/frame",
                 json=photo_payload,
+                headers={"Accept": MEDIA_TYPE} if use_native else None,
                 timeout=900,
             )
             resp.raise_for_status()
@@ -287,21 +289,27 @@ class CityNavPhysicalAdapter:
                 or resp.headers.get("X-CityNav-Tick") != str(result["info"]["simTick"])
             ):
                 raise RuntimeError("Rendered observation tick mismatch")
-            self._last_rgb_jpeg = (
-                resp.content if "jpeg" in (resp.headers.get("Content-Type") or "").lower() else None
-            )
-            arr = np.frombuffer(resp.content, dtype=np.uint8)
+            image = resp.content
+            content_type = resp.headers.get("Content-Type", "").split(";", 1)[0]
+            native = None
+            if content_type == MEDIA_TYPE:
+                image, content_type, native, depth_bytes = unpack_frame(image)
+                if self._has_depth:
+                    depth = np.frombuffer(depth_bytes, dtype="<f4").reshape(native["height"], native["width"])
+            self._last_rgb_jpeg = image if content_type == "image/jpeg" else None
+            arr = np.frombuffer(image, dtype=np.uint8)
             bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if bgr is not None:
                 rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             else:
-                rgb = np.asarray(Image.open(BytesIO(resp.content)).convert("RGB"), dtype=np.uint8)
+                rgb = np.asarray(Image.open(BytesIO(image)).convert("RGB"), dtype=np.uint8)
             self._last_rgb = rgb
 
-            if use_native and resp.headers.get("X-CityNav-Native-Sensors") == "1":
+            if native is None and use_native and resp.headers.get("X-CityNav-Native-Sensors") == "1":
                 sresp = self._http.get(f"{self.endpoint}/eden/photo/sensors/{key}", timeout=30)
                 sresp.raise_for_status()
                 native = sresp.json()
+            if native is not None:
                 if native.get("sampleTick") != result["info"]["simTick"]:
                     raise RuntimeError("Native sensor sampleTick does not match RGB tick")
                 if "lidar" in native and native["lidar"] is not None:
@@ -413,7 +421,7 @@ class CityNavPhysicalAdapter:
         self._stream = str(uuid.uuid4())
         self._last_rgb = None
         self._last_rgb_jpeg = None
-        result = self._rpc("reset", config=cfg)
+        result = self._rpc("reset", config=cfg, includeVisual=bool(self.endpoint))
         self.district_map = result["info"].pop("districtMap", None)
         self._prepare_public_map_base()
         bundle = self._build_bundle(result)
@@ -434,7 +442,7 @@ class CityNavPhysicalAdapter:
             "brake": bool(brake),
         }
         step_ticks = self.ticks if ticks is None else max(1, int(ticks))
-        result = self._rpc("step", action=action, ticks=step_ticks)
+        result = self._rpc("step", action=action, ticks=step_ticks, includeVisual=bool(self.endpoint and render))
         bundle = self._build_bundle(result, render=render)
         return (
             bundle,

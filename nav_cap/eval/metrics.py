@@ -2,9 +2,27 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import math
 from typing import Any
 
 import numpy as np
+
+
+@dataclass
+class MovementWatchdog:
+    """Optional common episode cutoff used for accelerated validation."""
+
+    seconds: float
+    anchor: tuple[float, float] | None = None
+    anchor_time: float = 0.0
+
+    def expired(self, position: tuple[float, float], sim_time: float) -> bool:
+        if self.seconds <= 0:
+            return False
+        if self.anchor is None or math.dist(position, self.anchor) >= 0.50:
+            self.anchor = position
+            self.anchor_time = sim_time
+        return sim_time - self.anchor_time >= self.seconds
 
 
 @dataclass

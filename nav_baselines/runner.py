@@ -17,7 +17,7 @@ from nav_baselines.classic import ROOT, DynamicWindow, ModelPredictivePathIntegr
 from nav_baselines.pointgoal import POINT_GOAL_MODELS, PointGoalNavigation, checkpoint_path
 from nav_baselines.xnavdp import EMBODIMENTS, NAVDP_CHECKPOINT, NAVDP_FPS, XNavDP
 from nav_cap.adapters.citynav_adapter import DEFAULT_SENSOR_SUITE, CityNavPhysicalAdapter
-from nav_cap.eval.metrics import EpisodeResult, aggregate_results
+from nav_cap.eval.metrics import EpisodeResult, MovementWatchdog, aggregate_results
 from nav_cap.harness.policy_engine import load_config
 from nav_cap.harness.safety_shield import SafetyShield
 from nav_cap.perception.pipeline import PerceptionPipeline
@@ -140,10 +140,8 @@ def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy
     need_native_sensors = bool(args.shield or (args.policy not in RGB_ONLY_POLICIES))
     clock_mode = getattr(args, "clock_mode", "step-locked")
     sample_period = _policy_sample_period(args.policy, getattr(args, "vlm_interval", 0.8))
-    deadlock_s = float(getattr(args, "deadlock_s", 45.0))
+    watchdog = MovementWatchdog(float(getattr(args, "deadlock_s", 45.0)))
     deadlock_reason = ""
-    anchor_xy: tuple[float, float] | None = None
-    anchor_t = 0.0
     times_ms = []
     delay_ticks_total = 0
     path_length = 0.0
@@ -221,10 +219,7 @@ def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy
             if prev_xy is not None:
                 path_length += float(np.hypot(xy[0] - prev_xy[0], xy[1] - prev_xy[1]))
             prev_xy = xy
-            if anchor_xy is None or float(np.hypot(xy[0] - anchor_xy[0], xy[1] - anchor_xy[1])) >= 0.50:
-                anchor_xy = xy
-                anchor_t = obs.sim_time
-            elif deadlock_s > 0.0 and (obs.sim_time - anchor_t) >= deadlock_s:
+            if watchdog.expired(xy, world.sim_time):
                 deadlock_reason = "deadlock-timeout"
                 done = True
                 break
@@ -272,6 +267,9 @@ def run_episode(args, episode, seed, directory, *, preloaded_policy=None, policy
         if decisions:
             write_json(directory / "decisions.json", decisions)
 
+    length = float(info.get("referenceLengthM", length))
+    last_rem_m = float(info.get("referenceRemainingM", last_rem_m))
+    path_length = float(info.get("distanceTraveledM", path_length))
     events = info["events"]
     social = info.get("social", {})
     critical = sum(bool(event["critical"]) for event in events)

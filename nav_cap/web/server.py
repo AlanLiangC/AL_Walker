@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from nav_cap import COAP_NAME, COAP_VERSION
 from nav_cap.adapters.citynav_adapter import CityNavPhysicalAdapter, DEFAULT_SENSOR_SUITE
 from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
 from nav_cap.harness.sandbox import SandboxError
@@ -626,6 +627,8 @@ class CoaPWebServer:
 
     async def handle_status(self, request: web.Request) -> web.Response:
         status = await asyncio.to_thread(self._probe_services)
+        status["coap_name"] = COAP_NAME
+        status["coap_version"] = COAP_VERSION
         evo_path = ROOT / ".eden" / "results" / "nav_cap" / "evolution" / "evolution_report.json"
         evo = json.loads(evo_path.read_text(encoding="utf-8")) if evo_path.exists() else None
         status["evolution_report"] = evo

@@ -1,6 +1,6 @@
 # CityNav v5 城市社交导航仿真器与评测基准设计（测试集 500 · 总计 2,800）
 
-> 版本：`citynav-urban-v5-understanding`（`urban-district-v4` / `citynav-social-v3` / `citynav-extreme-v2`）
+> 基准版本：`citynav-urban-v5-understanding`（`urban-district-v4` / `citynav-social-v3` / `citynav-extreme-v2`）。CoaP 策略版本为 [v36](coap_architecture.md)。
 
 本版本围绕**真实城市机器人导航训练与验证**的核心目标，重点解决传统导航仿真器“导航折线过度精确、路径过于干净、无视觉盲跟模型也能拿高分”的痛点，系统性重构了引导真实度、静态/动态占道复杂度、布局/风格/规则覆盖度与 **2,000 训练 / 300 验证 / 500 测试** 零泄漏基准集。
 

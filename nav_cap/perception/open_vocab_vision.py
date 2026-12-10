@@ -123,7 +123,9 @@ def _map_label(raw_label: str) -> tuple[str, float]:
     return "OTHER", 0.35
 
 
-def _classify_traffic_light_roi(rgb: np.ndarray, x1: float, y1: float, x2: float, y2: float) -> str:
+def _classify_traffic_light_roi(
+    rgb: np.ndarray, x1: float, y1: float, x2: float, y2: float, *, require_bright_amber: bool = False,
+) -> str:
     """Classify RED / YELLOW / GREEN bulb strictly inside the detected traffic-light bbox."""
     h, w = rgb.shape[:2]
     ix1 = max(0, int(round(x1)))
@@ -140,6 +142,12 @@ def _classify_traffic_light_roi(rgb: np.ndarray, x1: float, y1: float, x2: float
     r_cnt = int(np.sum(red_m))
     y_cnt = int(np.sum(yel_m))
     g_cnt = int(np.sum(grn_m))
+    if require_bright_amber and y_cnt:
+        # Broad yellow housings can contain more saturated pixels than the lit
+        # red or green lens. Require a bright core before voting for amber.
+        bright_amber = int(np.count_nonzero(yel_m & (hsv[:, :, 2] >= 190)))
+        if bright_amber < max(4, 0.25 * y_cnt):
+            y_cnt = 0
     best = max(r_cnt, y_cnt, g_cnt)
     if best < 4:
         return "UNKNOWN"
@@ -167,6 +175,20 @@ def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, flo
     return inter / (area_a + area_b - inter)
 
 
+def _is_amber_housing(amber: VisualDetection, lens: VisualDetection) -> bool:
+    if (
+        lens.category != "TRAFFIC_LIGHT" or lens.light_color not in ("RED", "GREEN")
+        or lens.score < 0.34 or amber.dist_m >= 28.0 or lens.dist_m >= 28.0
+        or abs(amber.rel_forward - lens.rel_forward) > 0.45 or abs(amber.rel_left - lens.rel_left) > 0.45
+    ):
+        return False
+    ax1, ay1, ax2, ay2 = amber.bbox_norm
+    bx1, by1, bx2, by2 = lens.bbox_norm
+    overlap_y = min(ay2, by2) - max(ay1, by1)
+    gap_x = max(ax1, bx1) - min(ax2, bx2)
+    return overlap_y >= 0.5 * min(ay2 - ay1, by2 - by1) and gap_x <= 0.2 * min(ax2 - ax1, bx2 - bx1)
+
+
 class OpenVocabVisionSkill:
     """Zero-shot open-vocabulary RGB+Depth perception skill powered by Grounding-DINO-tiny.
 
@@ -187,6 +209,7 @@ class OpenVocabVisionSkill:
         self.box_threshold = float(cfg.get("box_threshold", 0.30))
         self.text_threshold = float(cfg.get("text_threshold", 0.25))
         self.stride = max(1, int(cfg.get("stride", 3)))
+        self.require_bright_amber = bool(cfg.get("require_bright_amber", False))
         pref_env = os.environ.get("COAP_VISION_GPU")
         self.preferred_gpu = int(pref_env) if pref_env and pref_env.isdigit() else cfg.get("gpu", None)
         self._lock = threading.Lock()
@@ -343,7 +366,9 @@ class OpenVocabVisionSkill:
 
             light_col = "UNKNOWN"
             if cat == "TRAFFIC_LIGHT":
-                light_col = _classify_traffic_light_roi(rgb, x1, y1, x2, y2)
+                light_col = _classify_traffic_light_roi(
+                    rgb, x1, y1, x2, y2, require_bright_amber=self.require_bright_amber,
+                )
 
             candidates.append(
                 VisualDetection(
@@ -364,6 +389,11 @@ class OpenVocabVisionSkill:
         candidates.sort(key=lambda d: d.score, reverse=True)
         kept: list[VisualDetection] = []
         for cand in candidates:
+            if (
+                self.require_bright_amber and cand.light_color == "YELLOW"
+                and any(_is_amber_housing(cand, lens) for lens in candidates)
+            ):
+                continue
             if any(k.category == cand.category and _iou(k.bbox_norm, cand.bbox_norm) > 0.48 for k in kept):
                 continue
             kept.append(cand)
@@ -423,6 +453,7 @@ class OpenVocabVisionSkill:
                     depth=obs.depth.copy() if obs.depth is not None else None,
                     lidar_pack=lidar_pack,
                     rgb_fov_deg=float(obs.rgb_fov_deg),
+                    require_bright_amber=self.require_bright_amber,
                 )
             return self._reproject_cached(ego)
 
@@ -524,7 +555,8 @@ def _gdino_process_main(
             break
         if msg is None:
             break
-        gen, ego_tuple, rgb, depth, lidar_pack, rgb_fov_deg = msg
+        gen, ego_tuple, rgb, depth, lidar_pack, rgb_fov_deg, require_bright_amber = msg
+        skill.require_bright_amber = require_bright_amber
         ex, ez, ey, eyaw, espd, eyr = ego_tuple
         ego = EgoState(x=ex, z=ez, y=ey, yaw=eyaw, speed=espd, yaw_rate=eyr)
         l_ranges, l_min, l_step, l_max = lidar_pack
@@ -642,12 +674,13 @@ class _AsyncVisionProcessWorker:
         depth: np.ndarray | None,
         lidar_pack: tuple[Any, float, float, float],
         rgb_fov_deg: float,
+        require_bright_amber: bool,
     ) -> None:
         with self._lock:
             if not self.ready or self.inflight or self._conn is None:
                 return
             try:
-                self._conn.send((gen, ego_tuple, rgb, depth, lidar_pack, rgb_fov_deg))
+                self._conn.send((gen, ego_tuple, rgb, depth, lidar_pack, rgb_fov_deg, require_bright_amber))
                 self.inflight = True
             except Exception:
                 self.ready = False

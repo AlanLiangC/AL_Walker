@@ -1,4 +1,4 @@
-"""24 Physically-Honest Modular Skills for CoaP v12 (Long-Horizon + Anti-Oscillation + Legal Stochasticity).
+"""The 32 seed skills for CoaP.
 
 Skills run in ascending priority order and compose smooth high-level parameters
 (`v_max`, `lateral_bias`, `corridor_slack_m`, `social_radius`, `yield_wait`,
@@ -6,7 +6,7 @@ Skills run in ascending priority order and compose smooth high-level parameters
 `commit_s`, `taboo_weight`) for the Multi-Horizon Legal-Set Trajectory Lattice &
 independent SafetyShield.
 
-Skill Library Architecture (24 Skills across 6 domains):
+Skill library:
   [Cruise, Speed & Natural Legal Exploration]
     10  RouteGuidedCruiseSkill          - Smooth route-backbone cruise & terminal docking
     15  UrbanSpeedComplianceSkill       - Urban zone speed-limit compliance (nightmarket/market/school/plaza)
@@ -17,6 +17,15 @@ Skill Library Architecture (24 Skills across 6 domains):
     24  RoadwayVehicleBarrierSkill      - Observed motor-vehicle roadway caution guard
     26  SidewalkBoundaryMarginSkill     - Proactive safe-margin cushion away from close single-sided walls/NavMesh edges
     28  VisualCrosswalkSeekSkill        - RGB zebra-stripe centroid alignment before street crossing
+  [Online Mapping, Topology & Indoor Navigation]
+    25  OnlineSemanticAStarSkill       - Follow an observed semantic A* corridor
+    29  SemanticSurfaceGuardSkill      - Slow down or steer away from hazardous surfaces
+    30  CrosswalkIntersectionTopologySkill - Track verified pedestrian surfaces through intersections
+    31  CrosswalkCornerAlignmentSkill  - Tighten execution around sharp crosswalk corners
+    33  AntiLoopTopologicalSkill        - Break repeated outdoor detours
+    46  IndoorDoorwayPrecisionSkill    - Center the robot in tight indoor passages
+    47  IndoorTerminalPrecisionSkill   - Control narrow indoor passages and goal approaches
+    96  OnlineDeadEndEscapeSkill        - Follow the observed detour out of a dead end
   [Weather, Long-Horizon Foresight & Geometry]
     32  AdverseWeatherSkill             - Low-traction / rain / fog / GPS-dropout cautious cruise
     36  TurnAnticipationSkill           - Corner-safe pre-deceleration & lookahead tightening

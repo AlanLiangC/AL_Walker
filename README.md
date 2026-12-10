@@ -10,9 +10,9 @@ CityNav 用于开发和验证室外机器人的导航策略。机器人需要沿
 | :--- | :--- |
 | [CityNav v5 仿真器与基准设计](docs/citynav_benchmark_v5.md) | `2,800` 集零泄漏基准分布、Track A/B/C 公平评测协议、16 类街区/占道/动态场景与 Web Studio 筛选规范 |
 | [CityNav 23 项导航方法与评测参考](docs/citynav_navigation_baselines.md) | 全量 23 项导航方法（Web Studio 20 项 + CLI Agent-as-Policy 3 项）输入输出、双时钟协议、6 维度指标/`CNI` 公式与多卡全量评测命令 |
-| [CoaP v16 架构与光滑轨迹簇技术方案](docs/coap_architecture.md) | 纯物理传感器契约、四层决策闭环、AST 沙箱与 24 项技能库、多时域合法集随机轨迹簇、安全护盾与离线进化闭环 |
-| [CoaP 验证集演进与实景闭环评测报告](docs/coap_benchmark_report.md) | 早期 UE5 实景基线、`v7→v11`（5 轮）与 `v12→v16`（6 轮 `1,800` 次）验证集演进、Track A/B/C 配对实测与自动化回归记录 |
-| [ABotN-Bench 3DGS 基准与在线网页测评台](docs/abotn_bench.md) | 外部基准 ABotN-PointBench（Outdoor 225 / Indoor 240）与 POIBench（163 POI）的 3DGS 环境安装、在线网页测评台（`:8792`）、论文表 3/4/5 全量闭环对齐与唯一现役统一架构 **CoaP（Outdoor `88.89%` / Indoor `89.17%` / POI `96.32%`，0 VLM，32 技能）** 跨基准评测报告（含 [Outdoor 失败分析与突破实证](docs/abotn_outdoor_failure_analysis.md)） |
+| [CoaP v36 架构与光滑轨迹簇技术方案](docs/coap_architecture.md) | 纯物理传感器契约、四层决策闭环、32 项 AST 沙箱技能、合法轨迹簇与安全护盾，以及 ABotN 的在线语义建图与 A\* |
+| [CoaP 验证集演进与实景闭环评测报告](docs/coap_benchmark_report.md) | CityNav v36 的历史失败样本复测与验证集配对结果，以及早期版本的演进记录 |
+| [ABotN-Bench 3DGS 基准与在线网页测评台](docs/abotn_bench.md) | PointBench（Outdoor 225 / Indoor 240）与 POIBench（163 POI）的安装、测评台（`:8792`）、CoaP v36 架构及论文表 3/4/5 的闭环评测记录（含 [Outdoor 失败分析](docs/abotn_outdoor_failure_analysis.md)） |
 
 ## 启动
 
@@ -73,7 +73,7 @@ UE5「写实」显示街景、实际帧率和画面延迟。默认使用任务�
   - **任意任务运行时一键切换**：CLI（`--track auto|track-a|track-b|track-c`）与 Web Studio（`#sel-track` 下拉框）均支持同场景同种子 1:1 配对评测。
 - **真实人行道局部占道 + 动态复合障碍**：在直道单侧合理侵入布置施工锥桶、外摆餐桌、摊位、花箱、共享单车架与配电箱（同时保证另一侧 `≥ 1.65 m` 合法绕行净宽，绝不封死通道），并在中/高/极限非社交任务中也自动注入沿路动态行人/群体/骑行者。
 - **Web Studio 三分集 + 多维子筛选 + 街区 BEV 导航小地图**：场景分组仅保留 **训练集 / 验证集 / 测试集**，每个分集内置 **布局/后端、难度/引导、风格/天气、规则/任务** 四个实时细分子下拉框；实时俯视图右下角新增仿手机地图的 **街区 BEV 导航小地图**（实时显示街区建筑/道路/人行道/斑马线、宽幅导航走廊、终点与机器人位置/朝向视锥，支持全景/跟随与放大展开）。
-- **CoaP v16（24 项长视野 + 抗振荡 + 严格合法集随机探索技能库）**：集成 6–14 m LiDAR 缺口远视、滚动 SDF 两段前瞻、28 s 空间禁忌记忆、严格合法集时间承诺 Boltzmann 随机探索与护盾 `1.35 s` 转向锁存，经 6 轮 300-Episode 验证集演进（`1,800` 次评测），详见 [CoaP 架构文档](docs/coap_architecture.md) 与 [评测与验证集演进报告](docs/coap_benchmark_report.md)。
+- **CoaP v36** 集成 6–14 m LiDAR 缺口远视、滚动 SDF 前瞻、空间重访记忆、合法轨迹采样与安全护盾，支持 Track A/B/C。上述控制机制的验证集演进记录见 [CoaP 评测报告](docs/coap_benchmark_report.md)。
 
 可用 `node tools/benchmark-manifest.mjs benchmark/episodes.json` 重新导出。[Episode 清单](benchmark/episodes.json) · [v5 基准设计文档](docs/citynav_benchmark_v5.md) · [23 项导航方法与评测参考](docs/citynav_navigation_baselines.md)
 
@@ -120,10 +120,10 @@ try {
 
 ## CoaP 城市社交导航框架与交互式网页测试台
 
-`nav_cap/` 实现了基于 **Code-Only-as-Policy（当前 `CoaP v16`：纯传感器 + Grounding-DINO 开放词汇视觉与 3D 深度反投影 + 240° 抗闪烁多模态跟踪 + 6–14 m 远视与空间禁忌记忆 + 多时域严格合法集光滑轨迹簇 + 24 项离线进化纯代码技能库）** 的城市社交导航框架，并提供实时交互式网页测试台 [CoaP Studio](http://127.0.0.1:8790/)。策略严格遵循真实物理世界约束，仅读取原始 `RGB`、`Depth`、`2D LiDAR`、`IMU`、`GPS` 与 Track A/B/C 导航引导，零真值泄漏。
+`nav_cap/` 实现了 CityNav 和 ABotN-Bench 共用的 **Code-Only-as-Policy（CoaP v36）** 决策核心。v36 定义了 32 项 AST 沙箱技能，配合光滑轨迹簇与独立安全护盾。CityNav 通过物理适配器提供 `RGB`、`Depth`、`2D LiDAR`、`IMU`、`GPS` 和 Track A/B/C 引导，可在 [CoaP Studio](http://127.0.0.1:8790/) 观察运行。
 
 详细架构与评测报告见项目 [`docs/`](docs/) 目录：
-- [CoaP v16 架构与光滑轨迹簇技术方案](docs/coap_architecture.md)
+- [CoaP v36 架构与光滑轨迹簇技术方案](docs/coap_architecture.md)
 - [CoaP 验证集演进与实景闭环评测报告](docs/coap_benchmark_report.md)
 
 ### 1. 一键启停全部服务（推荐）
@@ -173,7 +173,7 @@ bash scripts/run_web_studio.sh --port 8790
 1. 确认页面右上角状态灯：`UE5 在线`（端口 `8771`）、`WS 在线`，使用 `Rare-VLM` / `NavHarness` / `VLM 航点` / `ROAM` 时需同时看到 `vLLM 在线`（共享端口 `8878`，悬停可查看各服务地址与基线设备）。
 2. 在右侧控制栏选择场景分组（推荐「UE5 原生写实 · 社交导航」，如 `native-01-s01` / `native-01-s06`）、机型（`go2` / `b2` / `g1`），保持渲染模式为「UE5 实时渲染」。
 3. 在「导航方法」按输入和控制方式选择策略（Web Studio 收录 **20 项**，涵盖 CoaP×2、经典控制×4、2025–2026 点目标×6 / 图像目标×3 / VLA 与工具代理×3、ROAM 语义检查与 WayTrace 跟踪；CLI 另含 **3 项**本地 vLLM Agent-as-Policy 共 **23 项**）。CoaP 提供两种模式：
-   - **`100% CODE-ONLY`**：纯 Python 高频闭环（0 VLM 介入、单步约 8–12 ms），运行 `v16` 24 项技能库（含 6–14 m 远视缺口、空间禁忌与防振荡随机探索、两阶段安全脱困 `BACKUP -> BYPASS`）。
+   - **`100% CODE-ONLY`**：CoaP v36 默认模式，在线控制使用代码技能、轨迹簇与安全护盾，VLM 调用次数为 0。
    - **`CODE + RARE-VLM`**：快回路保持纯代码，仅在路口歧义/未知围挡/长时间卡滞时低频异步调用本地 vLLM（< 2% 帧）。
 4. 点击 **「▶ 加载并运行」**（也可用「⏭ 单步推进」逐帧观察）：
    - **实时加载与推理反馈**：加载大权重模型（如 SocialNav / NavGPT-3 VLA / X-NavDP / ROAM）时主视口会显示磨砂进度遮罩、精确阶段提示（启动进程 → 连接场景 → 加载权重 → 渲染首帧）与实时已耗时计时器；慢推理单步或连续推理超过 `0.7s` 时会在顶部弹出非遮挡推理浮标；若后端或参数出错，右侧反馈卡片会保留完整报错与子进程异常原因（不会被后续帧冲掉）。
@@ -182,7 +182,7 @@ bash scripts/run_web_studio.sh --port 8790
    - **底部工作台**：可实时查看当前激活的纯代码技能源码与下发参数；切到 **「技能库浏览与 AST 热编辑」** 可直接修改技能代码并经 AST 安全白名单校验后热加载生效。
    - **右侧滑块与看板**：可在线微调 `v_max_scale`、`k_tangent`、`k_boundary`、`w_vortex`、`social_radius`，实时观察安全得分、个人空间侵入、群组穿插与违规事件流。
 
-外部方法共用 RGB 与 LiDAR/BEV 视口。画面叠加局部点目标、候选轨迹、模型输出和执行航点，底部面板显示语言指令、模型返回的决策摘要、工具调用和各方法的原始输出。图像目标方法支持上传有序参考图。ROAM 可在当前画面生成三层语义热图。方法范围、快速评测与记录下载见 [CoaP Studio 交互测试](docs/citynav_navigation_baselines.md#coap-studio-交互测试)。
+外部方法共用 RGB 与 LiDAR/BEV 视口。画面叠加局部点目标、候选轨迹、模型输出和执行航点，底部面板显示语言指令、模型返回的决策摘要、工具调用和各方法的原始输出。图像目标方法支持上传有序参考图。ROAM 可在当前画面生成三层语义热图。方法范围、快速评测与记录下载见 [CoaP Studio 交互测试](docs/citynav_navigation_baselines.md#2-web-studio-交互面板与反馈机制)。
 
 ### 4. 命令行批量评测与离线技能库进化
 
@@ -205,6 +205,8 @@ export PYTHONPATH="$CITYNAV_EDEN_ROOT/social/python:$PYTHONPATH:."
 ```
 
 ### 5. 全量多卡高效评测与 Agent-as-Policy（本地 vLLM 权重）
+
+CityNav 的 Track A、B、C 统一使用 [CoaP v36 默认配置](configs/nav_cap_default.yaml)。`--method coap --split test` 会直接运行合入优化后的策略。 [全量评测与续跑](docs/coap_benchmark_report.md#103-coap-v36-统一策略与全量评测入口)
 
 平台现已支持 **23 项导航方法**（21 项闭环策略：CoaP、经典控制、2025–2026 点目标/图像目标/VLA/工具智能体，以及面向本地开源 vLLM 权重的 **`vlm-agent` / `vlm-skill-agent` / `llm-agent`** 三种 Agent-as-Policy 范式；外加 ROAM 语义检查与 WayTrace 研究跟踪），并内置 **6 维度评测指标与 `CNI` 综合排行榜生成器**（`nav_cap/eval/benchmark_metrics.py`）和 **多卡自动调度全量评测脚本**（`scripts/run_full_benchmark.sh`）：
 
@@ -234,6 +236,14 @@ bash scripts/abotn_ctl.sh start
 bash scripts/abotn_ctl.sh status
 ```
 
-详细安装清单、论文闭环对齐结果（`SocialNav` Outdoor `70.22% vs 72.0%`、`CityWalker` Indoor `19.58% vs 21.7%`；**CoaP v20 无大模型主方案** [Mapillary Vistas 65 类 + 0.25m 去噪语义 A\* + 3DGS 雾团滤除 + 30 项纯代码技能库]：**Outdoor `85.78% SR / 83.72% SPL`（较 v18 `+7.11%`，超越 `ABot-N0 (76.9%)` 达 `+8.88%`，Short `97.33%` 超越 `ABot-N1 (96.0%)`）、Indoor `89.17% SR / 75.28% SPL`、POIBench `98.77% SR / 96.46% SPL`**；**可选本地 `Qwen2.5-VL-7B` 消融**：**Indoor `90.83%` [+2.08%, Hard `90.83%`, 超越 `ABot-N0 (89.6%)`]**）及 CLI 用法见 [ABotN-Bench 3DGS 基准与在线网页测评台](docs/abotn_bench.md)。
+ABotN-Bench 的三个分集均使用同一套 CoaP v36 架构。CoaP 通过三视角 RGB-D 和里程计构建在线地图，再用 A\* 生成路线。以下成绩使用 ABotN 官方评测器。
+
+| 基准分集 | 全量任务 | CoaP v36 SR / SPL | 细分表现 |
+| --- | ---: | ---: | --- |
+| PointBench Outdoor（最高优先级） | 225 | **88.89% / 85.33%**（200/225） | Short 97.33% / 95.70%，Medium SR 89.33%，Long SR 80.00%，原始到达率 97.78% |
+| PointBench Indoor | 240 | **89.17% / 75.28%**（214/240） | Easy SR 90.00%，Hard SR 88.33%，95.0% 的任务零碰撞 |
+| POIBench | 163 | **96.32% / 93.79%**（157/163） | 5/163 个任务发生碰撞（3.1%） |
+
+细分成绩、论文参考与 CLI 用法见 [ABotN-Bench 测评文档](docs/abotn_bench.md#4-全量闭环评测与原论文指标对齐结果)。
 
 更多技术资料见 [历史渲染与闭环测试](task/02-rendered-loop.md)、[合成布局 UE5 实现](task/03-urban-rebuild.md)、[框架设计思想](task/07-coap.md) 和 [素材来源及许可](assets/visual/NOTICE.md)。

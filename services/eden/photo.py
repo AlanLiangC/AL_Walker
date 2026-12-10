@@ -12,6 +12,7 @@ import time
 import uuid
 
 from aiohttp import web
+from services.eden.photo_packet import MEDIA_TYPE, pack_frame
 
 
 def finite(value):
@@ -164,6 +165,8 @@ class PhotoRenderer:
         if enhanced and not self.generative.available(method):
             raise web.HTTPServiceUnavailable(reason="local renderer weights or runtime are missing")
         queued_at = time.perf_counter()
+        packet_requested = self.stream_png and req.headers.get("Accept") == MEDIA_TYPE and bool(state.get("nativeSensors"))
+        depth = b""
         async with self.lock:
             queue_ms = (time.perf_counter() - queued_at) * 1000
             with (nullcontext() if self.stream_png else tempfile.TemporaryDirectory(prefix="citynav-photo-")) as directory:
@@ -171,7 +174,8 @@ class PhotoRenderer:
                 try:
                     async with asyncio.timeout(self.timeout):
                         await self.start()
-                        job = {"state": {**state, "stream": stream}, "id": key, "method": method}
+                        job = {"state": {**state, "stream": stream, "packetSensors": packet_requested},
+                               "id": key, "method": method}
                         if self.backend == 'carla':
                             job['state']['nativeMap'] = self.catalog['nativeMaps'][state['scene']]
                         if target is not None:
@@ -188,6 +192,11 @@ class PhotoRenderer:
                             if type(length) is not int or not 0 < length <= 32 * 1024 * 1024:
                                 raise RuntimeError("invalid PNG size from renderer")
                             data = await self.process.stdout.readexactly(length)
+                            depth_size = result.get("nativeDepthBytes", 0)
+                            if type(depth_size) is not int or not 0 <= depth_size <= 16 * 1024 * 1024:
+                                raise RuntimeError("invalid depth buffer size from renderer")
+                            if depth_size:
+                                depth = await self.process.stdout.readexactly(depth_size)
                         else:
                             data = target.read_bytes()
                 except (OSError, RuntimeError, TimeoutError, asyncio.IncompleteReadError, asyncio.CancelledError) as error:
@@ -210,11 +219,18 @@ class PhotoRenderer:
                             raise
                         req.app.logger.error("%s renderer failed: %s", method, error)
                         raise web.HTTPServiceUnavailable(reason=f"{method} renderer failed")
+        content_type = result.get("contentType", "image/png")
         if native := result.get("nativeSensors"):
             if native.get("sampleTick") != state["tick"]:
                 raise web.HTTPServiceUnavailable(reason="native sensor tick mismatch")
-            self.native_sensors[key] = native
-            while len(self.native_sensors)>32:self.native_sensors.pop(next(iter(self.native_sensors)))
+            if depth:
+                if len(depth) != native["width"] * native["height"] * 4:
+                    raise web.HTTPServiceUnavailable(reason="native depth size mismatch")
+                data = pack_frame(data, content_type, native, depth)
+                content_type = MEDIA_TYPE
+            else:
+                self.native_sensors[key] = native
+                while len(self.native_sensors)>32:self.native_sensors.pop(next(iter(self.native_sensors)))
         headers = {
             **({"X-CityNav-Native-Sensors":"1"} if result.get("nativeSensors") else {}),
             "X-CityNav-Frame": key, "X-CityNav-Tick": str(state["tick"]),
@@ -223,4 +239,4 @@ class PhotoRenderer:
         if "timings" in result:
             timings = {**result["timings"], "queue": round(queue_ms, 2)}
             headers["Server-Timing"] = ", ".join(f"{name};dur={ms}" for name, ms in timings.items())
-        return web.Response(body=data, content_type=result.get("contentType", "image/png"), headers=headers)
+        return web.Response(body=data, content_type=content_type, headers=headers)

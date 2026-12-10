@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from nav_cap import COAP_VERSION
 from nav_cap.harness.api_primitives import SkillApiContext
 from nav_cap.harness.sandbox import AstSandbox
 from nav_cap.skills.base import SkillRecord
@@ -45,7 +46,7 @@ class SkillRegistry:
             self._compiled.clear()
             for rec in build_seed_skills():
                 self.register(rec, save=False)
-            self.version = 0
+            self.version = COAP_VERSION
             self.save()
 
     def register(self, record: SkillRecord, *, save: bool = True) -> None:

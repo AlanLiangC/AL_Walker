@@ -26,6 +26,7 @@ from abotn_bench.config import (
     SPLIT_CONFIGS,
     ensure_abotn_on_path,
 )
+from nav_cap import COAP_NAME
 
 ensure_abotn_on_path()
 from abotn_evaluator.poi_goal.evaluator import PoiGoalEvalConfig, PoiGoalEvaluator  # noqa: E402
@@ -312,6 +313,8 @@ def run_evaluation(
         "comparison": comparison,
         "agent_kwargs": akw,
     }
+    if method == "coap":
+        meta["version"] = COAP_NAME
     (run_dir / "paper_comparison.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
     if comparison:

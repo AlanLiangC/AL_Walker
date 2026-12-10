@@ -1,6 +1,6 @@
-"""Event-Triggered System-2 Local VLM Routing Advisor for CoaP v19+VLM ablation.
+"""Optional event-triggered VLM routing advisor for CoaP ablations.
 
-Strictly optional (disabled by default in canonical No-VLM CoaP v19).
+Disabled by default in CoaP's code-only configuration.
 Queries a local OpenAI-compatible VLM endpoint (Qwen2.5-VL-7B-Instruct via
 `scripts/serve_vllm.sh --fast-7b --port 8878`) ONLY on rare ambiguous frames
 (wide outdoor car intersections / road-vs-walkway ambiguity, or indoor multi-room

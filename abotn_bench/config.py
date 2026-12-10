@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from nav_cap import COAP_NAME
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EDEN_ROOT = Path(os.environ.get("CITYNAV_EDEN_ROOT", PROJECT_ROOT / ".eden")).resolve()
 BASELINES_RUNTIME = EDEN_ROOT / "baselines"
@@ -120,14 +122,14 @@ PAPER_BENCHMARK_RESULTS: dict[str, list[dict[str, Any]]] = {
 METHOD_CATALOG: list[dict[str, Any]] = [
     {
         "id": "coap",
-        "name": "CoaP (Ours · 3DGS RGB-D)",
+        "name": COAP_NAME,
         "group": "Ours (CoaP)",
         "tasks": ["outdoor", "indoor", "poi"],
         "paper_baseline": False,
         "needs_depth": True,
         "needs_vlm": False,
         "checkpoint": "",
-        "description": "Code-Only-as-Policy：3DGS 像素对齐深度反投影合成虚拟 2D LiDAR + 24 技能库 + 光滑轨迹簇 + 安全护盾（零训练跨域迁移）",
+        "description": "3DGS RGB-D 在线建图、语义 A*、32 项 AST 技能、光滑轨迹簇和安全护盾。默认 0 次 VLM 调用。",
     },
     {
         "id": "socialnav",

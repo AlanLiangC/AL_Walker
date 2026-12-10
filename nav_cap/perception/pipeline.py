@@ -9,6 +9,7 @@ import numpy as np
 
 from nav_cap.perception.dynamic_tracker import DynamicTrackerSkill
 from nav_cap.perception.local_manifold import LocalManifoldSkill
+from nav_cap.perception.local_surface import LocalSurfaceSkill
 from nav_cap.perception.open_vocab_vision import OpenVocabVisionSkill
 from nav_cap.perception.rare_vlm_oracle import RareVlmOracleSkill
 from nav_cap.perception.state_estimator import StateEstimatorSkill
@@ -29,6 +30,13 @@ class PerceptionPipeline:
         self.state_estimator = StateEstimatorSkill(perc_cfg)
         self.manifold_skill = LocalManifoldSkill(perc_cfg)
         self.vision_skill = OpenVocabVisionSkill(vision_cfg)
+        self.surface_skill = (
+            LocalSurfaceSkill(
+                f"cuda:{self.vision_skill.preferred_gpu or 0}",
+                use_ground_map=bool(perc_cfg.get("semantic_ground_arc_cost", False)),
+            )
+            if perc_cfg.get("semantic_ground", False) else None
+        )
         self.tracker_skill = DynamicTrackerSkill(perc_cfg)
         self.traffic_skill = TrafficSemanticSkill(shield_cfg)
         self.vlm_oracle = RareVlmOracleSkill(vlm_cfg)
@@ -37,6 +45,8 @@ class PerceptionPipeline:
         self.state_estimator.reset()
         self.manifold_skill.reset()
         self.vision_skill.reset()
+        if self.surface_skill is not None:
+            self.surface_skill.reset()
         self.tracker_skill.reset()
         self.traffic_skill.reset()
         self.vlm_oracle.reset()
@@ -100,6 +110,7 @@ class PerceptionPipeline:
         road.online_used_r_hard = float(obs.online_used_r_hard)
         road.online_loop_detected = bool(obs.online_loop_detected)
         road.online_corner_bend_rad = float(obs.online_corner_bend_rad)
+        ground_risk = self.surface_skill.update(ego, obs, road) if self.surface_skill is not None else None
         visual_dets = self.vision_skill.update(ego, obs)
         agents, groups = self.tracker_skill.update(
             ego, road, obs, self.manifold_skill, visual_detections=visual_dets
@@ -173,6 +184,7 @@ class PerceptionPipeline:
             raw_lidar_max_range=obs.lidar_max_range,
             depth_pts_fr=depth_pts_fr,
             visual_detections=visual_dets,
+            ground_risk=ground_risk,
             vlm_fact=vlm_fact,
             taboo_points=taboo_pts,
             diagnostics={

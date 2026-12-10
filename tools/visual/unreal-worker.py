@@ -221,10 +221,12 @@ def launch(editor, runtime, fd, work_dir=None):
         return subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=(fd,))
 
 
-def reply(meta, image=b""):
+def reply(meta, image=b"", depth=b""):
     sys.stdout.buffer.write(("CITYNAV " + json.dumps(meta, separators=(",", ":")) + "\n").encode())
     if image:
         sys.stdout.buffer.write(image)
+    if depth:
+        sys.stdout.buffer.write(depth)
     sys.stdout.buffer.flush()
 
 
@@ -394,20 +396,26 @@ def main():
                                "renderReadback": round(result["renderReadback"], 2), image_format: round((end-mapped)*1000, 2)}
                     meta = {"id": job["id"], "ms": (end-start)*1000, "timings": timings, "bytes": len(png),
                             "contentType": "image/jpeg" if image_format == "jpeg" else "image/png"}
+                    depth_packet = b""
                     if depth_raw is not None:
                         dw = int(result.get("depthWidth") or 256)
                         dh = int(result.get("depthHeight") or 144)
                         meters = np.frombuffer(depth_raw, dtype=np.float32)
                         if meters.size == dw * dh:
-                            meta["nativeSensors"] = {
+                            values = np.round(meters.astype(np.float64), 4)
+                            native = meta["nativeSensors"] = {
                                 "sampleTick": state["tick"],
                                 "width": dw,
                                 "height": dh,
-                                "depthMeters": np.round(meters.astype(np.float64), 4).tolist(),
                                 "synchronous": True,
                                 "depthEncoding": "meters-ue-scenedepth",
                             }
-                    reply(meta, png)
+                            if state.get("packetSensors"):
+                                depth_packet = values.astype("<f4").tobytes()
+                                meta["nativeDepthBytes"] = len(depth_packet)
+                            else:
+                                native["depthMeters"] = values.tolist()
+                    reply(meta, png, depth_packet)
             finally:
                 if current:
                     current.cleanup()
