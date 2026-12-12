@@ -209,7 +209,7 @@ class OpenVocabVisionSkill:
         self.box_threshold = float(cfg.get("box_threshold", 0.30))
         self.text_threshold = float(cfg.get("text_threshold", 0.25))
         self.stride = max(1, int(cfg.get("stride", 3)))
-        self.require_bright_amber = bool(cfg.get("require_bright_amber", False))
+        self.require_bright_amber = bool(cfg.get("require_bright_amber", True))
         pref_env = os.environ.get("COAP_VISION_GPU")
         self.preferred_gpu = int(pref_env) if pref_env and pref_env.isdigit() else cfg.get("gpu", None)
         self._lock = threading.Lock()

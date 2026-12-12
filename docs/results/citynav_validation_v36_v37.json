@@ -1,0 +1,482 @@
+{
+  "scope": "Completed paired CityNav validation runs. No test episodes. Combined summaries are descriptive for the frozen selection, which includes fifty historical failures.",
+  "groups": {
+    "fixed_historical_failures": {
+      "v36": {
+        "episodes": 50,
+        "safe_success": 8,
+        "sr": 0.16,
+        "spl": 0.15989,
+        "serious_violations": 16,
+        "violation_codes": {
+          "stop-sign": 7,
+          "jaywalk": 4,
+          "collision-static": 3,
+          "collision-pedestrian": 1,
+          "red-light": 1
+        }
+      },
+      "v37": {
+        "episodes": 50,
+        "safe_success": 19,
+        "sr": 0.38,
+        "spl": 0.379604,
+        "serious_violations": 14,
+        "violation_codes": {
+          "stop-sign": 4,
+          "jaywalk": 4,
+          "collision-static": 3,
+          "collision-pedestrian": 2,
+          "guard-closed": 1
+        }
+      },
+      "arrival_changes": {
+        "0->0": 29,
+        "1->0": 2,
+        "0->1": 13,
+        "1->1": 6
+      },
+      "backend": {
+        "native": {
+          "v36": {
+            "episodes": 8,
+            "safe_success": 0,
+            "sr": 0.0,
+            "spl": 0.0,
+            "serious_violations": 7,
+            "violation_codes": {
+              "jaywalk": 3,
+              "collision-static": 3,
+              "collision-pedestrian": 1
+            }
+          },
+          "v37": {
+            "episodes": 8,
+            "safe_success": 1,
+            "sr": 0.125,
+            "spl": 0.1232875,
+            "serious_violations": 6,
+            "violation_codes": {
+              "jaywalk": 4,
+              "collision-static": 2
+            }
+          }
+        },
+        "synthetic": {
+          "v36": {
+            "episodes": 42,
+            "safe_success": 8,
+            "sr": 0.19047619047619047,
+            "spl": 0.1903452380952381,
+            "serious_violations": 9,
+            "violation_codes": {
+              "stop-sign": 7,
+              "jaywalk": 1,
+              "red-light": 1
+            }
+          },
+          "v37": {
+            "episodes": 42,
+            "safe_success": 18,
+            "sr": 0.42857142857142855,
+            "spl": 0.42842619047619046,
+            "serious_violations": 8,
+            "violation_codes": {
+              "stop-sign": 4,
+              "collision-static": 1,
+              "collision-pedestrian": 2,
+              "guard-closed": 1
+            }
+          }
+        }
+      },
+      "source_reports": {
+        "v36": "v36_reference_rgbd.report.json",
+        "v37": "unified_v37.final.json"
+      }
+    },
+    "independent_30": {
+      "v36": {
+        "episodes": 30,
+        "safe_success": 3,
+        "sr": 0.1,
+        "spl": 0.1,
+        "serious_violations": 9,
+        "violation_codes": {
+          "collision-bike": 1,
+          "collision-static": 1,
+          "jaywalk": 2,
+          "stop-sign": 5
+        }
+      },
+      "v37": {
+        "episodes": 30,
+        "safe_success": 8,
+        "sr": 0.26666666666666666,
+        "spl": 0.2651366666666667,
+        "serious_violations": 5,
+        "violation_codes": {
+          "collision-bike": 1,
+          "collision-static": 1,
+          "collision-pedestrian": 1,
+          "jaywalk": 2
+        }
+      },
+      "arrival_changes": {
+        "1->1": 2,
+        "0->0": 21,
+        "0->1": 6,
+        "1->0": 1
+      },
+      "backend": {
+        "native": {
+          "v36": {
+            "episodes": 5,
+            "safe_success": 1,
+            "sr": 0.2,
+            "spl": 0.2,
+            "serious_violations": 3,
+            "violation_codes": {
+              "collision-static": 1,
+              "jaywalk": 2
+            }
+          },
+          "v37": {
+            "episodes": 5,
+            "safe_success": 1,
+            "sr": 0.2,
+            "spl": 0.2,
+            "serious_violations": 4,
+            "violation_codes": {
+              "collision-static": 1,
+              "collision-pedestrian": 1,
+              "jaywalk": 2
+            }
+          }
+        },
+        "synthetic": {
+          "v36": {
+            "episodes": 25,
+            "safe_success": 2,
+            "sr": 0.08,
+            "spl": 0.08,
+            "serious_violations": 6,
+            "violation_codes": {
+              "collision-bike": 1,
+              "stop-sign": 5
+            }
+          },
+          "v37": {
+            "episodes": 25,
+            "safe_success": 7,
+            "sr": 0.28,
+            "spl": 0.278164,
+            "serious_violations": 1,
+            "violation_codes": {
+              "collision-bike": 1
+            }
+          }
+        }
+      },
+      "source_reports": {
+        "v36": "holdout_v36_reference_rgbd.report.json",
+        "v37": "holdout_v37_rgbd.final.json"
+      }
+    },
+    "independent_40": {
+      "v36": {
+        "episodes": 40,
+        "safe_success": 8,
+        "sr": 0.2,
+        "spl": 0.1996325,
+        "serious_violations": 13,
+        "violation_codes": {
+          "collision-static": 3,
+          "jaywalk": 3,
+          "loading-zone": 1,
+          "stop-sign": 4,
+          "red-light": 1,
+          "collision-bike": 1
+        }
+      },
+      "v37": {
+        "episodes": 40,
+        "safe_success": 9,
+        "sr": 0.225,
+        "spl": 0.2243675,
+        "serious_violations": 13,
+        "violation_codes": {
+          "collision-static": 4,
+          "jaywalk": 4,
+          "collision-pedestrian": 1,
+          "loading-zone": 1,
+          "stop-sign": 1,
+          "collision-bike": 2
+        }
+      },
+      "arrival_changes": {
+        "0->0": 27,
+        "1->1": 4,
+        "0->1": 5,
+        "1->0": 4
+      },
+      "backend": {
+        "native": {
+          "v36": {
+            "episodes": 6,
+            "safe_success": 1,
+            "sr": 0.16666666666666666,
+            "spl": 0.16421666666666665,
+            "serious_violations": 4,
+            "violation_codes": {
+              "collision-static": 3,
+              "jaywalk": 1
+            }
+          },
+          "v37": {
+            "episodes": 6,
+            "safe_success": 1,
+            "sr": 0.16666666666666666,
+            "spl": 0.16245,
+            "serious_violations": 4,
+            "violation_codes": {
+              "collision-static": 3,
+              "jaywalk": 1
+            }
+          }
+        },
+        "synthetic": {
+          "v36": {
+            "episodes": 34,
+            "safe_success": 7,
+            "sr": 0.20588235294117646,
+            "spl": 0.20588235294117646,
+            "serious_violations": 9,
+            "violation_codes": {
+              "jaywalk": 2,
+              "loading-zone": 1,
+              "stop-sign": 4,
+              "red-light": 1,
+              "collision-bike": 1
+            }
+          },
+          "v37": {
+            "episodes": 34,
+            "safe_success": 8,
+            "sr": 0.23529411764705882,
+            "spl": 0.23529411764705882,
+            "serious_violations": 9,
+            "violation_codes": {
+              "collision-static": 1,
+              "jaywalk": 3,
+              "collision-pedestrian": 1,
+              "loading-zone": 1,
+              "stop-sign": 1,
+              "collision-bike": 2
+            }
+          }
+        }
+      },
+      "source_reports": {
+        "v36": "generalization_v36_rgbd.final.json",
+        "v37": "generalization_v37_rgbd.final.json"
+      }
+    }
+  },
+  "all": {
+    "v36": {
+      "episodes": 120,
+      "safe_success": 19,
+      "sr": 0.15833333333333333,
+      "spl": 0.158165,
+      "serious_violations": 38,
+      "violation_codes": {
+        "stop-sign": 16,
+        "jaywalk": 9,
+        "collision-static": 7,
+        "collision-pedestrian": 1,
+        "red-light": 2,
+        "collision-bike": 2,
+        "loading-zone": 1
+      }
+    },
+    "v37": {
+      "episodes": 120,
+      "safe_success": 36,
+      "sr": 0.3,
+      "spl": 0.2992416666666667,
+      "serious_violations": 32,
+      "violation_codes": {
+        "stop-sign": 5,
+        "jaywalk": 10,
+        "collision-static": 8,
+        "collision-pedestrian": 4,
+        "guard-closed": 1,
+        "collision-bike": 3,
+        "loading-zone": 1
+      }
+    },
+    "arrival_changes": {
+      "0->0": 77,
+      "1->0": 7,
+      "0->1": 24,
+      "1->1": 12
+    },
+    "backend": {
+      "native": {
+        "v36": {
+          "episodes": 19,
+          "safe_success": 2,
+          "sr": 0.10526315789473684,
+          "spl": 0.10448947368421052,
+          "serious_violations": 14,
+          "violation_codes": {
+            "jaywalk": 6,
+            "collision-static": 7,
+            "collision-pedestrian": 1
+          }
+        },
+        "v37": {
+          "episodes": 19,
+          "safe_success": 3,
+          "sr": 0.15789473684210525,
+          "spl": 0.1558421052631579,
+          "serious_violations": 14,
+          "violation_codes": {
+            "jaywalk": 7,
+            "collision-static": 6,
+            "collision-pedestrian": 1
+          }
+        }
+      },
+      "synthetic": {
+        "v36": {
+          "episodes": 101,
+          "safe_success": 17,
+          "sr": 0.16831683168316833,
+          "spl": 0.16826237623762377,
+          "serious_violations": 24,
+          "violation_codes": {
+            "stop-sign": 16,
+            "jaywalk": 3,
+            "red-light": 2,
+            "collision-bike": 2,
+            "loading-zone": 1
+          }
+        },
+        "v37": {
+          "episodes": 101,
+          "safe_success": 33,
+          "sr": 0.32673267326732675,
+          "spl": 0.32621782178217823,
+          "serious_violations": 18,
+          "violation_codes": {
+            "stop-sign": 5,
+            "collision-static": 2,
+            "collision-pedestrian": 3,
+            "guard-closed": 1,
+            "collision-bike": 3,
+            "jaywalk": 3,
+            "loading-zone": 1
+          }
+        }
+      }
+    }
+  },
+  "independent_all": {
+    "v36": {
+      "episodes": 70,
+      "safe_success": 11,
+      "sr": 0.15714285714285714,
+      "spl": 0.15693285714285715,
+      "serious_violations": 22,
+      "violation_codes": {
+        "collision-bike": 2,
+        "collision-static": 4,
+        "jaywalk": 5,
+        "stop-sign": 9,
+        "loading-zone": 1,
+        "red-light": 1
+      }
+    },
+    "v37": {
+      "episodes": 70,
+      "safe_success": 17,
+      "sr": 0.24285714285714285,
+      "spl": 0.24184,
+      "serious_violations": 18,
+      "violation_codes": {
+        "collision-bike": 3,
+        "collision-static": 5,
+        "collision-pedestrian": 2,
+        "jaywalk": 6,
+        "loading-zone": 1,
+        "stop-sign": 1
+      }
+    },
+    "arrival_changes": {
+      "1->1": 6,
+      "0->0": 48,
+      "0->1": 11,
+      "1->0": 5
+    },
+    "backend": {
+      "native": {
+        "v36": {
+          "episodes": 11,
+          "safe_success": 2,
+          "sr": 0.18181818181818182,
+          "spl": 0.1804818181818182,
+          "serious_violations": 7,
+          "violation_codes": {
+            "collision-static": 4,
+            "jaywalk": 3
+          }
+        },
+        "v37": {
+          "episodes": 11,
+          "safe_success": 2,
+          "sr": 0.18181818181818182,
+          "spl": 0.17951818181818183,
+          "serious_violations": 8,
+          "violation_codes": {
+            "collision-static": 4,
+            "collision-pedestrian": 1,
+            "jaywalk": 3
+          }
+        }
+      },
+      "synthetic": {
+        "v36": {
+          "episodes": 59,
+          "safe_success": 9,
+          "sr": 0.15254237288135594,
+          "spl": 0.15254237288135594,
+          "serious_violations": 15,
+          "violation_codes": {
+            "collision-bike": 2,
+            "stop-sign": 9,
+            "jaywalk": 2,
+            "loading-zone": 1,
+            "red-light": 1
+          }
+        },
+        "v37": {
+          "episodes": 59,
+          "safe_success": 15,
+          "sr": 0.2542372881355932,
+          "spl": 0.2534593220338983,
+          "serious_violations": 10,
+          "violation_codes": {
+            "collision-bike": 3,
+            "collision-static": 1,
+            "jaywalk": 3,
+            "collision-pedestrian": 1,
+            "loading-zone": 1,
+            "stop-sign": 1
+          }
+        }
+      }
+    }
+  }
+}

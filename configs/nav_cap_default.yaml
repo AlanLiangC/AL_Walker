@@ -1,4 +1,4 @@
-# AL_Walker CoaP v36 统一物理传感器配置
+# AL_Walker CoaP 统一物理传感器配置
 robot:
   default_id: go2
   specs:

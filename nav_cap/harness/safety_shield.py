@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from nav_cap.types import ActionCommand, WorldState
+from nav_cap.types import ActionCommand, TrackedAgent, WorldState
 
 
 class SafetyShield:
@@ -27,12 +27,45 @@ class SafetyShield:
         # Committed pivot-direction latch prevents 80+ left-right yaw flips during static HARD_LIDAR_STOP
         self._pivot_sign: float = 0.0  # -1.0 = LEFT turn, +1.0 = RIGHT turn
         self._pivot_until: float = -1.0
+        self._pedestrian_pivot: tuple[int, float, float, float, float] | None = None
 
     def reset(self) -> None:
         self._prev_sector_min = None
         self._prev_sim_time = -1.0
         self._pivot_sign = 0.0
         self._pivot_until = -1.0
+        self._pedestrian_pivot = None
+
+    def _stationary_pedestrian_turn(self, world: WorldState, blocker: TrackedAgent) -> float | None:
+        ego, road, traffic = world.ego, world.road, world.traffic
+        crossing_hold = traffic.state in ("RED", "YELLOW", "YIELD_TRAFFIC", "GUARD_CLOSED") or (
+            traffic.state == "STOP_SIGN" and not traffic.stop_sign_cleared
+        )
+        if (crossing_hold or not world.raw_lidar_valid or ego.stuck_duration_s < 4.0 or abs(ego.speed) > 0.10
+                or blocker.agent_type != "PED" or not blocker.visual_confirmed or blocker.speed > 0.16
+                or blocker.surface_dist_m < 0.16 or abs(blocker.rel_left) < 0.55 or blocker.ttc_s < 2.5):
+            return None
+        go_right = blocker.rel_left > 0.0
+        side_clear = road.front_right_clear_m if go_right else road.front_left_clear_m
+        side_depth = road.long_clear_right_m if go_right else road.long_clear_left_m
+        traffic_lane = road.veh_lane_side < -0.5 if go_right else road.veh_lane_side > 0.5
+        side_obstructed = any(
+            a.track_id != blocker.track_id and a.dist_m < 1.8
+            and ((a.rel_left < 0.0) if go_right else (a.rel_left > 0.0))
+            for a in world.agents
+        )
+        if side_clear < 1.2 or side_depth < 2.5 or traffic_lane or side_obstructed:
+            return None
+        if self._pedestrian_pivot is not None:
+            tid, start_x, start_z, goal_yaw, deadline = self._pedestrian_pivot
+            if tid == blocker.track_id and math.hypot(ego.x - start_x, ego.z - start_z) < 0.55:
+                if world.sim_time >= deadline:
+                    return None
+                error = math.atan2(math.sin(goal_yaw - ego.yaw), math.cos(goal_yaw - ego.yaw))
+                return float(np.clip(0.85 * error, -0.38, 0.38))
+        goal_yaw = ego.yaw + (0.38 if go_right else -0.38)
+        self._pedestrian_pivot = (blocker.track_id, ego.x, ego.z, goal_yaw, world.sim_time + 1.4)
+        return 0.32 if go_right else -0.32
 
     def filter(self, action: ActionCommand, world: WorldState) -> ActionCommand:
         ego = world.ego
@@ -254,6 +287,10 @@ class SafetyShield:
                         brake = True
                         triggered = True
                         reason = f"HARD_TTC_STOP(id={ag.track_id},t={ag.agent_type},ttc={ag.ttc_s:.2f}s,d={ag.surface_dist_m:.2f}m)"
+                        pivot_turn = self._stationary_pedestrian_turn(world, ag)
+                        if pivot_turn is not None:
+                            turn = pivot_turn
+                            reason += "_PIVOT_AWAY"
                         break
 
         # 2b. Independent Visual PED/BIKE Near-Field Guard (protects even before Kalman tracker locks!)

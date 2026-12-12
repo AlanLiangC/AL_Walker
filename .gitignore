@@ -1,3 +1,4 @@
 .eden/
 __pycache__/
 .paper
+.DS_Store

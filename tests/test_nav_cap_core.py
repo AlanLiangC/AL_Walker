@@ -253,6 +253,22 @@ class TestNavCapCore(unittest.TestCase):
                 if len(lights) == 2 and lights[1].rel_left > 0.0:
                     self.assertAlmostEqual(traffic.dist_to_stop_line_m, 2.65, places=4)
 
+    def test_stop_sign_beyond_confirmed_crosswalk_yields_at_nearer_entrance(self) -> None:
+        world = PerceptionPipeline({"open_vocab_vision": {"enabled": False}}).process(_make_synthetic_bundle())
+        ego = replace(world.ego, x=0.0, z=0.0, yaw=0.0)
+        sign = VisualDetection("stop sign", "STOP_SIGN", 0.8, (.7, .2, .74, .3),
+                               7.2, 7.2, 2.1, -2.1, -7.2)
+        skill = TrafficSemanticSkill()
+        stop = skill._observe_stop_approach(ego, 1.0, [sign], 1.2, [])
+        self.assertAlmostEqual(stop.distance(ego), 7.95)
+        stop = skill._observe_stop_approach(ego, 1.1, [sign], 1.2, [], painted_entrance=4.2)
+        self.assertAlmostEqual(stop.distance(ego), 7.95)
+        stop = skill._observe_stop_approach(ego, 1.2, [sign], 1.2, [], painted_entrance=1.2)
+        self.assertAlmostEqual(stop.distance(ego), 1.4)
+        skill.reset()
+        stop = skill._observe_stop_approach(ego, 1.3, [sign], 2.5, [], painted_entrance=0.5)
+        self.assertAlmostEqual(stop.distance(ego), 1.85)
+
     def test_stalled_robot_realigns_toward_route_behind_open_forward_gap(self) -> None:
         bundle = _make_synthetic_bundle()
         world = PerceptionPipeline().process(bundle)
@@ -305,6 +321,28 @@ class TestNavCapCore(unittest.TestCase):
         np.testing.assert_array_equal(np.frombuffer(depth_buffer, dtype="<f4"), depth)
         with self.assertRaises(ValueError):
             unpack_frame(packet[:-1])
+
+    def test_stationary_flank_recovery_keeps_ttc_brake_and_turns_into_clear_space(self) -> None:
+        world = PerceptionPipeline({"open_vocab_vision": {"enabled": False}}).process(_make_synthetic_bundle())
+        world.ego = replace(world.ego, speed=0.0, stuck_duration_s=5.0)
+        world.road = replace(world.road, front_right_clear_m=3.0, long_clear_right_m=4.0, veh_lane_side=0.0)
+        world.traffic = replace(world.traffic, state="NONE", dist_to_stop_line_m=99.0)
+        world.raw_lidar_valid = True
+        world.raw_lidar_ranges = np.full(361, 35.0, dtype=np.float32)
+        world.agents = [TrackedAgent(
+            track_id=13, x=-1.12, z=-0.45, vx=0.0, vz=0.0, speed=0.0, radius=0.32,
+            rel_forward=0.45, rel_left=1.12, dist_m=1.21, surface_dist_m=0.43, ttc_s=99.0,
+            agent_type="PED", is_oncoming=False, is_crossing=False, visual_confirmed=True,
+        )]
+        action = ActionCommand(throttle=0.2, turn=0.0, brake=False)
+        safe = SafetyShield().filter(action, world)
+        self.assertTrue(safe.brake)
+        self.assertEqual(safe.throttle, 0.0)
+        self.assertGreater(safe.turn, 0.0)
+        world.road = replace(world.road, veh_lane_side=-1.0)
+        safe = SafetyShield().filter(action, world)
+        self.assertTrue(safe.brake)
+        self.assertEqual(safe.turn, 0.0)
 
     def test_safety_shield_hard_lidar_brake(self) -> None:
         pipe = PerceptionPipeline()

@@ -46,7 +46,10 @@ IDS=""
 LIMIT=0
 CPU_WORKERS=0
 RENDER_REPLICAS_PER_GPU=1
+RENDER_PORT_BASE=18771
+CARLA_PORT_BASE=24600
 RENDER_QUEUE=0
+RECORD_TRACE=0
 VLM_MODEL=""
 VLM_TP="auto"
 VLM_MAX_LEN=8192
@@ -84,7 +87,10 @@ Optional:
   --max-steps N            Max steps per episode (default: 6000)
   --cpu-workers N          CPU worker count for headless methods (default: available CPU quota)
   --render-replicas-per-gpu N  Independent render servers per selected render GPU (default: 1)
-  --render-queue           Dynamically dispatch synthetic jobs for rendered CoaP methods
+  --render-port-base PORT  First HTTP port for this run's render servers (default: 18771)
+  --carla-port-base PORT   First CARLA RPC port for this run (default: 24600)
+  --render-queue           Share synthetic jobs with workers as they finish their CARLA groups
+  --record-trace           Save each CoaP decision and sampled RGB frames
   --deadlock-seconds N     Same optional no-motion cutoff for all methods (default: 0)
   --coap-config FILE       Global YAML overrides for the CoaP methods in this run
   --vlm-model PATH|ALIAS   Local vLLM weight path or alias:
@@ -120,7 +126,10 @@ while [[ $# -gt 0 ]]; do
     --limit) LIMIT="$2"; shift 2 ;;
     --cpu-workers) CPU_WORKERS="$2"; shift 2 ;;
     --render-replicas-per-gpu) RENDER_REPLICAS_PER_GPU="$2"; shift 2 ;;
+    --render-port-base) RENDER_PORT_BASE="$2"; shift 2 ;;
+    --carla-port-base) CARLA_PORT_BASE="$2"; shift 2 ;;
     --render-queue) RENDER_QUEUE=1; shift ;;
+    --record-trace) RECORD_TRACE=1; shift ;;
     --vlm-model) VLM_MODEL="$2"; shift 2 ;;
     --vlm-tp) VLM_TP="$2"; shift 2 ;;
     --vlm-max-len) VLM_MAX_LEN="$2"; shift 2 ;;
@@ -144,6 +153,13 @@ if [[ ! "$RENDER_REPLICAS_PER_GPU" =~ ^[1-9][0-9]*$ ]]; then
   echo '[ERROR] --render-replicas-per-gpu must be a positive integer.' >&2
   exit 1
 fi
+
+for port_base in "$RENDER_PORT_BASE" "$CARLA_PORT_BASE"; do
+  if [[ ! "$port_base" =~ ^[1-9][0-9]{0,4}$ ]] || (( port_base > 65535 )); then
+    echo '[ERROR] Render and CARLA port bases must be TCP ports from 1 to 65535.' >&2
+    exit 1
+  fi
+done
 
 # Resolve preset groups
 expand_methods() {
@@ -290,6 +306,13 @@ TS="$(date +%Y%m%d_%H%M%S)"
 OUT_DIR="${OUT_DIR:-$ROOT/.eden/results/full_bench_${TS}}"
 LOG_DIR="$OUT_DIR/_logs"
 mkdir -p "$OUT_DIR" "$LOG_DIR"
+if (( ! DRY_RUN )); then
+  exec {RUN_LOCK_FD}>"$OUT_DIR/.benchmark.lock"
+  if ! flock -n "$RUN_LOCK_FD"; then
+    echo "[ERROR] A benchmark already owns the output directory $OUT_DIR." >&2
+    exit 1
+  fi
+fi
 
 source "$ROOT/tools/eden/env.sh"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1 HF_HUB_OFFLINE=1
@@ -327,16 +350,16 @@ wait_http_ok() {
   local logf="${5:-}"
   local t=0
   while (( t < timeout_s )); do
+    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+      echo "  [ERROR] $name process (PID=$pid) exited early! Log tail ($logf):" >&2
+      [[ -f "$logf" ]] && tail -n 25 "$logf" >&2
+      return 1
+    fi
     local code
     code="$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" 2>/dev/null || echo 000)"
     if [[ "$code" =~ ^[0-9]+$ ]] && (( code >= 200 && code < 400 )); then
       echo "  [OK] $name ready at $url (HTTP $code, ${t}s)"
       return 0
-    fi
-    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
-      echo "  [ERROR] $name process (PID=$pid) exited early! Log tail ($logf):" >&2
-      [[ -f "$logf" ]] && tail -n 25 "$logf" >&2
-      return 1
     fi
     sleep 2
     t=$((t + 2))
@@ -353,15 +376,27 @@ start_render_servers() {
   for ((replica=0; replica<RENDER_REPLICAS_PER_GPU; replica++)); do
     for gpu in "${_gpus_ref[@]}"; do render_devices+=("$gpu"); done
   done
-  local base_port=18771
-  local carla_base_port=24600
+  if (( RENDER_PORT_BASE + ${#render_devices[@]} - 1 > 65535 ||
+        CARLA_PORT_BASE + (${#render_devices[@]} - 1) * 10 + 2 > 65535 )); then
+    echo '[ERROR] The replica count exceeds the available port range.' >&2
+    return 1
+  fi
+  if (( ! DRY_RUN )); then
+    local render_port
+    for ((render_port=RENDER_PORT_BASE; render_port<RENDER_PORT_BASE+${#render_devices[@]}; render_port++)); do
+      if ( : >"/dev/tcp/127.0.0.1/$render_port" ) 2>/dev/null; then
+        echo "[ERROR] Render port $render_port is already in use. Set --render-port-base or pass an existing service with --render-urls." >&2
+        return 1
+      fi
+    done
+  fi
   RENDER_URLS_LIST=()
   local _pids=()
   local _logs=()
   for idx in "${!render_devices[@]}"; do
     local g="${render_devices[$idx]}"
-    local port=$((base_port + idx))
-    local carla_port=$((carla_base_port + idx * 10))
+    local port=$((RENDER_PORT_BASE + idx))
+    local carla_port=$((CARLA_PORT_BASE + idx * 10))
     local ue_inst="bench_r${idx}_gpu${g}_p${port}"
     local logf="$LOG_DIR/render_gpu${g}_p${port}.log"
     echo "  [spawn] Render Server GPU=$g port=$port carla_port=$carla_port -> $logf"
@@ -588,6 +623,9 @@ for method in "${METHODS[@]}"; do
   fi
   if (( RENDER_QUEUE )) && [[ "$method" == coap || "$method" == coap-rare-vlm ]]; then
     CMD+=(--render-queue)
+  fi
+  if (( RECORD_TRACE )) && [[ "$method" == coap || "$method" == coap-headless || "$method" == coap-rare-vlm ]]; then
+    CMD+=(--record-trace)
   fi
   (( TICKS > 0 )) && CMD+=(--ticks "$TICKS")
   (( SHIELD )) && CMD+=(--shield)

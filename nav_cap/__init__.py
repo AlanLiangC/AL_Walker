@@ -14,7 +14,7 @@ from nav_cap.types import (
     WorldState,
 )
 
-COAP_VERSION = 36
+COAP_VERSION = 37
 COAP_NAME = f"CoaP v{COAP_VERSION}"
 
 __all__ = [

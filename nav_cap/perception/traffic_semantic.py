@@ -64,7 +64,7 @@ class TrafficSemanticSkill:
         cfg = cfg or {}
         self.stop_sign_hold_s = float(cfg.get("stop_sign_hold_s", 0.55))
         self.associate_nearby_signal_with_paint = bool(cfg.get("associate_nearby_signal_with_paint", False))
-        self.prefer_pedestrian_signal = bool(cfg.get("prefer_pedestrian_signal", False))
+        self.prefer_pedestrian_signal = bool(cfg.get("prefer_pedestrian_signal", True))
         self.track_painted_entrance = bool(cfg.get("track_painted_entrance", False))
         self.reset()
 
@@ -300,7 +300,7 @@ class TrafficSemanticSkill:
 
     def _observe_stop_approach(
         self, ego: EgoState, sim_time: float, detections: list[VisualDetection], paint_dist: float | None,
-        lights: list[VisualDetection],
+        lights: list[VisualDetection], *, painted_entrance: float | None = None,
     ) -> _StopApproach | None:
         fx, fz = math.sin(ego.yaw), -math.cos(ego.yaw)
         approach = self._stop_approach
@@ -329,7 +329,21 @@ class TrafficSemanticSkill:
         # A near-side sign poses a constraint at the crossing beyond its post.
         # Only accept the paint estimate when it describes the same entrance.
         distance = sign.rel_forward + 0.75
-        if paint_dist is not None and abs(paint_dist - distance) < 1.1:
+        earlier_crosswalk_stop = (
+            painted_entrance is not None and 0.0 < painted_entrance < 3.5
+            and distance > painted_entrance + 2.5
+        )
+        if earlier_crosswalk_stop:
+            # The next confirmed entrance is closer than the sign-based stop
+            # estimate. Yield at that entrance until its right-of-way is clear.
+            # Keep the mandatory stop in the near-entrance window when the paint
+            # starts before the crossing boundary.
+            distance = painted_entrance + 0.20
+            if paint_dist is not None and paint_dist > 2.20 and paint_dist - painted_entrance > 1.40:
+                # When current metric paint is still distant, keep a buffer
+                # before it without committing to an earlier stale projection.
+                distance = max(distance, paint_dist - 0.65)
+        elif paint_dist is not None and abs(paint_dist - distance) < 1.1:
             distance = 0.75 * distance + 0.25 * paint_dist
         confidence = min(0.88, sign.score + 0.15)
         if approach is None:
@@ -344,6 +358,10 @@ class TrafficSemanticSkill:
                 if not approach.cleared and approach.hold_s == 0.0:
                     approach.x += approach.fx * (0.35 * error)
                     approach.z += approach.fz * (0.35 * error)
+            elif earlier_crosswalk_stop and error < 0.0 and not approach.cleared and approach.hold_s == 0.0:
+                approach = self._stop_approach = _StopApproach(
+                    ego.x + fx * distance, ego.z + fz * distance, fx, fz, sim_time, confidence
+                )
         return approach
 
     def _observe_painted_entrance(
@@ -448,18 +466,19 @@ class TrafficSemanticSkill:
         lights = [d for d in detections if d.category == "TRAFFIC_LIGHT" and d.score >= 0.34
                   and 0.5 < d.rel_forward < 16.5 and abs(d.rel_left) < 4.5]
         paint_dist = cv_res["crosswalk_depth_m"] if cv_res is not None else None
-        paint_entrance = None
-        if self.track_painted_entrance and cv_res is not None:
-            paint_entrance = self._observe_painted_entrance(
-                ego, obs.sim_time, paint_dist, float(cv_res["crosswalk_center_u"]),
-            )
-            if paint_entrance is not None:
-                cw_detected = True
-                dist_stop = min(dist_stop, paint_entrance)
+        tracked_entrance = (
+            self._observe_painted_entrance(ego, obs.sim_time, paint_dist, float(cv_res["crosswalk_center_u"]))
+            if cv_res is not None else None
+        )
+        paint_entrance = tracked_entrance if self.track_painted_entrance else None
+        if paint_entrance is not None:
+            cw_detected = True
+            dist_stop = min(dist_stop, paint_entrance)
         ungrounded_red = obs.depth is None and cv_res is not None and cv_res["signal"] == "RED"
         approach = self._observe_stop_approach(
             ego, obs.sim_time, [] if ungrounded_red else detections,
             paint_entrance if paint_entrance is not None else paint_dist, lights,
+            painted_entrance=tracked_entrance,
         )
         stop_entry = approach.distance(ego) if approach is not None else float("inf")
         work_zone = work_zone or any(

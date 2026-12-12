@@ -1,6 +1,6 @@
-# ABotN-Bench 3DGS 基准集成、交互式网页测评台与论文闭环对齐报告
+# ABotN-Bench 官方评测与 Web Studio
 
-本项目在 `AL_Walker` 工作空间中集成了 **ABotN-Bench**（`amap-cvlab/ABot-Navigation` 的 `ABotN-Bench` 分支，对应论文 ABot-N1，arXiv:2607.10383）。网页测评台（`http://127.0.0.1:8792/`）覆盖 38 个 3DGS 场景与 628 条任务，包括 PointBench Outdoor 225 条、Indoor 240 条及 POIBench 163 条。三个分集与 CityNav 共用 **[CoaP v36](coap_architecture.md)** 决策核心，v36 定义 32 项 AST 沙箱技能，默认以 0 次 VLM 调用运行。
+[CoaP v37](coap_architecture.md) 是 ABotN-Bench 与 CityNav 的统一交付策略。ABotN-Bench 来自 `amap-cvlab/ABot-Navigation` 的 `ABotN-Bench` 分支，对应 ABot-N1（arXiv:2607.10383）。评测覆盖 38 个独立 3DGS 场景、三个分集及 628 条任务。CoaP 使用三个视角的 RGB-D、里程计与目标位置在线建图，默认在线 VLM 调用为 0。
 
 ---
 
@@ -49,7 +49,7 @@ bash scripts/abotn_ctl.sh stop
    - 右侧 **交互式占据栅格 BEV 地图**：实时叠加 GT A* 参考路径、已走轨迹、模型预测的 5 步未来航点与碰撞标记；支持 **WASD / QE 键盘自由漫游** 与 **点击地图任意位置瞬移观察 3DGS 场景**；
    - 实时刷新官方指标（`SR<3col` / `SR<1col` / `SR<2m`、`SPL`、`TCR`、`DCR`、碰撞计数、距终点距离与单步推理/渲染耗时）。
 2. **Tab 2 — 论文指标对齐排行榜与批量评测**：
-   - 自动扫描 `.eden/results/abotn_bench/` 中的全量评测结果，与 **ABot-N1 论文 Table 3 / Table 4 / Table 5** 逐项对照并高亮偏差 `ΔSR`；
+   - 读取 `.eden/results/abotn_bench/` 中的评测汇总（CoaP v37 全量成绩位于 `coap_v37_full/`），与 **ABot-N1 论文 Table 3 / Table 4 / Table 5** 逐项对照并高亮偏差 `ΔSR`；
    - 支持直接从网页端下发单分集/多场景批量评测任务并查看实时日志。
 
 ---
@@ -66,37 +66,29 @@ bash scripts/abotn_ctl.sh stop
 3. **修复 SocialNav 上游权重加载缺陷（AMAP-EAI/SocialNav Issue #10）**：
    - 诊断发现 `SocialNav` 官方仓库自带的 `transformers/src/transformers/modeling_utils.py`（L5071–5106）在 `from_pretrained` 加载完 safetensors 之后，错误地用随机初始化覆写了 **43 个 action-expert 权重张量**（`query_action`、`query_multihead_multi_attn.blocks.0–3`、`velocity_predictor.{pos_emb,cond_pos_emb}`），且不报任何 missing key，导致模型输出完全忽略目标点（Outdoor 初始复现为 `0%`）。
    - 在 `abotn_bench/agents/socialnav.py` 中实现加载后直接从 checkpoint `.safetensors` 还原并校验全部 **283 个 action-expert 张量**，配合官方慢速图像处理器（`use_fast=False`）与 392px 等比缩放后，SocialNav Outdoor 全量 225 任务立刻恢复至 **`70.22%`**（与论文 `72.0%` 仅差 `-1.78%`）。
-4. **CoaP v36（0 VLM / 100% 零真值 / 零训练，32 项 AST 种子技能）**（`nav_cap/perception/online_semantic_map.py`、`nav_cap/skills/seed_skills.py`、`abotn_bench/agents/coap_agent.py`）：
-   - 严格 **100% 零真值、零训练、0 额外大模型**：绝不读取 `occ_map` / `height_map` / `gt_path`，仅使用机载 3DGS 三视图 RGB + 像素对齐米制 Depth + 里程计与目标点，以**同一套统一架构**同时服务 PointBench Outdoor、PointBench Indoor 与 POIBench：
-     1. **室外街景与路口六项通用算法机制（Native `640×720` Mapillary Vistas 65 类语义 + `0.25m` 在线地图）**：
-        - **白漆门控近距贝叶斯语义覆写 + BEV 白漆斑马线校验**：将高对比度中性白漆投影至 BEV（`zebra_paint_votes`）并做 `1.0m` 膨胀以无损桥接 `0.45m` 条纹间沥青缝；近距（`<7.5m`）实测 `SEM_ROAD` 仅在无白漆支撑区域衰减远距残留的 `crosswalk_votes`，同时彻底解耦 `crosswalk_votes` 与 `walk_votes`、对近距无漆外溢边缘施加额外代价惩罚；
-        - **真实城市行人优先级层级（`Sidewalk 1.00 < Crosswalk 1.40 < Unobs 3.55 << Road 11.5–22.0`）**：优先保持在连续安全人行道上，仅在确需过街时使用斑马线；
-        - **边缘主导中轴碗 + 内部非对称路口中心排斥**：保留双侧 `2.05` 强边缘排斥防止压线越界，同时在 `rd_dist_m >= 1.10m` 的斑马线安全内部叠加基于 `10m×10m` 局域车道密度的路口中心排斥（`0.55 * road_area_dens`），自动偏向更安全的外侧/人行道侧；
-        - **正交对齐精确路口箱外推（`bridge_u | bridge_v | (ext_u & ext_v)`）**：由最长斑马线连通域拟合街道主轴旋转至 `(u, v)` 帧，仅补全同轴内部空隙与双向车道交集路口箱，补足远半侧未观测路口且绝不误涂直行路段人行道；
-        - **纯 `PED → HAZ` 有向边跃迁二极管（`+16.0`）+ 路口豁免路缘软势垒（`5.80`）**：仅对已验证行人面跨越至危险面施加单向跃迁惩罚（回返行人面与院内通道均为 `0.0`）；
-        - **曲率感知转角致密执行 + 确认循环拓扑脱困**：内置 **`CrosswalkCornerAlignmentSkill`（prio=31）** 与 **`AntiLoopTopologicalSkill`（prio=33）**，转弯弯角 `>24°` 自动加密步长至 `0.52m` 并启用语义防切角弦截断，确认多次空间复访循环自动触发拓扑脱困；
-     2. **室内窄门解封在线 A\* 与实时窄光束 LiDAR 护盾**：`r_hard=0.18m` + 强居中软代价 `w_wall=11.0` + 未观测空洞惩罚（`1.42`）+ `detour > 2.05` 自动降级（`0.12m / 0.09m`），并在 `SHARP_ASTAR_PIVOT` 与 `FAN_CHORD_SHIELD` 引入窄光束（`±4.5°`）瞬时 LiDAR 校验，根除局部穿墙碰撞；
-     3. **32 项 AST 种子技能**，包括 24 项 CityNav 基础技能和 8 项在线建图与路口、室内拓扑技能。 [v36 技能清单](coap_architecture.md#54-v36-在线建图与拓扑技能)
+4. **CoaP v37 的传感器适配**：
+   - 策略输入为三视角 RGB-D、里程计和任务给定的目标位置。占据真值、高度图和参考轨迹由评测器独立使用。
+   - 室外适配使用 0.25 m 在线语义地图，用白漆校验、人行道代价和路口拓扑约束 A*，并在转角收窄跟踪走廊。
+   - 室内适配使用窄门净空、居中代价和窄束深度重建 LiDAR 校验。POI 沿用相同决策核心，由评测器提供入口位置和到达规则。
+   - 三个分集共享 32 项种子技能，由观测与地图摘要触发。 [架构与技能清单](coap_architecture.md#54-在线建图与拓扑技能)
 
 ---
 
 ## 4. 全量闭环评测与原论文指标对齐结果
 
-**CoaP v36 统一架构的全量闭环成绩**由 ABotN 官方评测器计算。三个分集共 628 条任务，各分集的现役汇总位于 `.eden/results/abotn_bench/{outdoor,indoor,poi}/coap/paper_comparison.json`，Web Studio 从这些结果读取版本与指标。
+CoaP v37 已完成三个分集。相对 v36，Outdoor 的 SR / SPL 上升 0.44 / 0.24 个百分点，Indoor 下降 0.42 / 0.71 个百分点，POI 的 SR 持平、SPL 下降 0.03 个百分点。 [正式汇总及 v36 对照](results/coap_v37.json) · [本机逐分集成绩](../.eden/results/abotn_bench/coap_v37_full/summary.json)
 
-下表为 v36 默认策略配置合入本轮导航优化前的官方评测存档。 [当前统一配置](../configs/nav_cap_default.yaml)
-
-| 基准分集 | 全量任务 | CoaP v36 SR / SPL | 细分表现 | 论文参考 |
-| --- | ---: | ---: | --- | --- |
-| PointBench Outdoor | 225 | **88.89% / 85.33%**（200/225） | Short 97.33% / 95.70%，Medium 89.33%，Long 80.00%，原始到达率 97.78% | SR 高于 ABot-N0（76.9%）11.99 个百分点。Short 的 SR / SPL 高于 ABot-N1（96.0% / 95.6%）。 |
-| PointBench Indoor | 240 | **89.17% / 75.28%**（214/240） | Easy 90.00%，Hard 88.33%，95.0% 零碰撞 | SR 接近 ABot-N0（89.6%），相差 0.43 个百分点。 |
-| POIBench | 163 | **96.32% / 93.79%**（157/163） | 5/163 个任务发生碰撞（3.1%） | SR / SPL 分别高于 ABot-N1（77.3% / 72.6%）19.02 / 21.19 个百分点。CoaP 使用入口坐标，ABot-N1 使用 POI 名称与三视 RGB。 |
+| 分集 | 任务数 | v37 SR / SPL | 细分表现 |
+| --- | ---: | ---: | --- |
+| PointBench Outdoor | 225 | **89.33% / 85.57%**（201/225） | Short 97.33% / 95.83%，Medium 89.33% / 83.55%，Long 81.33% / 77.35%，原始到达率 97.78% |
+| PointBench Indoor | 240 | **88.75% / 74.57%**（213/240） | Easy 90.00% / 74.15%，Hard 87.50% / 75.00%，95.0% 的任务零碰撞 |
+| POIBench | 163 | **96.32% / 93.76%**（157/163） | 5/163 个任务发生碰撞（3.1%） |
 
 ### 4.1 ABotN-PointBench Outdoor（全量 225 任务，对应论文 Table 3，`SR<3col` / `SPL`）
 
 | 方法 | 类型 / 说明 | 复现 `SR<3col` (%) | 复现 `SPL` (%) | 复现 L / M / H (%) | 论文 Table 3 `SR` / `SPL` (%) | 备注 / `ΔSR` |
 | :--- | :--- | ---: | ---: | :---: | :---: | :--- |
-| **CoaP v36** | **0.25 m 在线语义 A\*，0 VLM / 0 GT / 0 训练** | **88.89** | **85.33** | **97.3 / 89.3 / 80.0** | — | **`200/225`**，`cross1` `93.3%`、`cross3` `73.3%`、`cross2` `66.7%` |
+| **CoaP v37** | 0.25 m 在线语义 A\* | **89.33** | **85.57** | 97.33 / 89.33 / 81.33 | — | 201/225，原始到达率 97.78% |
 | **SocialNav** | 官方 SAFE-GRPO（修复加载 bug） | **70.22** | **65.93** | **89.3 / 64.0 / 57.3** | 72.0 / 71.9 (`93.3/64.0/58.7`) | **-1.78%** |
 | **CityWalker** | 官方 ONNX 权重（复用 `.eden/baselines`） | **56.44** | **55.31** | 88.0 / 50.7 / 30.7 | 48.9 / 48.3 (`73.3/40.0/33.3`) | +7.54% |
 | **GNM** | 官方 ImageGoal 权重 + 拓扑子图记忆 | **44.44** | **43.76** | 54.7 / 41.3 / 37.3 | 39.1 / 36.7 (`66.7/32.0/18.7`) | +5.34% |
@@ -110,7 +102,7 @@ bash scripts/abotn_ctl.sh stop
 
 | 方法 | 类型 / 说明 | 复现 `SR<1col` (%) | 复现 `SPL` (%) | 复现 Easy / Hard (%) | 论文 Table 4 `SR` / `SPL` (%) | 备注 / `ΔSR` |
 | :--- | :--- | ---: | ---: | :---: | :---: | :--- |
-| **CoaP v36** | **3DGS RGB-D + 窄门在线 A\*，0 VLM / 0 GT / 0 训练** | **89.17** | **75.28** | **90.0 / 88.3** | — | **`214/240`**，95.0% 零碰撞 |
+| **CoaP v37** | 3DGS RGB-D + 窄门在线 A\* | **88.75** | **74.57** | 90.00 / 87.50 | — | 213/240，95.0% 零碰撞 |
 | **SocialNav** | 官方 SAFE-GRPO（`step_scale=0.30`） | **32.50** | **30.46** | **35.8 / 29.2** | 42.5 / 42.5 (`46.7 / 38.3`) | -10.00% |
 | **CityWalker** | 官方 ONNX 权重（复用 `.eden/baselines`） | **19.58** | **19.53** | **20.8 / 18.3** | 21.7 / 21.6 (`23.3 / 20.0`) | **-2.12%** |
 | **ViNT** | 官方 ImageGoal 权重 + 拓扑子图记忆 | 16.25 | 15.23 | 20.0 / 12.5 | 27.9 / 27.9 (`32.5 / 23.3`) | -11.65% |
@@ -124,7 +116,7 @@ bash scripts/abotn_ctl.sh stop
 
 | 方法 | 输入设定 / 说明 | 复现 `SR<2m` (%) | 复现 `SPL` (%) | 论文 Table 5 `SR` / `SPL` (%) | 说明 |
 | :--- | :--- | ---: | ---: | :---: | :--- |
-| **CoaP v36** | **3DGS RGB-D + 0.25 m 语义 A\* + 入口坐标，0 VLM / 0 训练** | **96.32** | **93.79** | — | **`157/163`**，5/163 个任务记录碰撞（3.1%） |
+| **CoaP v37** | 3DGS RGB-D + 在线语义 A\* + 入口坐标 | **96.32** | **93.76** | — | 157/163，5/163 个任务记录碰撞（3.1%） |
 | **CityWalker** | 坐标条件（`target_position` 参考上限） | 97.55 | 93.89 | — | 使用 `PoiGoalObservation` 入口相对坐标 |
 | *DirectGoal（几何对照）* | 直线朝向入口坐标（无避障） | 95.71 | 95.17 | — | 7/163 次碰撞 |
 | **SocialNav** | 坐标条件（`target_position` 参考上限） | 89.57 | 75.08 | — | 17/163 次碰撞 |
@@ -133,39 +125,24 @@ bash scripts/abotn_ctl.sh stop
 
 ---
 
-## 5. 论文对齐与单一统一架构核心结论
+## 5. 与论文结果的对照
 
-1. **原生点目标基线与原论文高度一致**：
-   - **SocialNav Outdoor**：复现 `70.22%` vs 论文 `72.0%`（**`Δ = -1.78%`**），Medium 档完全吻合（`64.0% vs 64.0%`）、Long 档仅差 `-1.4%`（`57.3% vs 58.7%`）；
-   - **CityWalker Indoor**：复现 `19.58% / 19.53%` vs 论文 `21.7% / 21.6%`（**`Δ = -2.12%`**），Easy/Hard 均在 ±2.5% 内。
-2. **CoaP v36 全量闭环成绩**
-   - **PointBench Outdoor（最高优先级主指标）**完成 200/225 个任务，SR / SPL 为 **88.89% / 85.33%**。SR 高于 ABot-N0（76.9%）11.99 个百分点。Short 的 SR / SPL 为 97.33% / 95.70%，高于 ABot-N1 的 96.0% / 95.6%。Medium 和 Long 的 SR 分别为 89.33% 和 80.00%，原始到达率为 97.78%。5 个场景达到 100% SR，`cross1`、`cross3`、`cross2` 分别为 93.33%、73.33%、66.67%。
-   - **PointBench Indoor** 完成 214/240 个任务，SR / SPL 为 **89.17% / 75.28%**。Easy 和 Hard 的 SR 分别为 90.00% 和 88.33%，95.0% 的任务零碰撞。
-   - **POIBench** 在入口坐标条件下完成 157/163 个任务，SR / SPL 为 **96.32% / 93.79%**。5 个任务发生碰撞（3.1%）。
-   - **Outdoor 失败根因拆解与算法突破详录**：详见 [ABotN-PointBench Outdoor 失败问题深度分析与 CoaP v36 突破报告](abotn_outdoor_failure_analysis.md)。
+Outdoor 的总 SR 比 ABot-N0 高 12.43 个百分点，比 ABot-N1 低 3.57 个百分点。Short 档 SR / SPL 为 97.33% / 95.83%，ABot-N1 为 96.0% / 95.6%。Indoor 的 SR 比 ABot-N0 低 0.85 个百分点。
 
-历史消融中，CoaP v20 的 POIBench 成绩为 `98.77% SR / 96.46% SPL`，v19 + Qwen2.5-VL-7B 的 PointBench Indoor 成绩为 `90.83% SR / 76.58% SPL`。对应归档目录为 `.eden/results/abotn_bench_archive/poi_coap_v20/` 与 `.eden/results/abotn_bench_archive/indoor_coap_v19_vlm/`。
-
----
+POI 的 SR / SPL 比 ABot-N1 高 19.02 / 21.16 个百分点。CoaP 接收 POI 入口坐标，论文中的 ABot-N1 接收 POI 名称和三视 RGB。两者的输入条件需随成绩一起引用。 [历史消融](coap_ablations.md#abotn-bench) · [Outdoor 错误分析](abotn_outdoor_failure_analysis.md)
 
 ## 6. 常用命令行评测示例
 
 ```bash
 source tools/eden/env.sh
-export PYTHONPATH=".:$CITYNAV_EDEN_ROOT/abotn_bench/ABot-Navigation:$PYTHONPATH"
-export NO_PROXY="${NO_PROXY:+$NO_PROXY,}localhost,127.0.0.1,::1"
 
-# 1. 运行单方法官方协议闭环评测（支持 outdoor / indoor / poi）
-"$EDEN_PY" -m abotn_bench.eval_runner \
-  --split outdoor --method socialnav \
-  --device cuda:1 --output-dir .eden/results/abotn_bench/outdoor/socialnav
+# 预检可见 GPU、分集和任务数
+"$EDEN_PY" -m scripts.run_abotn_benchmark --dry-run
 
-# 2. 运行 CoaP v36 的 3DGS RGB-D 全量闭环评测
-"$EDEN_PY" -m abotn_bench.eval_runner \
-  --split indoor --method coap \
-  --device cuda:2 --output-dir .eden/results/abotn_bench/indoor/coap
-
-# 3. 运行单元测试与 Web Studio 端到端闭环测试
-PYTHONPATH=".:$CITYNAV_EDEN_ROOT/social/python:$CITYNAV_EDEN_ROOT/abotn_bench/ABot-Navigation:$PYTHONPATH" \
-  "$EDEN_PY" -m unittest tests/test_abotn_bench.py -v
+# 用全部可见 GPU 运行 628 条任务，每卡 2 个 worker
+"$EDEN_PY" -m scripts.run_abotn_benchmark
 ```
+
+默认输出为 `.eden/results/abotn_bench/coap_v37_full/`。续跑使用同一命令和输出目录，脚本校验运行协议并跳过已完成任务。`summary.json` 保存分集进度和已完成分集的官方指标。可用 `--gpus 0,1,2,3` 选择可见设备的索引，用 `--workers-per-gpu 1` 降低显存压力。多组任务同时运行时，可用 `--render-port-base` 和 `--output` 分配各自的端口和目录。
+
+调试时使用 `--smoke`（每个选定分集 1 条），默认写到独立目录。单独跑 Outdoor 时指定 `--split outdoor --output .eden/results/abotn_bench/outdoor/coap_v37`。复现其他论文基线可以先用 `scripts/abotn_ctl.sh start render` 启动渲染，再运行 `"$EDEN_PY" -m abotn_bench.eval_runner --split outdoor --method socialnav --device cuda:0`。

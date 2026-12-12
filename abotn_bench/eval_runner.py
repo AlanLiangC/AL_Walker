@@ -34,7 +34,7 @@ from abotn_evaluator.poi_goal.metrics import analyze_and_report as analyze_poi  
 from abotn_evaluator.point_goal.evaluator import PointGoalEvaluator, make_eval_config  # noqa: E402
 from abotn_evaluator.point_goal.metrics import analyze_and_report as analyze_point  # noqa: E402
 from abotn_evaluator.render_client import CameraConfig, GaussianRenderer  # noqa: E402
-from abotn_evaluator.scene import GaussianScene  # noqa: E402
+from abotn_evaluator.scene import Episode, GaussianScene  # noqa: E402
 
 
 class LocalGaussianRenderer(GaussianRenderer):
@@ -104,6 +104,25 @@ class ContextPoiGoalEvaluator(PoiGoalEvaluator):
         if hasattr(agent, "set_task_context"):
             agent.set_task_context(episode=episode, task=task, renderer=self.renderer, split=self.split_id)
         return super()._evaluate_task(agent, episode, task, short_memory, episode_dir)
+
+
+class SelectedGaussianScene(GaussianScene):
+    """Load annotations and collision maps only for the assigned scenes."""
+
+    def __init__(self, data_dir: str, map_dir: str, scene_ids: list[str]) -> None:
+        self.scene_ids = set(scene_ids)
+        super().__init__(local_data_path=data_dir, local_map_path=map_dir)
+
+    def _load_all_episodes(self) -> None:
+        for directory in sorted(Path(self.local_data_path).iterdir()):
+            if directory.name not in self.scene_ids or not directory.is_dir():
+                continue
+            episode = Episode.from_scene_dir(str(directory))
+            if self.local_map_path:
+                map_path = Path(self.local_map_path) / episode.episode_id
+                if map_path.exists():
+                    episode._load_map_data(str(map_path))
+            self.episodes.append(episode)
 
 
 def filter_scene(
@@ -207,6 +226,7 @@ def run_evaluation(
     device: str = "cuda:2",
     output_dir: Optional[str] = None,
     resume_dir: Optional[str] = None,
+    report_dir: Optional[str] = None,
     max_steps: int = 100,
     save_render_images: bool = False,
     scenes_filter: Optional[list[str]] = None,
@@ -228,6 +248,8 @@ def run_evaluation(
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         run_dir = (RESULTS_ROOT / split / f"{method}_{ts}").resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
+    reports = Path(report_dir).resolve() if report_dir else run_dir
+    reports.mkdir(parents=True, exist_ok=True)
 
     # Check render server health before loading heavy model weights
     ping_url = render_url.rsplit("/", 1)[0] + "/ping"
@@ -237,8 +259,11 @@ def run_evaluation(
     if r.status_code != 200:
         raise RuntimeError(f"3DGS render server not ready at {ping_url}: HTTP {r.status_code}")
 
-    scene = GaussianScene(local_data_path=scfg["data_dir"], local_map_path=scfg["map_dir"])
-    filter_scene(scene, scenes_filter=scenes_filter, max_tasks=max_tasks, shard_index=shard_index, num_shards=num_shards)
+    if scenes_filter:
+        scene = SelectedGaussianScene(scfg["data_dir"], scfg["map_dir"], scenes_filter)
+    else:
+        scene = GaussianScene(local_data_path=scfg["data_dir"], local_map_path=scfg["map_dir"])
+    filter_scene(scene, max_tasks=max_tasks, shard_index=shard_index, num_shards=num_shards)
     print(f"[ABotN-Eval] split={split} method={method} episodes={len(scene.episodes)} tasks={scene.total_tasks} out={run_dir}")
 
     renderer = LocalGaussianRenderer(
@@ -273,7 +298,10 @@ def run_evaluation(
             evaluator = ContextPoiGoalEvaluator(
                 scene=scene, renderer=renderer, config=eval_cfg, output_dir=str(run_dir), split_id=split
             )
-            evaluator.evaluate(agent, resume_dir=str(run_dir) if resume_dir else None)
+            evaluator.evaluate(
+                agent, result_path=str(reports / "eval_summary.json"),
+                resume_dir=str(run_dir) if resume_dir else None,
+            )
             report = {} if skip_metrics else analyze_poi(
                 result_dir=str(run_dir),
                 mode=scfg["mode"],
@@ -315,7 +343,7 @@ def run_evaluation(
     }
     if method == "coap":
         meta["version"] = COAP_NAME
-    (run_dir / "paper_comparison.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    (reports / "paper_comparison.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
     if comparison:
         repro = comparison["reproduced"]
