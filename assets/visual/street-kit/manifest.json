@@ -209,5 +209,38 @@
     ],
     "triangles": 144,
     "file": "../urban-kit/shop_board.usdc"
+  },
+  "treeStreet": {
+    "dimensions": [
+      4.74666166305542,
+      4.816953182220459,
+      5.022371768951416
+    ],
+    "triangles": 36878,
+    "file": "../urban-kit/treeStreet.usdc",
+    "leafCards": 14722,
+    "leafMaterial": "island_tree_01_leaves"
+  },
+  "treeStreet2": {
+    "dimensions": [
+      4.110925674438477,
+      4.067668914794922,
+      3.404395341873169
+    ],
+    "triangles": 25044,
+    "file": "../urban-kit/treeStreet2.usdc",
+    "leafCards": 9927,
+    "leafMaterial": "island_tree_02_leaves"
+  },
+  "grove": {
+    "dimensions": [
+      4.110925674438477,
+      4.067668914794922,
+      3.404395341873169
+    ],
+    "triangles": 9444,
+    "file": "../urban-kit/grove.usdc",
+    "leafCards": 2127,
+    "leafMaterial": "island_tree_02_leaves"
   }
 }

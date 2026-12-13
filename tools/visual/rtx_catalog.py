@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 from pxr import UsdShade
 
+from city_skies import SKY_HDRIS
+
 
 REPO = Path(__file__).resolve().parents[2]
 EXPORTER = REPO / "tools/visual/export-scene.mjs"
@@ -21,20 +23,6 @@ GEOMETRY_MODULES = ("authored-street", "bistro-ground", "city", "geometry", "mat
 def export(*args):
     result = subprocess.check_output(["node", EXPORTER, *map(str, args)], cwd=REPO, text=True)
     return json.loads(result)
-
-
-SKY_HDRIS = {
-    "daylight": "kloofendal_48d_partly_cloudy_puresky.hdr",
-    "midday": "qwantani_noon_puresky.hdr",
-    "overcast": "overcast_soil_puresky.hdr",
-    "after-rain": "kloofendal_overcast_puresky.hdr",
-    "morning-mist": "kloofendal_misty_morning_puresky.hdr",
-    "golden-hour": "belfast_sunset_puresky.hdr",
-    "blue-hour": "qwantani_dusk_2_puresky.hdr",
-    "rainy-night": "qwantani_night_puresky.hdr",
-    "dry-night": "qwantani_moonrise_puresky.hdr",
-    "light-snow": "snow_field_puresky.hdr",
-}
 
 
 def resolve_look(environment, look):
@@ -158,9 +146,14 @@ class Catalog:
                   *sorted((VISUAL / "vehicles").glob("*.f32.gz"))]
         for path in [*modules, *assets, Path(__file__), EXPORTER, Path(__file__).with_name("rtx-stage.py"), STYLE_FILE]:
             digest.update(path.read_bytes())
-        digest.update(Path(__file__).with_name("urban_district.py").read_bytes())
+        for name in ("urban_district.py", "streetscape.py"):
+            digest.update(Path(__file__).with_name(name).read_bytes())
         if self.has_street_kit:
             digest.update(self.street_kit.read_bytes())
+        for atlas in ("marquees.png", "backwalls.png"):
+            path = VISUAL / "urban-kit" / atlas
+            if path.is_file():
+                digest.update(path.read_bytes())
         props_manifest = VISUAL / "urban-kit/props-manifest.json"
         if props_manifest.is_file():
             digest.update(props_manifest.read_bytes())
@@ -218,11 +211,13 @@ class Catalog:
             self.prototypes = json.loads(manifest_file.read_text())
         return stage_file, self.prototypes
 
-    def compose(self, target, state):
+    def compose(self, target, state, *, animate_crowd=False):
         layout, bundle = self.layout(state["scene"])
         models, prototypes = self.models()
         dynamic = export("--roster", state["episodeId"], state["seed"], state["domain"])
         bundle["instances"] = dynamic["instances"]
+        bundle["sceneKey"] = state["scene"]
+        bundle["animateCrowd"] = animate_crowd
         style = appearance(self.base, dynamic["environment"], state.get("look"), state.get("episodeLook"))
         style["streetKit"] = self.has_street_kit
         style["urbanDesign"] = bool(bundle.get("districtDesign"))

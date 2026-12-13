@@ -2,7 +2,8 @@
 
 - Asphalt、paver 和环境光素材是 Poly Haven 的 [Aerial Asphalt 01](https://polyhaven.com/a/aerial_asphalt_01)、[Concrete Pavers](https://polyhaven.com/a/concrete_pavers) 和 [Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky)。[CC0 许可](https://polyhaven.com/license)
 - `sedan-e30.glb` 源自 Martin Trafas 的 [FREE BMW M3 E30](https://sketchfab.com/3d-models/free-bmw-m3-e30-ac3c7013434e403e8faff87948caf422)。使用 Auto Atlas 提供的 [GLB 衍生文件](https://github.com/ahnuchen/auto-atlas/blob/master/public/models/free_bmw_m3_e30.glb)，解开 Meshopt 压缩。CityNav 渲染时将其适配到原车辆尺寸、朝向和颜色。[CC BY 4.0 许可](https://creativecommons.org/licenses/by/4.0/)
-- `delivery-van.glb` 源自 tevy 的 [High-Roof Delivery Van，v1 LOD1](https://tevy.dev/models/delivery-van)。解开 Meshopt 压缩并移除栅格控制图未使用的 BasisU 贴图。两个车辆的衍生网格位于 `vehicles/`。[CC0 1.0 许可](https://creativecommons.org/publicdomain/zero/1.0/)
+- `delivery-van.glb` 源自 tevy 的 [High-Roof Delivery Van，v1 LOD1](https://tevy.dev/models/delivery-van)。解开 Meshopt 压缩并移除栅格控制图未使用的 BasisU 贴图。这两种车辆的衍生网格位于 `vehicles/`。[CC0 1.0 许可](https://creativecommons.org/publicdomain/zero/1.0/)
+- `vehicles/` 新增 tevy 的 [SUV](https://tevy.dev/models/suv)、[Hatchback](https://tevy.dev/models/hatchback) 和 [Family Sedan](https://tevy.dev/models/family-sedan)。前两款使用 v1 LOD0，第三款使用 v1 LOD1。按载具代理统一尺寸、拆分车灯和车漆，并添加格栅与虚构号牌。[下载地址与校验值](vehicles/sources.json) · [CC0 1.0 许可](https://creativecommons.org/publicdomain/zero/1.0/)
 - `casual-walker.glb` 源自 tevy 的 [Casual Walker，v1 LOD1](https://tevy.dev/models/casual-walker)。解开 Meshopt 和 BasisU，`casual-walker.f32.gz` 保存标准站姿和八个步行周期姿势。[CC0 1.0 许可](https://creativecommons.org/publicdomain/zero/1.0/)
 - `concrete_wall_006_*_1k.jpg` 是 Poly Haven 的 [Concrete Wall 006](https://polyhaven.com/a/concrete_wall_006) 漫反射和法线贴图。[CC0 许可](https://polyhaven.com/license)
 - `grass_ground_*_1k.jpg` 是 Poly Haven 的 [Grass Ground](https://polyhaven.com/a/grass_ground) 漫反射和法线贴图。[CC0 许可](https://polyhaven.com/license)
@@ -13,8 +14,9 @@
 - `street-kit/tree-canopy.usdc` 是 Tree Small 02 的叶片卡片衍生模型：按原始 glTF 中连通叶簇的位置和 UV 重建树冠，保留原纹理以及 `tree.usdc` 的简化树干和枝条。由 `tools/visual/prepare-street-canopy.py` 重建；原始树木 USD 保留。
 - `street-kit/surfaces/` 与 `street-kit/skies/` 使用 Poly Haven 的 Worn Asphalt、Concrete Pavement 02、Brick Pavement 04 和 Overcast Soil Pure Sky。[CC0 许可](https://polyhaven.com/license)
 - `urban-kit/` 的建筑由 CityNav 按米制尺寸生成并按街块和材质合批，墙面使用 Poly Haven 的 [Brick Wall 10](https://polyhaven.com/a/brick_wall_10) 与 [Concrete Wall 008](https://polyhaven.com/a/concrete_wall_008)。新树冠由 [Island Tree 01](https://polyhaven.com/a/island_tree_01) 简化枝干并重建叶片卡片，原始下载地址和 SHA256 保存在 `urban-kit/sources.json`。[CC0 许可](https://polyhaven.com/license)
-- `urban-kit/shop-interiors.png` 由内置 ImageGen 生成，作为三维店铺内的静态室内背景；提示词在 `urban-kit/prompts.json`。`shop-signs.svg` 和对应 PNG 是项目自制的店招图集。运行时不调用图像生成模型。
-- `people/` 的八种行人外观及步行循环来自 Microsoft Rocketbox。CityNav 将动画重定向并按体型调整身高，每种外观烘焙 24 个步行姿态和 1 个站立姿态。位置和步行相位由交通仿真驱动。[Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) · [来源版本](people/sources.json) · [MIT 许可及版权声明](people/LICENSE.md)
+- `urban-kit/treeStreet.usdc`、`treeStreet2.usdc`、`grove.usdc` 由现有 [Island Tree 01](https://polyhaven.com/a/island_tree_01) 和 [Island Tree 02](https://polyhaven.com/a/island_tree_02) 生成，保留树干和原叶片材质，按空间分组抽取树冠面片。[CC0 许可](https://polyhaven.com/license)
+- `urban-kit/marquees.png` 与 `backwalls.png` 是 CityNav 自制的矢量店招与室内立面图集，使用 `tools/visual/build-shop-art.py` 排版和光栅化。橱窗陈列、雨篷、棕榈、灯笼、帆船和灯塔由 `streetscape.py` 建模。旧版 `shop-interiors.png` 由 ImageGen 生成，仅为历史版本保留，v5 合成街区不再引用。
+- `people/` 的 16 种成人外观与基础步态来自 [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox)。每种外观包含 24 个步行姿态和一个站立姿态。CityNav 为其中 8 种外观另制交谈手势，并用 Male_Adult_06 的骨骼和自制车架烘焙了 24 个骑行姿态。[来源版本及转换参数](people/sources.json) · [MIT 许可及版权声明](people/LICENSE.md)
 
 
 ## 原生城市与社会导航

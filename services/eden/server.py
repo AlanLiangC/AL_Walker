@@ -141,7 +141,8 @@ class Service:
             "Access-Control-Allow-Headers": "Authorization, Content-Type",
             "Access-Control-Expose-Headers": (
                 "X-CityNav-Frame, X-CityNav-Tick, X-CityNav-Render-Ms, X-CityNav-Method, "
-                "X-CityNav-Session, X-CityNav-Reference, X-CityNav-Native-Sensors, Server-Timing"
+                "X-CityNav-Session, X-CityNav-Reference, X-CityNav-Native-Sensors, "
+                "X-CityNav-Presentation, Server-Timing"
             ),
         }
         if origin:
@@ -339,8 +340,9 @@ def main():
     if args.initial_renderer:
         launch["renderer"] = args.initial_renderer
     async def launch_city(req):
-        selected = {key: req.query[key] for key in ("edenCompare", "edenDiagnostics", "view", "episode", "renderer", "renderBench")
-                    if key in req.query}
+        allowed = ("edenCompare", "edenDiagnostics", "view", "episode", "renderer", "renderBench",
+                   "look", "presentation")
+        selected = {key: req.query[key] for key in allowed if key in req.query}
         return web.HTTPFound("/src/?" + urlencode(launch | selected))
 
     async def source_page(_):
@@ -458,6 +460,7 @@ def main():
         native_catalog={**complete_catalog,"scenes":list(native_maps),"nativeMaps":native_maps,
             "episodes":{k:v for k,v in complete_catalog["episodes"].items() if v in native_maps},
             "domains":[d for d in complete_catalog["domains"] if d!='blizzard'],
+            "presentationLooks":complete_catalog["looks"],
             "looks":[look for look in complete_catalog["looks"] if look!='light-snow']}
         cli=(sys.executable,REPO/"tools/visual/native-city-worker.py",native_root)
         photo=PhotoRenderer(cli,None,REPO/"assets/visual/rain-junction.json",args.photo_gpu,

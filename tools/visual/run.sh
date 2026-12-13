@@ -20,6 +20,7 @@ if { [ "${1:-}" = --native ] || [ "${1:-}" = --unreal ] || [ "$#" -eq 0 ]; } &&
   if [ "$#" -gt 0 ]; then shift; fi
   legacy=()
   if [ -s "$ue_module" ] && [ -x "$unreal/Engine/Binaries/Linux/UnrealEditor" ]; then
+    prepare_ue
     legacy=(--photo-unreal "$unreal")
   fi
   exec bash tools/eden/run.sh passthrough --port 8771 --photo-native-city "$native_root" \

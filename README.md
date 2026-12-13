@@ -55,6 +55,19 @@ bash tools/visual/prepare-ue.sh
 bash tools/visual/run.sh --unreal-legacy
 ```
 
+### 合成街区实景与传感器
+
+已部署 UE5 合成后端时，可以直接查看[滨水区雨后](http://127.0.0.1:8771/?episode=waterfront-01-s14&renderer=city-ue&look=after-rain)、[夜市雨夜](http://127.0.0.1:8771/?episode=nightmarket-01-s14&renderer=city-ue&look=rainy-night)、[林荫大道日光](http://127.0.0.1:8771/?episode=boulevard-01-s14&renderer=city-ue&look=daylight&presentation=standard)。点击「开始任务」可观察交谈手势、骑行蹬踏和车流。
+
+`urban-district-v5` 把店铺陈列、绿化、街灯装饰和码头直接建在 UE5 使用的三维场景中。标准相机与米制深度也会看到这些几何变化。原有碰撞代理、交通规则和任务划分沿用原设置，装饰物没有逐件增加碰撞体。离线 WebGL 仍显示简化几何。CARLA 原生地图沿用原有资产。用新版本重测时，请同时记录场景版本、任务、种子、机器人、天气和光照。
+
+在独立的渲染服务上执行以下检查会依次切换 14 类合成街区，保存原始 JPEG、起始帧深度、逐帧毫秒数和 `timing.csv`。每个街区先记录一次载入，再分别统计 45 帧连续行驶。计时采用渲染工作进程返回的 `X-CityNav-Render-Ms`，包含读回和编码，未计入服务启动、排队、网络和浏览器显示。首次载入还受磁盘缓存和着色器影响。[技术细节与重建步骤](task/03-urban-rebuild.md) · [素材来源](assets/visual/NOTICE.md)
+
+```bash
+source tools/eden/env.sh
+"$EDEN_PY" -B tools/visual/check-streets.py --output .eden/results/streets-v5
+```
+
 ### 离线 WebGL
 
 在浏览器打开项目根目录的 [index.html](index.html)，可离线选任务、驾驶和检查路线规则。修改界面源码后，运行 `python3 build.py` 重新生成根目录和 `dist/` 中的单文件入口。
@@ -66,6 +79,21 @@ bash tools/visual/run.sh --unreal-legacy
 3. 用 `W/A/S/D` 或方向键驾驶，空格制动，`Esc` 暂停。全部快捷键在「操作帮助」中。
 
 UE5「写实」显示街景、实际帧率和画面延迟。默认使用任务的环境和画面风格。更换仿真环境后，默认画面会随新环境调整。也可在「画面风格」手动指定外观，操控和传感器参数仍由所选环境决定。点「开始任务」后，仿真按 20 Hz 推进，首帧还在加载时也可以驾驶。地图显示剩余转弯和过街次数，过街距离量到横道入口。「事件与社会指标」可展开查看详细记录。
+
+### 电影光照预览
+
+启动 `bash tools/visual/run.sh --native` 后，打开同一组街角行人的[金色夕照](http://127.0.0.1:8771/?episode=native-01-s14&look=golden-hour)、[清晨薄雾](http://127.0.0.1:8771/?episode=native-01-s14&look=morning-mist)、[街灯雨夜](http://127.0.0.1:8771/?episode=native-01-s14&look=rainy-night)或[冬日薄雪](http://127.0.0.1:8771/?episode=native-01-s14&look=light-snow)。在「写实 → 画面风格」选择街景渲染模式和风格预设，点「应用场景风格」。选「跟随任务与仿真环境」可清除手动指定的风格。用 [标准光照](http://127.0.0.1:8771/?episode=native-01-s14&look=golden-hour&presentation=standard) 对照同一场景。
+
+普通浏览器预览在支持的 `city-native` 和 `city-ue` 后端默认启用电影光照。十种风格沿用项目中的 HDR 天空。显示相机使用同一帧的深度处理雾、天空遮挡和地面效果。雨雪由仿真时间和种子驱动。原生街区使用 CARLA 路灯和湿路材质，合成街区使用 UE 灯光、路面材质和屏幕空间反射。屏幕外物体无法参与这层反射。场景内容随任务变化，论文图 3 外圈的 Blender 镜头独立布景。
+
+预览需要项目的天空贴图、Eden 环境中的 OpenCV 及支持 C++17 的 `c++` 编译器。首次启用会编译显示处理模块，切换合成街区的风格会重新加载 UE 场景。电影光照仅用于预览。策略采集、诊断和基准沿用标准相机，UE5 合成街区会加载新版三维资产。直接请求 `/eden/photo/frame` 时，仅预览请求使用 `"presentation": "cinematic"`，不得与 `"nativeSensors": true` 同用。可用风格由 `/eden/photo/config` 中的 `presentationLooks` 列出。原生薄雪仅在电影光照下提供。
+
+在服务运行时，以下命令导出同机位对照帧，检查传感器切换，并记录连续驾驶时的耗时。将任务改成 `waterfront-01-s14` 可测试已部署的合成街区后端。
+
+```bash
+source tools/eden/env.sh
+"$EDEN_PY" -B tools/visual/check-cinematic.py --episode native-01-s14 --output .eden/results/lighting-native
+```
 
 ## Episode 统计与 v5 场景理解基准（测试集 500 · 总计 2,800 Episode）
 

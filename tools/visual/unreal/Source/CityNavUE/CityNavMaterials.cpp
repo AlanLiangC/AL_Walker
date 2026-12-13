@@ -138,7 +138,7 @@ UMaterial* CreatePavingMaster(UMaterialInterface* Source)
         TEXT("float n3 = sin(p.x*2.13 + p.y*1.79 + n2*1.3) * cos(p.y*2.41 - p.x*1.63);\n")
         TEXT("float n4 = sin(p.x*7.41 - p.y*6.13 + n3*2.1) * cos(p.y*8.27 + p.x*5.89);\n")
         TEXT("float fbm = 0.5 + 0.28*n1 + 0.16*n2 + 0.09*n3;\n")
-        TEXT("float macro = 0.88 + 0.24 * saturate(fbm);\n")
+        TEXT("float macro = 0.71 + 0.48 * saturate(fbm + 0.12*n4 + 0.065*n3);\n")
         TEXT("float pThr = 1.0 - saturate(PuddleCov) * 0.72;\n")
         TEXT("float puddle = saturate(Wet) * smoothstep(pThr - 0.10, pThr + 0.08, fbm);\n")
         TEXT("float crevice = saturate(length(Norm.xy) * 1.4);\n")
@@ -150,16 +150,19 @@ UMaterial* CreatePavingMaster(UMaterialInterface* Source)
         {{TEXT("World"), World}, {TEXT("Norm"), Normal}, {TEXT("Wet"), Wetness}, {TEXT("PuddleCov"), PuddleCoverage}, {TEXT("Snow"), SnowWeight}});
 
     auto* BaseOut = CustomNode(Material, CMOT_Float3,
-        TEXT("float3 c = Color * Tint * Field.x;\n")
+        TEXT("float pit = saturate(dot(Norm.xy, Norm.xy) * 7.0);\n")
+        TEXT("float3 c = Color * Tint * Field.x * (1.0 - 0.26 * pit);\n")
+        TEXT("c *= lerp(float3(0.95,0.93,0.90), float3(1.0,1.015,1.03), saturate((Field.x-0.80)*3.0));\n")
         TEXT("float damp = saturate(Wet * 0.82 + Field.y * 0.35 + Field.w * 0.7);\n")
         TEXT("float3 wetCol = c * lerp(1.0, 0.42, damp);\n")
         TEXT("wetCol = lerp(wetCol, wetCol * 0.78, Field.y);\n")
         TEXT("float3 snowCol = float3(0.84, 0.88, 0.94) * (0.94 + 0.08 * Field.x);\n")
         TEXT("return lerp(wetCol, snowCol, Field.z);"),
-        {{TEXT("Color"), Color}, {TEXT("Tint"), Tint}, {TEXT("Field"), Field}, {TEXT("Wet"), Wetness}});
+        {{TEXT("Color"), Color}, {TEXT("Tint"), Tint}, {TEXT("Field"), Field}, {TEXT("Wet"), Wetness},
+         {TEXT("Norm"), Normal}});
 
     auto* RoughOut = CustomNode(Material, CMOT_Float1,
-        TEXT("float baseR = lerp(RLow, RHigh, saturate((Field.x - 0.88) / 0.24));\n")
+        TEXT("float baseR = lerp(RLow, RHigh, saturate((Field.x - 0.71) / 0.48));\n")
         TEXT("float dampR = lerp(baseR, min(baseR, 0.28), saturate(Wet + Field.w * 0.7));\n")
         TEXT("float puddleR = lerp(dampR, 0.025, Field.y);\n")
         TEXT("return lerp(puddleR, 0.56, Field.z);"),
@@ -213,15 +216,18 @@ UMaterial* CreateGrassMaster(UMaterialInterface* Source)
         TEXT("float2 p = World.xy * 0.01;\n")
         TEXT("float m1 = sin(p.x*0.23 + p.y*0.17) * cos(p.y*0.29 - p.x*0.13);\n")
         TEXT("float m2 = sin(p.x*0.77 - p.y*0.61 + m1*1.4) * cos(p.x*0.53 + p.y*0.89);\n")
-        TEXT("float m3 = sin(p.x*3.7 + p.y*4.1) * cos(p.y*3.3 - p.x*2.9);\n")
+        TEXT("float m3 = sin(p.x*3.2 + p.y*4.1 + 5*m2) * cos(p.y*3.3 - p.x*2.9 + 4*m1);\n")
         TEXT("float v = saturate(0.5 + 0.30*m1 + 0.16*m2 + 0.08*m3);\n")
         TEXT("float y = dot(Color, float3(0.2126, 0.7152, 0.0722));\n")
-        TEXT("float3 parkCol = lerp(float3(0.038, 0.108, 0.022), float3(0.082, 0.158, 0.034), v) * (0.55 + 1.35 * y);\n")
-        TEXT("float3 lush = lerp(Color * float3(0.11, 0.26, 0.07), parkCol, 0.72);\n")
+        TEXT("float grit = saturate(abs(Norm.x) + abs(Norm.y));\n")
+        TEXT("float straw = smoothstep(0.47, 1.1, v + 0.055*m3 + 0.21*grit + .32*(y-.27));\n")
+        TEXT("float3 parkCol = lerp(float3(0.021,0.060,0.017), float3(0.114,0.124,0.044), straw);\n")
+        TEXT("float3 lush = (parkCol*(0.46 + 2.55*y) + Color*float3(0.16,0.22,0.115)) * (0.65 + 0.54*v + 0.21*grit);\n")
         TEXT("lush *= lerp(1.0, 0.64, saturate(Wet));\n")
         TEXT("float sMask = Snow > 0.01 ? smoothstep(0.92 - saturate(Snow)*0.92, 1.00 - saturate(Snow)*0.84, v + 0.25*Snow) : 0.0;\n")
         TEXT("return lerp(lush, float3(0.86, 0.90, 0.96), sMask);"),
-        {{TEXT("Color"), Color}, {TEXT("World"), World}, {TEXT("Wet"), Wetness}, {TEXT("Snow"), SnowWeight}});
+        {{TEXT("Color"), Color}, {TEXT("World"), World}, {TEXT("Wet"), Wetness}, {TEXT("Snow"), SnowWeight},
+         {TEXT("Norm"), Normal}});
 
     auto* RoughOut = CustomNode(Material, CMOT_Float1,
         TEXT("return lerp(lerp(0.86, 0.45, saturate(Wet)), 0.62, saturate(Snow));"),
@@ -291,7 +297,8 @@ UMaterial* CreateUrbanWallMaster(UMaterialInterface* Source)
         TEXT("float2 cell = floor(p / 9.5);\n")
         TEXT("float h = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);\n")
         TEXT("float3 varTint = lerp(float3(0.93, 0.94, 0.96), float3(1.07, 1.03, 0.97), h);\n")
-        TEXT("float grime = lerp(0.76, 1.0, smoothstep(0.0, 115.0, World.z));\n")
+        TEXT("float drip = saturate(0.5 + 0.31*sin(dot(p,float2(5.2,3.7))) + 0.18*sin(27.0*(p.x+p.y)));\n")
+        TEXT("float grime = lerp(0.39 + 0.27 * drip, 1.0, smoothstep(0.0, 45.0 + 62.0*drip, World.z));\n")
         TEXT("float weather = 0.93 + 0.14 * saturate(0.5 + 0.35*sin(p.x*0.55 + World.z*0.008) * cos(p.y*0.49 - World.z*0.006));\n")
         TEXT("float3 c = Color * Tint * varTint * grime * weather;\n")
         TEXT("c *= lerp(1.0, 0.72, saturate(Wet) * lerp(1.0, 0.45, smoothstep(0.0, 220.0, World.z)));\n")
@@ -325,35 +332,38 @@ UMaterial* CreateArchGlassMaster()
     Material->SetUsageByFlag(MATUSAGE_Nanite, true);
     auto* Data = Material->GetEditorOnlyData();
 
-    auto* World = Expression<UMaterialExpressionWorldPosition>(Material);
     auto* Tint = VectorParam(Material, TEXT("SurfaceTint"), FLinearColor(0.032f, 0.050f, 0.064f));
     auto* NightGlow = Scalar(Material, TEXT("NightWindowGlow"), 0.0f);
     auto* OfficeMode = Scalar(Material, TEXT("OfficeMode"), 0.0f);
 
+    auto* Pane = Expression<UMaterialExpressionTextureCoordinate>(Material);
     auto* FlatNormal = Expression<UMaterialExpressionConstant3Vector>(Material);
     FlatNormal->Constant = FLinearColor(0.0f, 0.0f, 1.0f);
 
     auto* BaseOut = CustomNode(Material, CMOT_Float3,
-        TEXT("float3 cell = floor(World / float3(260.0, 260.0, 310.0));\n")
-        TEXT("float h = frac(sin(dot(cell, float3(12.9898, 78.233, 37.719))) * 43758.5453);\n")
-        TEXT("float blind = step(0.45, frac(World.z / 310.0)) * step(0.55, h);\n")
-        TEXT("float3 dayBase = Tint * (0.75 + 0.55 * h) + blind * float3(0.035, 0.034, 0.030);\n")
-        TEXT("return lerp(dayBase, Tint * (0.85 + 0.35 * h), Office);"),
-        {{TEXT("World"), World}, {TEXT("Tint"), Tint}, {TEXT("Office"), OfficeMode}});
+        // Urban glass stores a stable room ID in the integer part of U.
+        TEXT("float h = frac(sin(floor(UV.x)*13.141) * 371.319);\n")
+        TEXT("float2 loc = frac(UV);\n")
+        TEXT("float shade = 1.0-smoothstep(.22+.5*h, .235+.5*h, loc.y);\n")
+        TEXT("float slat = 0.78 + 0.22*cos(loc.y * 157.0);\n")
+        TEXT("float curtain = smoothstep(.33, .44, abs(loc.x-.5)+.02*sin(loc.x*80.0));\n")
+        TEXT("float cover = lerp(curtain, slat*shade, max(Office,step(.47,h)));\n")
+        TEXT("float3 glass = Tint*(.49+1.34*h);\n")
+        TEXT("return glass + cover*float3(.103,.096,.078)*step(.21,h);"),
+        {{TEXT("UV"), Pane}, {TEXT("Tint"), Tint}, {TEXT("Office"), OfficeMode}});
 
     auto* EmissiveOut = CustomNode(Material, CMOT_Float3,
-        TEXT("if (Glow <= 0.01) return float3(0, 0, 0);\n")
-        TEXT("float3 cell = floor(World / float3(270.0, 270.0, 310.0));\n")
-        TEXT("float h1 = frac(sin(dot(cell, float3(12.9898, 78.233, 37.719))) * 43758.5453);\n")
-        TEXT("float h2 = frac(sin(dot(cell, float3(93.989, 67.345, 19.191))) * 24634.6345);\n")
-        TEXT("float litProb = lerp(0.44, 0.58, Office);\n")
-        TEXT("float isLit = step(1.0 - litProb, h1);\n")
-        TEXT("float vGrad = 0.55 + 0.55 * frac(World.z / 310.0);\n")
-        TEXT("float3 warm = lerp(float3(1.0, 0.56, 0.22), float3(1.0, 0.78, 0.48), h2);\n")
-        TEXT("float3 cool = float3(0.68, 0.84, 1.0);\n")
-        TEXT("float3 col = lerp(warm, cool, step(lerp(0.84, 0.52, Office), h2));\n")
-        TEXT("return col * isLit * Glow * vGrad * (0.45 + 0.75 * h2);"),
-        {{TEXT("World"), World}, {TEXT("Glow"), NightGlow}, {TEXT("Office"), OfficeMode}});
+        TEXT("if (Glow <= 0.01) return float3(0,0,0);\n")
+        TEXT("float h1 = frac(sin(floor(UV.x)*13.141)*371.319);\n")
+        TEXT("float h2 = frac(h1*67.1);\n")
+        TEXT("float2 loc = frac(UV);\n")
+        TEXT("float lit = step(lerp(.47,.39,Office),h1);\n")
+        TEXT("float ceiling = .35+.65*pow(1.0-loc.y,2);\n")
+        TEXT("float folds = .89+.11*cos(loc.x*58.0);\n")
+        TEXT("float3 warm = lerp(float3(1,.39,.13),float3(1,.76,.45),h2);\n")
+        TEXT("float3 col = lerp(warm,float3(.65,.83,1),step(lerp(.92,.61,Office),h2));\n")
+        TEXT("return col * lit * Glow * ceiling * folds * (.35 + .85*h2);"),
+        {{TEXT("UV"), Pane}, {TEXT("Glow"), NightGlow}, {TEXT("Office"), OfficeMode}});
 
     Data->BaseColor.Connect(0, BaseOut);
     Data->EmissiveColor.Connect(0, EmissiveOut);

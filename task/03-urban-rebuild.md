@@ -14,11 +14,13 @@ bash tools/visual/run.sh --unreal-legacy
 
 `src/urban-design.mjs` 按道路、横道和导航通道切分建筑地块，布置街角广场、路侧港湾、公交站、市集摊位、装卸设施、围挡和自行车架。公园、滨水、学校和园区保留开放空间。非 Bistro 的合成城市场景由 `urban_district.py` 生成窗框、窗台、店铺室内、雨篷、店招、屋顶和远景建筑。建筑按街块和材质合批。
 
-墙面使用 Poly Haven 的 2K 扫描颜色、法线和粗糙度贴图。树木采用 Island Tree 01 的枝干和重建的叶片卡片。八种 Microsoft Rocketbox 行人外观各烘焙 24 个步行姿态和 1 个站立姿态，统一为 USD +Y 朝前。头发、眉毛和睫毛使用透明遮罩，步行相位由实际行进距离驱动。学校、医院、公园和工业类建筑采用普通窗洞，商业、换乘和市场街区使用商业橱窗。
+墙面使用 Poly Haven 的扫描贴图。16 套商铺和 8 套公共设施标识由矢量图集提供，书架、柜台、吊灯、花盆和侧招牌具有独立的三维几何。橱窗最深约 1.34 米，转角处根据相邻窗口缩短进深。远景只保留可见立面和主要轮廓。滨水区的开阔水面和防波堤位于任务边界以外。
 
-ImageGen 只生成四种店铺室内的静态背景图集，放置在真正的三维窗洞后方。窗框、侧壁、地板和顶板提供视差。它不生成运行中的交通画面。完整提示词见 `assets/visual/urban-kit/prompts.json`；下载版本、哈希和许可证见各资产目录的 `sources.json` 与 [素材声明](../assets/visual/NOTICE.md)。
+行道树保留原始枝干和叶片纹理。两种近景树分别有 36,878 和 25,044 个三角面，场外树木使用 9,444 个三角面的精简网格。装饰按 32 米网格和材质合批。加载任务时，USD 会话层仅启用本次使用的角色、车辆和姿态，公共原型库可在不同任务间复用。合成街区切换时，相机会在同一仿真时刻额外捕获两帧，相关耗时计入第一次请求。
 
-重新设计的建筑、树木和设施占地用于仿真碰撞检测。合成城市布局当前标记为 `urban-district-v3`。`CityNav.catalog.describeEpisode(id)` 与 `CityNav.snapshot()` 均提供 `sceneDesignVersion`，可将该字段与种子和 Episode ID 一起记录。
+16 种 Rocketbox 行人均有站姿和 24 帧步态。UE5 对话组从其中 8 人中按组和角色选择外观及手势相位。24 个骑行姿态使用双骨骼逆向运动学，使脚与踏板保持接触，传动比为每次蹬踏两圈车轮。蹬踏相位由交通模型的行进距离驱动。旧客户端省略 `cyclePhase` 时保留第一个骑行姿态。旧 RTX 路径仍使用静态骑行模型。车流按原有颜色键分配轿车、SUV、掀背车与厢式车，车辆沿用已有碰撞尺寸。
+
+合成街区当前标记为 `urban-district-v5`。三维陈列和装饰会改变 UE5 的彩色画面及可见表面的深度，原有导航碰撞代理没有按装饰网格细分。商铺只建模临街空间，不提供新室内路线。`CityNav.catalog.describeEpisode(id)` 和 `CityNav.snapshot()` 提供 `sceneDesignVersion`。完整来源、版本和许可证见[素材声明](../assets/visual/NOTICE.md)。
 
 ## 显示和模型接口
 
@@ -30,7 +32,21 @@ ImageGen 只生成四种店铺室内的静态背景图集，放置在真正的�
 
 `r.DistanceFields.SupportEvenIfHardwareRayTracingSupported=0` 避免在支持硬件光追的 GPU 上同时维护软件距离场。这是 [Epic 的 Lumen 技术文档](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-technical-details-in-unreal-engine) 中提供的配置；该运行实例不支持运行中切换到软件 Lumen。
 
-## 街区重建阶段实测
+## v5 合成街区渲染实测
+
+2026-12-13 在同一张 RTX 4090 上，用 UE 5.9.0 Preview 2 对照资产升级前后的 14 类合成街区。每类固定一个任务、种子、机器人、光照和驾驶动作，使用 960 × 540 的标准 JPEG 相机与 256 × 144 的米制深度。每个版本记录 14 个首帧和 630 个行驶帧。首帧包含切图和预热。行驶帧分位数由全部样本合并计算，包含卡顿帧。
+
+| 工作进程耗时 | 升级前 | v5 |
+| --- | ---: | ---: |
+| 各场景首帧中位数 | 21.80 秒 | 9.03 秒 |
+| 行驶帧中位数 | 25.8 毫秒 | 24.5 毫秒 |
+| 行驶帧 P95 | 42.26 毫秒 | 31.45 毫秒 |
+| 行驶帧最大值 | 186.0 毫秒 | 190.6 毫秒 |
+| 超过 50 毫秒的行驶帧 | 25 | 15 |
+
+数据来自 `X-CityNav-Render-Ms`，包含渲染、读回和编码，不含进程启动、服务排队、网络和浏览器显示。磁盘缓存、编译和并发负载会影响单轮结果。老城与校园这轮的 P95 分别是 69.9 和 80.7 毫秒。另在滨水和夜市各连续采样 300 帧，合并 P95 为 31.41 毫秒。复测脚本为 [check-streets.py](../tools/visual/check-streets.py)。
+
+## 街区重建阶段历史实测
 
 2026-11-29，本机 RTX 4090（GPU 3）、UE 5.9.0 Preview 2（60738873）、960×540 输出，实际浏览器驾驶，预热后测量：
 
@@ -89,6 +105,17 @@ PYTHONPATH="$CITYNAV_EDEN_ROOT/junction/usd:$PYTHONPATH" "$EDEN_PY" \
   tools/visual/prepare-urban-people.py
 ```
 
-模型和动画的原始路径在构建脚本中明确指定。重建素材后重启渲染服务，使 USD 和 UE 重新加载资产。
+已有前八种角色的资产时，给 `build-urban-people.py` 的 `--` 后追加 `--expand` 可只烘焙新增的八种外观和骑行者。重新构建图集和树木时使用已有的两种 Island Tree 源网格。车辆重建命令会下载并验证 `assets/visual/vehicles/sources.json` 固定的文件。项目内的运行资产可直接使用。
 
-建筑仍采用模块化生成。店铺室内由三维窗洞和室内背景图提供细节，行人外观会随人群密度重复出现。
+```bash
+source tools/eden/env.sh
+export PYTHONPATH="$CITYNAV_EDEN_ROOT/junction/usd:$PYTHONPATH"
+"$EDEN_PY" -B tools/visual/build-shop-art.py
+"$EDEN_PY" -B tools/visual/build-canopy-lod.py
+npm install --prefix .eden/visual/node @gltf-transform/core@4.5.0 @gltf-transform/extensions@4.5.0 meshoptimizer@0.24.0
+"$EDEN_PY" -B tools/visual/build-fleet.py
+"$EDEN_PY" -B -m unittest discover -s tests -p 'test_street*.py'
+node --test tests/streetscape.test.mjs
+```
+
+重建后重启合成渲染服务。运行 `tools/visual/check-streets.py` 会固定机位、任务和动作输出 RGB-D 样帧及耗时。附加的多角度观察机位只用于检查资产，可能被街景物体遮挡。使用 `--no-views` 可仅测机器人相机，使用 `--families waterfront nightmarket` 可限制检查范围。

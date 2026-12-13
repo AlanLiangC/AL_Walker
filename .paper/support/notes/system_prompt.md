@@ -1,4 +1,4 @@
-1. 不要有防御性叙述，有风险的陈述单独在.paper/instructons/risk_stament中列出来
+1. 不要有防御性叙述，有风险的陈述单独在.paper/support/notes/risk_statements.md中列出来
 2. 减少冒号，分号，短横线的使用
 3. 每个段落，图、表caption，通过填补或删减词汇的方式，使最后一行占所要求栏宽度的70%及以上
 4. 所有的引用一定要来自真实参考文献，不得虚构

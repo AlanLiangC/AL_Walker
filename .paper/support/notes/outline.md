@@ -1,6 +1,6 @@
 # Paper Outline — *Code of Conduct: Code-Only Policies for Embodied Urban Navigation*
 
-> **文档用途 / Purpose**：本大纲严格按照 `humanize-ml-paper`（ML 顶会统一写作范式）进行逻辑链构建、概念审计、贡献表达与实验设计，同时完全适配本项目技术报告模板 [`.paper/6b18d3c4804a8145cecb3b60/`](6b18d3c4804a8145cecb3b60/main.tex)（`nus-techreport.cls`，`10pt, a4paper, authoryear`）。
+> **文档用途 / Purpose**：本大纲严格按照 `humanize-ml-paper`（ML 顶会统一写作范式）进行逻辑链构建、概念审计、贡献表达与实验设计，同时完全适配本项目技术报告模板 [`.paper/6b18d3c4804a8145cecb3b60/`](../../6b18d3c4804a8145cecb3b60/main.tex)（`nus-techreport.cls`，`10pt, a4paper, authoryear`）。
 > **双语体例**：英文部分为最终论文的正式章节标题、核心论断、论证链、研究问题（RQ）与图表标题；中文部分为写作逻辑批注、叙事策略与数据来源说明。**待你确认本大纲后，再开始 LaTeX 正文落笔与高清矢量插图绘制。**
 
 ---
@@ -375,4 +375,4 @@
 1. **汇入 CityNav `500-test` CoaP / DWA / ORCA 实测结果**（替换 Table 4 与 Fig. 4 中的 `\pend` 占位符，更新检验事前预测）；
 2. **生成全部出版级矢量插图**（Figs. 1–6，基于 `paper-visual-design` 与 `humanize-ml-paper` 制图规范，逐张输出 PDF/PNG 并目检）；
 3. **完善 `references.bib` 并按顺序落笔全英文 LaTeX 正文**（遵循 `humanize-ml-paper` 依赖顺序：`Method` → `Benchmarks` → `Experiments` → `Introduction` → `Abstract` → `Limitations` & `Conclusion` → `Related Work` & `Appendix`）；
-4. **编译校验与排版目检**：在 `.paper/6b18d3c4804a8145cecb3b60/` 执行 `pdflatex` + `bibtex` 全量编译，检查引文零缺失、图表零溢出，并将编译后的 PDF 逐页渲染审校。
+4. **编译校验与排版目检**：在 `.paper/` 执行 `sh support/build.sh` 全量编译，检查引文零缺失、图表零溢出，并将编译后的 PDF 逐页渲染审校。

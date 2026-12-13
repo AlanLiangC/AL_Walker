@@ -4,7 +4,21 @@
   "license": "MIT",
   "avatars": [
     "Male_Adult_01",
-    "Female_Adult_01"
+    "Female_Adult_01",
+    "Male_Adult_02",
+    "Female_Adult_02",
+    "Male_Adult_04",
+    "Female_Adult_04",
+    "Male_Adult_07",
+    "Female_Adult_07",
+    "Male_Adult_06",
+    "Female_Adult_03",
+    "Male_Adult_08",
+    "Female_Adult_09",
+    "Male_Adult_12",
+    "Female_Adult_12",
+    "Male_Adult_17",
+    "Female_Adult_14"
   ],
   "animations": [
     "m_walk_neutral.max.fbx",
@@ -15,6 +29,25 @@
     "forward": "USD +Y",
     "sourceForward": "FBX -Y",
     "rotationDegrees": 180,
-    "alphaMaskThreshold": 0.4
+    "alphaMaskThreshold": 0.4,
+    "walking": 24,
+    "standing": 1,
+    "gesturePoses": 12,
+    "gestureAvatars": [
+      "Male_Adult_06",
+      "Female_Adult_03",
+      "Male_Adult_08",
+      "Female_Adult_09",
+      "Male_Adult_12",
+      "Female_Adult_12",
+      "Male_Adult_17",
+      "Female_Adult_14"
+    ],
+    "rider": {
+      "source": "Male_Adult_06",
+      "poses": 24,
+      "wheelRadiusMeters": 0.338,
+      "wheelTurnsPerCrank": 2
+    }
   }
 }

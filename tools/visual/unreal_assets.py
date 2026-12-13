@@ -220,7 +220,8 @@ def adapt_stage(target, bundle, style, storefronts, district_look=None, texture_
                 "wetness": wet,
                 "snowWeight": snow_coat,
             })
-        profiles.append({"path": "/UrbanMaterials/Signs", "kind": "texture-only"})
+        profiles.append({"path": "/UrbanMaterials/Signs", "kind": "interior",
+                         "emission": 4.2 if is_night else 5.4})
         profiles.append({"path": "/UrbanMaterials/Interior", "kind": "interior", "emission": interior_emit})
         profiles.append({
             "path": "/UrbanMaterials/Glass", "kind": "glass",
@@ -250,9 +251,13 @@ def adapt_stage(target, bundle, style, storefronts, district_look=None, texture_
     street_manifest = json.loads((people.parents[1] / "street-kit/manifest.json").read_text())
     if people.is_file():
         avatars = json.loads(people.read_text())["avatars"]
-        for variety in range(len(avatars)):
+        for variety in bundle.get("activeAvatars", range(len(avatars))):
             profiles.extend({"path": f"/Library/People{variety}/_materials/" + material, "kind": "texture-only"}
                             for material in avatars[variety].get("materials", ()))
+    if bundle.get("hasRider"):
+        for material in stage.GetPrimAtPath("/Library/Rider/_materials").GetChildren():
+            if not material.GetName().startswith("Cyclist"):
+                profiles.append({"path": str(material.GetPath()), "kind": "texture-only"})
     for index, _ in enumerate(bundle["storefronts"]):
         source = storefronts[index % len(storefronts)]
         storefront = stage.OverridePrim(f"/World/Storefronts/B{index}")
@@ -302,10 +307,10 @@ def adapt_stage(target, bundle, style, storefronts, district_look=None, texture_
                              "kind": "facade", "tint": [1, 1, 1]})
             profiles.append({"path": root + "modular_urban_apartments_facade_glass",
                              "kind": "glass", "tint": [0.04, 0.06, 0.075], "nightGlow": window_glow})
-        elif item["asset"] == "tree":
+        elif item["asset"] in ("tree", "treeStreet"):
             profiles.append({"path": root + street_manifest["tree"].get("leafMaterial", "island_tree_01_leaves"),
                              "kind": "foliage", "tint": [.84, .96, .80], "luminanceMask": 1, "snowWeight": snow_coat})
-        elif item["asset"] == "tree2":
+        elif item["asset"] in ("tree2", "treeStreet2", "grove"):
             profiles.append({"path": root + street_manifest.get("tree2", {}).get("leafMaterial", "island_tree_02_leaves"),
                              "kind": "foliage", "tint": [.78, .94, .76], "luminanceMask": 1, "snowWeight": snow_coat})
         elif item["asset"] == "fern":

@@ -19,7 +19,13 @@ mkdir -p "$project/Saved" "$runtime"/{dotnet,ddc,xdg-cache,xdg-config,xdg-data,x
 cp -a tools/visual/unreal/. "$project/"
 chmod 700 "$runtime/xdg-runtime"
 if [[ "$(id -u)" = 0 ]]; then
-  chown -R 65534:65534 "$project" "$runtime"/{ddc,xdg-cache,xdg-config,xdg-data,xdg-runtime,tmp,user}
+  chown -R 65534:65534 "$project"
+  # Editor caches contain many small files and are already written by this UID.
+  for directory in "$runtime"/{ddc,xdg-cache,xdg-config,xdg-data,xdg-runtime,tmp,user}; do
+    if [[ "$(stat -c '%u:%g' "$directory")" != 65534:65534 ]]; then
+      chown -R 65534:65534 "$directory"
+    fi
+  done
 fi
 export DOTNET_CLI_HOME="$runtime/dotnet"
 export NUGET_PACKAGES="$runtime/dotnet/packages"

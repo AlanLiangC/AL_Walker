@@ -1,4 +1,4 @@
-"""Bake MIT Rocketbox walk cycles to 24 deterministic shared USD poses across 8 diverse avatars.
+"""Bake MIT Rocketbox walk cycles to 24 deterministic shared USD poses and conversational gestures.
 
 Run in Blender. Traffic still supplies identity, position, heading and progress;
 there are no independently ticking animation actors in the simulation.
@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import bpy
 from mathutils import Matrix, Quaternion, Vector
+import runpy
 
 AVATARS = (
     ("m", "Male_Adult_01", "m-walker.usdc", 1.79),
@@ -20,6 +21,14 @@ AVATARS = (
     ("f", "Female_Adult_04", "f3-walker.usdc", 1.64),
     ("m", "Male_Adult_07", "m4-walker.usdc", 1.81),
     ("f", "Female_Adult_07", "f4-walker.usdc", 1.71),
+    ("m", "Male_Adult_06", "m5-walker.usdc", 1.77),
+    ("f", "Female_Adult_03", "f5-walker.usdc", 1.68),
+    ("m", "Male_Adult_08", "m6-walker.usdc", 1.80),
+    ("f", "Female_Adult_09", "f6-walker.usdc", 1.70),
+    ("m", "Male_Adult_12", "m7-walker.usdc", 1.78),
+    ("f", "Female_Adult_12", "f7-walker.usdc", 1.62),
+    ("m", "Male_Adult_17", "m8-walker.usdc", 1.82),
+    ("f", "Female_Adult_14", "f8-walker.usdc", 1.72),
 )
 
 
@@ -33,6 +42,7 @@ def person(source, target, sex, name, filename, target_height):
     rig = next(o for o in bpy.context.scene.objects if o.type == 'ARMATURE')
     mesh = next(o for o in bpy.context.scene.objects if o.type == 'MESH')
     rig.name = 'AvatarRig'
+    extend = name in {row[1] for row in AVATARS[8:]}
     tex_dir = folder / 'Textures'
     available_tex = {p.name.lower(): p for p in tex_dir.glob('*')} if tex_dir.is_dir() else {}
 
@@ -65,6 +75,9 @@ def person(source, target, sex, name, filename, target_height):
         color_path = find_tex(mat.name, 'color')
         if color_path and color_path.is_file():
             image = bpy.data.images.load(str(color_path), check_existing=False)
+            if extend:
+                size = 512 if 'opacity' in part.lower() else 1024
+                image.scale(size, size)
             image.pack()
             (target / 'textures').mkdir(exist_ok=True)
             out_name = f"{name}_{color_path.stem}.png"
@@ -82,6 +95,8 @@ def person(source, target, sex, name, filename, target_height):
             normal = nodes.new('ShaderNodeTexImage')
             normal.image = bpy.data.images.load(str(normal_path), check_existing=False)
             normal.image.colorspace_settings.name = 'Non-Color'
+            if extend:
+                normal.image.scale(512, 512)
             normal.image.pack()
             out_name = f"{name}_{normal_path.stem}.png"
             normal.image.filepath_raw = str(target / 'textures' / out_name)
@@ -142,6 +157,27 @@ def person(source, target, sex, name, filename, target_height):
     height, a0, o0 = capture_pose(0, None)
     parts.extend((a0, o0))
 
+    if extend:
+        # Each speaker has a dominant hand. Keep pelvis and feet planted, and
+        # rotate the clavicle, elbow and head in the authored world-space rig.
+        idle = {b.name: b.matrix_basis.copy() for b in rig.pose.bones}
+        side = 'L' if (int(name[-2:]) + int(sex == 'm')) % 2 else 'R'
+        sign = 1 if side == 'L' else -1
+        for phase in range(12):
+            for b in rig.pose.bones:
+                b.matrix_basis = idle[b.name]
+            bpy.context.view_layer.update()
+            t = math.tau * phase / 12
+            accent = math.sin(t) + .26 * math.sin(2*t)
+            apply_world_rot('Bip01 Spine1', (0, 0, 1), sign * (4 + 3 * math.cos(t)))
+            apply_world_rot('Bip01 Head', (1, 0, 0), 3.5 * math.sin(2*t - .4))
+            apply_world_rot('Bip01 Head', (0, 0, 1), 7 * math.cos(t))
+            apply_world_rot(f'Bip01 {side} UpperArm', (1, 0, 0), -12 - 6 * accent)
+            apply_world_rot(f'Bip01 {side} Forearm', (1, 0, 0), -67 - 17 * accent)
+            apply_world_rot(f'Bip01 {side} Forearm', (0, 0, 1), -sign * (22 + 12 * math.cos(t)))
+            apply_world_rot(f'Bip01 {side} Hand', (0, 1, 0), sign * (25 + 15 * math.sin(t)))
+            _, anchor, obj = capture_pose(25 + phase, height)
+            parts.extend((anchor, obj))
     # Reset pose bone transforms before attaching walk cycle retargeting constraints
     for bone in rig.pose.bones:
         bone.matrix_basis.identity()
@@ -174,20 +210,32 @@ def person(source, target, sex, name, filename, target_height):
     bpy.ops.wm.usd_export(filepath=str(output), selected_objects_only=True, root_prim_path='/Person',
         export_materials=True, export_textures=True, relative_paths=True, export_animation=False,
         export_armatures=False, overwrite_textures=False)
+    if name == 'Male_Adult_06':
+        for part in reversed(parts):
+            bpy.data.objects.remove(part, do_unlink=True)
+        for b in rig.pose.bones:
+            for c in list(b.constraints):
+                b.constraints.remove(c)
+            b.matrix_basis.identity()
+        bpy.context.view_layer.update()
+        runpy.run_path(str(Path(__file__).with_name('bake_rider.py')))['bake'](
+            rig, mesh, target, target_height / height)
     return {'file': output.name, 'source': name, 'poses': 25, 'height': target_height,
-            'materials': [m.name for m in mesh.data.materials]}
+            'materials': [m.name for m in mesh.data.materials],
+            **({'gestures': 12} if extend else {})}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=Path('.eden/streets/source/rocketbox'))
     parser.add_argument('--target', type=Path, default=Path('assets/visual/people'))
+    parser.add_argument('--expand', action='store_true', help='Add the second cast to an existing library')
     args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
     args.target.mkdir(parents=True, exist_ok=True)
     src = args.source.resolve()
     dst = args.target.resolve()
-    result = []
-    for sex, name, filename, h in AVATARS:
+    result = json.loads((dst/'manifest.json').read_text())['avatars'][:8] if args.expand else []
+    for sex, name, filename, h in AVATARS[8 if args.expand else 0:]:
         if (src / 'Assets/Avatars/Adults' / name).is_dir():
             result.append(person(src, dst, sex, name, filename, h))
     (dst / 'manifest.json').write_text(json.dumps({'license': 'MIT', 'poses': 25, 'avatars': result}, indent=2) + '\n')

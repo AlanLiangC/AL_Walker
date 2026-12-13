@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 import bpy
-from mathutils import Euler, Matrix, Vector
+from mathutils import Matrix, Vector
 
 
 def make_material(name, color, roughness=0.45, metallic=0.0, emission=None, emission_strength=0.0, alpha=1.0):
@@ -242,7 +242,7 @@ def build_kiosk(street, target):
                              emission=(0.95, 0.72, 0.42), emission_strength=2.2)
     parts = []
 
-    w, d, h = 2.40, 1.68, 2.65
+    w, d = 2.40, 1.68
     # Base plinth & lower paneled body (0 -> 0.96m)
     add_box(parts, "Plinth", (0, 0, 0.08), (w + 0.08, d + 0.08, 0.16), trim)
     add_box(parts, "LowerBody", (0, 0, 0.56), (w, d, 0.84), body)
@@ -438,9 +438,10 @@ def build_shop_board(street, target):
     return street.export(target / "shop_board.usdc", parts)
 
 
-def build_cyclist(street, target):
+def build_cyclist(street, target, frame_only=False):
     """Detailed commuter bicycle + seated urban cyclist (forward along +Y, origin at ground center)."""
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+    if not frame_only:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
     tire = make_material("CyclistTire", (0.045, 0.048, 0.052), roughness=0.72, metallic=0.0)
     rim = make_material("CyclistRim", (0.58, 0.62, 0.65), roughness=0.22, metallic=0.90)
     frame = make_material("CyclistFrame", (0.10, 0.26, 0.38), roughness=0.26, metallic=0.60)
@@ -492,6 +493,9 @@ def build_cyclist(street, target):
     add_box(parts, "Saddle", (0, -0.24, 0.96), (0.13, 0.25, 0.05), tire)
     add_box(parts, "Headlamp", (0, 0.35, 0.90), (0.05, 0.06, 0.045), headlamp)
     add_box(parts, "Taillamp", (0, -0.35, 0.88), (0.045, 0.04, 0.055), taillamp)
+
+    if frame_only:
+        return parts
 
     # Seated urban cyclist (realistic lean forward, helmet, backpack, legs on pedals)
     add_sphere(parts, "Pelvis", (0, -0.20, 1.02), (0.145, 0.115, 0.105), pants, segs=12, rings=8)

@@ -3,9 +3,11 @@ import asyncio
 from collections import deque
 from contextlib import nullcontext
 import json
+from importlib.util import find_spec
 import math
 import os
 from pathlib import Path
+import shutil
 import signal
 import tempfile
 import time
@@ -29,6 +31,13 @@ class PhotoRenderer:
         self.stream_png = backend != "cycles"
         self.timeout = {"cycles": 120, "rtx": 300, "unreal": 900,"carla":900}[backend]
         self.catalog = catalog
+        self.presentation_looks = ()
+        if catalog and backend in ('unreal', 'carla') and shutil.which('c++') and find_spec('cv2'):
+            from tools.visual.city_skies import SKY_HDRIS
+            skies = Path(style).parent / 'street-kit/skies'
+            looks = catalog.get('presentationLooks', catalog['looks'])
+            if all(name in SKY_HDRIS and (skies / SKY_HDRIS[name]).is_file() for name in looks):
+                self.presentation_looks = looks
         self.actor_keys = frozenset(catalog["actorKeys"] if catalog else self.scene.get("actors", ()))
         self.weather = self.style.get("weather", "day")
         self.instances = {actor["id"]: actor["mesh"] for actor in self.scene.get("instances", [])}
@@ -58,6 +67,8 @@ class PhotoRenderer:
                    for method, label in options[self.backend]]
         if self.backend in ("unreal","carla"):
             methods[0].update(formats=["png", "jpeg"], continuous=True, targetFps=30)
+            if self.presentation_looks:
+                methods[0]["presentationLooks"] = self.presentation_looks
         if self.generative:
             methods.extend(self.generative.profiles())
         return [{**method, **context} for method in methods]
@@ -65,12 +76,13 @@ class PhotoRenderer:
     def valid_context(self, state):
         if self.catalog:
             look = state.get("look")
+            looks = self.presentation_looks if state.get("presentation") else self.catalog["looks"]
             return (
                 isinstance(state["scene"], str) and self.catalog["episodes"].get(state["episodeId"]) == state["scene"]
                 and type(state["seed"]) is int and 0 <= state["seed"] <= 0xFFFFFFFF
                 and state["domain"] in self.catalog["domains"]
-                and (look is None or look in self.catalog["looks"])
-                and (state.get("episodeLook") is None or state["episodeLook"] in self.catalog["looks"])
+                and (look is None or look in looks)
+                and (state.get("episodeLook") is None or state["episodeLook"] in looks)
                 and len(state["signals"]) <= 256 and all(type(v) is bool for v in state["signals"].values())
             )
         return (
@@ -85,6 +97,9 @@ class PhotoRenderer:
             eye, target = camera["eye"], camera["target"]
             return (
                 self.valid_context(state)
+                and ("presentation" not in state or (
+                    state["presentation"] == "cinematic" and bool(self.presentation_looks)
+                    and not state.get("nativeSensors")))
                 and state.get("imageFormat", "png") in (("png", "jpeg") if self.backend in ("unreal","carla") else ("png",))
                 and type(state.get("nativeSensors",False)) is bool
                 and ("renderTime" not in state or finite(state["renderTime"])
@@ -102,6 +117,8 @@ class PhotoRenderer:
                         and (not self.stream_png or not a["mesh"].startswith("pedestrian:") or
                              type(a["walkPose"]) is int and 0 <= a["walkPose"] <= 8)
                         and (a.get("walkPhase") is None or finite(a["walkPhase"]) and 0 <= a["walkPhase"] < 1)
+                        and ("cyclePhase" not in a or a["mesh"].startswith("bike:") and
+                             finite(a["cyclePhase"]) and 0 <= a["cyclePhase"] < 1)
                         for a in state["actors"])
             )
         except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
@@ -235,6 +252,7 @@ class PhotoRenderer:
             **({"X-CityNav-Native-Sensors":"1"} if result.get("nativeSensors") else {}),
             "X-CityNav-Frame": key, "X-CityNav-Tick": str(state["tick"]),
             "X-CityNav-Method": method, "X-CityNav-Render-Ms": f'{result["ms"]:.1f}',
+            **({"X-CityNav-Presentation": "cinematic"} if state.get("presentation") else {}),
         }
         if "timings" in result:
             timings = {**result["timings"], "queue": round(queue_ms, 2)}

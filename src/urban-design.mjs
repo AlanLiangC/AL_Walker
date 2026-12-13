@@ -1,7 +1,7 @@
 import { box } from './city.mjs';
 import { clamp, randomSource } from './math.mjs';
 
-export const urbanDesignVersion='urban-district-v4';
+export const urbanDesignVersion='urban-district-v5';
 
 const rect=(x,z,w,d)=>box(x-w/2,z-d/2,x+w/2,z+d/2);
 const pick=(items,rand)=>items[Math.floor(rand()*items.length)];

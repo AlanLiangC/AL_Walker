@@ -1,6 +1,5 @@
 """Render CityNav snapshots in one resident Unreal Editor; PNG sensors or JPEG preview."""
 import json
-from io import BytesIO
 import os
 from pathlib import Path
 import runpy
@@ -12,11 +11,10 @@ from tempfile import TemporaryDirectory
 import time
 
 import numpy as np
-from PIL import Image
 
 from fast_jpeg import JpegEncoder
 from fast_png import PngEncoder
-from rtx_catalog import Catalog
+from rtx_catalog import Catalog, resolve_look
 from unreal_assets import adapt_stage, unpack_asset
 
 
@@ -250,6 +248,30 @@ def capture(connection, stream, message):
     return result, raw, depth_raw
 
 
+def presentation_lighting(look, options, style):
+    """Set actual lights and surface wetness before rendering the preview."""
+    # Keep UE's baseline aerial perspective. Use a single precipitation pass
+    # driven by the simulation clock instead of UE world time.
+    options.pop("atmosphere", None)
+    if look in ("rainy-night", "after-rain"):
+        style.update(wetness=1.0, puddleCoverage=.94, wetRoadRoughness=.09)
+    if look == "light-snow":
+        style.update(snowCoat=.65)
+    if "sceneLook" not in options:
+        return
+    profile = options["sceneLook"]
+    if look == "golden-hour":
+        profile.update(sunPitch=-6.6, sunYaw=-164., sunColor=[1.,.53,.20], sunLux=1120.,
+                       whiteTemp=6100, gain=[1.,1.,1.], sideLux=55.)
+    elif look == "after-rain":
+        profile.update(sunPitch=-23., sunLux=780., sunAngle=2., sunColor=[1.,.87,.67])
+    elif look in ("dry-night", "blue-hour", "rainy-night"):
+        profile.update(practicalLumens=13200., headlightLumens=1900.,
+                       lampColor=[1.,.53,.21], bloom=.54, shadowedStreetLights=4)
+        profile["fillLux"] *= 1.35
+        profile["sideLux"] *= 1.3
+
+
 def scene_options(target, bundle, style, state, district_looks):
     dense = bool(bundle.get("nativeDistrict"))
     night = style["headlightIntensity"] > 0
@@ -297,6 +319,8 @@ def scene_options(target, bundle, style, state, district_looks):
                  "range": 16.5}
                 for lamp in bundle["lamps"]
             ]
+    if state.get("presentation") == "cinematic":
+        presentation_lighting(style["effectiveLook"], options, style)
     return options
 
 
@@ -341,12 +365,18 @@ def main():
                     job = json.loads(line)
                     start = time.perf_counter()
                     state = job["state"]
+                    cinematic = state.get("presentation") == "cinematic"
+                    if cinematic:
+                        # Resolve implicit presets just like the style dropdown so that
+                        # snow, surface wetness and lighting use the same look.
+                        look = resolve_look({"id": state["domain"]}, state.get("look") or state.get("episodeLook"))
+                        state = {**state, "look": look, "nativeSensors": True}
                     stamp = look_file.stat().st_mtime_ns
                     if stamp != look_stamp:
                         district_looks = json.loads(look_file.read_text())
                         look_stamp = stamp
                     key = (state["scene"], state["episodeId"], state["seed"], state["domain"],
-                           state.get("look"), state.get("episodeLook"), stamp)
+                           state.get("look"), state.get("episodeLook"), stamp, cinematic)
                     message = {"state": state}
                     pending = None
                     if key != context:
@@ -354,7 +384,7 @@ def main():
                         stage_dir = Path(pending.name)
                         stage_dir.chmod(0o755)
                         target = stage_dir / "world.usdc"
-                        bundle, style = catalog.compose(target, state)
+                        bundle, style = catalog.compose(target, state, animate_crowd=True)
                         options = scene_options(target, bundle, style, state, district_looks)
                         options["materialProfiles"] = adapt_stage(target, bundle, style, storefronts,
                             options.get("districtLook"), runtime / "assets/decoded-textures")
@@ -373,6 +403,15 @@ def main():
                             continue
                         district_warmed = True
                     result, raw, depth_raw = capture(connection, stream, message)
+                    # On synthetic map changes, settle the first two editor ticks
+                    # after USD import at the *same* simulation time and pose.
+                    # This keeps streaming work out of the first driving updates.
+                    settle_start = time.perf_counter()
+                    if pending and not options["denseDistrict"]:
+                        for _ in range(2):
+                            if result.get("error") or result.get("invalid"):
+                                break
+                            result, raw, depth_raw = capture(connection, stream, {"state": state})
                     if result.get("error") or result.get("invalid"):
                         if pending:
                             pending.cleanup()
@@ -385,19 +424,32 @@ def main():
                         current, context = pending, key
                     mapped = time.perf_counter()
                     image_format = state.get("imageFormat", "png")
+                    bgra = np.frombuffer(raw, dtype=np.uint8).reshape(HEIGHT, WIDTH, 4)
+                    if cinematic:
+                        from street_lens import present
+                        if not depth_raw:
+                            raise RuntimeError("Missing display camera depth")
+                        depth = np.frombuffer(depth_raw, dtype=np.float32).reshape(
+                            result["depthHeight"], result["depthWidth"])
+                        bgra = present(bgra, depth, state, look, native=False)
+                    graded = time.perf_counter()
                     if image_format == "jpeg":
-                        bgra = np.frombuffer(raw, dtype=np.uint8).reshape(HEIGHT, WIDTH, 4)
                         png = jpeg.encode(bgra, quality=92)
                     else:
-                        pixels = np.frombuffer(raw, dtype=np.uint8).reshape(HEIGHT, WIDTH, 4)[..., 2::-1].copy()
+                        pixels = bgra[..., 2::-1].copy()
                         png = encoder.encode(pixels)
                     end = time.perf_counter()
                     timings = {"scene": round((composed-start)*1000, 2), "state": round(result["state"], 2),
-                               "renderReadback": round(result["renderReadback"], 2), image_format: round((end-mapped)*1000, 2)}
+                               "renderReadback": round(result["renderReadback"], 2), image_format: round((end-graded)*1000, 2)}
+                    if pending and not options["denseDistrict"]:
+                        timings["scene"] = round((settle_start-start)*1000, 2)
+                        timings["settle"] = round((mapped-settle_start)*1000 - result["state"] - result["renderReadback"], 2)
+                    if cinematic:
+                        timings["presentation"] = round((graded-mapped)*1000, 2)
                     meta = {"id": job["id"], "ms": (end-start)*1000, "timings": timings, "bytes": len(png),
                             "contentType": "image/jpeg" if image_format == "jpeg" else "image/png"}
                     depth_packet = b""
-                    if depth_raw is not None:
+                    if depth_raw is not None and not cinematic:
                         dw = int(result.get("depthWidth") or 256)
                         dh = int(result.get("depthHeight") or 144)
                         meters = np.frombuffer(depth_raw, dtype=np.float32)

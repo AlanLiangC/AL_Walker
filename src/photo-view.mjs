@@ -23,12 +23,12 @@ export async function renderPhoto(config,state,signal) {
   if (config.token) headers.Authorization='Bearer '+config.token;
   const res=await fetch(config.endpoint+'/photo/frame',{
     method:'POST',headers,body:JSON.stringify({...state,key,
-      ...(state.method==='city-native'&&state.imageFormat!=='jpeg'?{nativeSensors:true}:{})}),signal,cache:'no-store',
+      ...(state.method==='city-native'&&!state.presentation&&state.imageFormat!=='jpeg'?{nativeSensors:true}:{})}),signal,cache:'no-store',
   });
   if (!res.ok) throw Error('HTTP '+res.status);
   const method=res.headers.get('X-CityNav-Method');
   if (res.headers.get('X-CityNav-Frame')!==key||res.headers.get('X-CityNav-Tick')!==String(state.tick)||
-      method!==state.method) {
+      method!==state.method||res.headers.get('X-CityNav-Presentation')!==(state.presentation??null)) {
     throw Error('渲染帧与仿真状态不匹配');
   }
   const timings=Object.fromEntries([...(res.headers.get('Server-Timing')??'').matchAll(/(\w+);dur=([\d.]+)/g)]

@@ -188,6 +188,8 @@ class NativeCity:
         self.road_height_offsets={}
         self.light_states={};self.fixed_dt=1/30
         self.night=False;self.weather_look="daylight";self.weather_domain="ideal"
+        self.cinematic=False
+        self.original_lights=[]
         self.last_camera=None;self.settled_context=None
         self.lights=list(self.world.get_actors().filter("traffic.traffic_light*"))
         for light in self.lights:light.freeze(True)
@@ -230,6 +232,10 @@ class NativeCity:
         self.sensors=[]
 
     def _configure_sensors(self,camera,native=False,rig=()):
+        if self.cinematic:
+            # The preview needs the display camera's own projection. In particular,
+            # the policy's depth unit may be mounted elsewhere or have a different FOV.
+            rig=()
         self.depth_config=next((s for s in rig if s['type']=='depth'),None)
         self.lidar_config=next((s for s in rig if s['type']=='lidar'),None)
         depth_fov=self.depth_config['fov'] if self.depth_config else camera['fov']
@@ -237,7 +243,7 @@ class NativeCity:
         lidar_fov=self.lidar_config['fov'] if self.lidar_config else 240
         lidar_rays=self.lidar_config['rays'] if self.lidar_config else 91
         screen_percentage=100
-        key=(camera["fov"],native,depth_fov,lidar_range,lidar_fov,lidar_rays,screen_percentage)
+        key=(camera["fov"],native,depth_fov,lidar_range,lidar_fov,lidar_rays,screen_percentage,self.cinematic)
         if key==self.sensor_key:return
         self._destroy_sensors()
         capture_hz=20 if native else 30
@@ -254,11 +260,12 @@ class NativeCity:
         self.rgb,self.rgb_queue=self._collector(blueprint,transform)
         self.depth=self.depth_queue=None
         self.lidar=self.lidar_queue=None
-        if native:
+        if native or self.cinematic:
             blueprint=self.blueprints.find("sensor.camera.depth")
             for k,v in {"image_size_x":"256","image_size_y":"144","fov":str(depth_fov),"sensor_tick":"0.0"}.items():
                 blueprint.set_attribute(k,v)
             self.depth,self.depth_queue=self._collector(blueprint,transform)
+        if native:
             blueprint=self.blueprints.find("sensor.lidar.ray_cast")
             settings={"channels":"1","upper_fov":"0","lower_fov":"0","range":str(lidar_range),
                 "points_per_second":str(max(10800,math.ceil(lidar_rays*360/lidar_fov*capture_hz*2))),
@@ -294,7 +301,7 @@ class NativeCity:
             "light-snow":   dict(cloudiness=95,sun_altitude_angle=22,sun_azimuth_angle=120,precipitation=28,precipitation_deposits=18,wetness=28,fog_density=18,fog_distance=18,fog_falloff=1.1,wind_intensity=22,scattering_intensity=1.5,mie_scattering_scale=0.06,rayleigh_scattering_scale=0.040),
         }
         params=dict(presets.get(effective,presets["daylight"]))
-        if not look:
+        if not look and not (self.cinematic and state.get('episodeLook')):
             if domain=="storm":
                 params.update(cloudiness=98,precipitation=92,precipitation_deposits=92,wetness=98,fog_density=24,fog_distance=14,wind_intensity=75)
             elif domain=="storm-night":
@@ -303,8 +310,46 @@ class NativeCity:
                 params.update(cloudiness=85,fog_density=58,fog_distance=4,fog_falloff=1.4,wind_intensity=4)
             elif domain=="blizzard":
                 params.update(cloudiness=100,precipitation=75,fog_density=48,fog_distance=7,wind_intensity=65)
+        if self.cinematic:
+            # The presentation pass projects precipitation from CityNav time.
+            # Keep native wet materials, but suppress the built-in rain sprites.
+            params.update(precipitation=0)
+            if effective=='light-snow':
+                params.update(wetness=0,precipitation_deposits=0,cloudiness=88)
+            elif effective=='golden-hour':
+                params.update(sun_altitude_angle=6.6,sun_azimuth_angle=326,cloudiness=14)
+            elif effective=='rainy-night':
+                params.update(wetness=100,precipitation_deposits=95,cloudiness=57)
+            elif effective=='after-rain':
+                params.update(cloudiness=34,sun_altitude_angle=23)
         weather=self.carla.WeatherParameters(**params)
         self.world.set_weather(weather)
+        if self.cinematic or self.original_lights:
+            self._street_lights()
+
+    def _street_lights(self):
+        """Apply lamp settings together, including when the first capture is at night."""
+        manager=self.world.get_lightmanager()
+        for lights,levels,colors in self.original_lights:
+            manager.set_intensities(lights,levels)
+            manager.set_colors(lights,colors)
+            if not self.night:
+                manager.turn_off(lights)
+        self.original_lights.clear()
+        if not (self.cinematic and self.night):
+            return
+        wet=self.weather_look=='rainy-night'
+        for group,scale,tint in (
+            (self.carla.LightGroup.Street,2.5 if wet else 1.65,(255,200,147) if wet else (255,177,96)),
+            (self.carla.LightGroup.Building,3.1,(255,187,110)),
+        ):
+            lights=manager.get_all_lights(group)
+            if lights:
+                levels=[light.intensity for light in lights]
+                self.original_lights.append((lights,levels,[light.color for light in lights]))
+                manager.set_intensities(lights,[level*scale for level in levels])
+                manager.set_color(lights,self.carla.Color(*tint))
+                manager.turn_on(lights)
 
     def _ground_z(self,x,y,z,kind):
         if kind=="pedestrian":return y
@@ -550,13 +595,16 @@ class NativeCity:
 
     def capture(self,state):
         start=time.perf_counter()
+        if state.get("presentation")=="cinematic" and state.get("nativeSensors"):
+            raise ValueError("Presentation rendering is separate from sensor capture")
         town=Path(state.get('nativeMap','Town10HD_Opt')).name
         if town!=self.server.active_town:
             self._destroy_sensors()
             self.server.load_town(town)
             self.bind_world()
         episode_context=(state["episodeId"],state["seed"])
-        context=(*episode_context,state["domain"],state.get("look"),state.get("episodeLook"))
+        self.cinematic=state.get("presentation")=="cinematic"
+        context=(*episode_context,state["domain"],state.get("look"),state.get("episodeLook"),self.cinematic)
         camera=state['camera']
         previous_key=self.sensor_key
         camera_cut=self.last_camera is None or math.dist(camera['eye'],self.last_camera['eye'])>3
@@ -615,6 +663,7 @@ class NativeCity:
             depth=self._matched(self.depth_queue,frame)
             rgba=np.frombuffer(depth.raw_data,dtype=np.uint8).reshape(depth.height,depth.width,4).astype(np.float32)
             meters=(rgba[...,2]+256*rgba[...,1]+65536*rgba[...,0])*(1000/16777215)
+        if native:
             values=meters.astype(np.float64).round(4).reshape(-1)
             native_data={"frame":frame,"sampleTick":state["tick"],"width":256,"height":144,
                          "synchronous":True,"depthSensorId":self.depth_config['id'] if self.depth_config else None,
@@ -644,12 +693,17 @@ class NativeCity:
                 'sensorId':self.lidar_config['id'] if self.lidar_config else None,
                 'mount':'configured-lidar' if self.lidar_config else 'rgb-camera','frame':frame}
         captured=time.perf_counter();jpeg=state.get("imageFormat")=="jpeg"
+        if self.cinematic:
+            from street_lens import present
+            pixels=present(pixels,meters,state,self.weather_look,native=True)
+        graded=time.perf_counter()
         if jpeg:
             data=self.jpeg.encode(pixels)
         else:data=self.encoder.encode(pixels[...,2::-1].copy())
         end=time.perf_counter()
         return {"ms":(end-start)*1000,"timings":{"state":(updated-start)*1000,
-            "renderReadback":(captured-updated)*1000,"encode":(end-captured)*1000},
+            "renderReadback":(captured-updated)*1000,"encode":(end-graded)*1000,
+            **({"presentation":(graded-captured)*1000} if self.cinematic else {})},
             "contentType":"image/jpeg" if jpeg else "image/png","nativeFrame":frame,
                 **({"nativeSensors":native_data} if native_data else {})},data,depth_packet
 

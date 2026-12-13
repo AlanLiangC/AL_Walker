@@ -10,6 +10,7 @@ import { getUrbanScene } from '../../src/urban-scene.mjs';
 import { trafficPalette } from '../../src/urban-traffic.mjs';
 import { urbanMesh } from '../../src/urban-geometry.mjs';
 import { randomSource } from '../../src/math.mjs';
+import { material } from '../../src/materials.mjs';
 
 const [episodeId,directory,...options]=process.argv.slice(2);
 function saveMesh(file,mesh) {
@@ -29,13 +30,23 @@ function exportLayout(layout, pbr, externalFrontage) {
       greenY:layout.surfaceAt(post.x,post.z)+2.18}:post);
   const signMesh=new Mesh();
   const kit=streetKit&&!layout.authored?streetAssets(layout,true):null;
+  const {seed,bounds,roads,nodes,trees,water,props,lamps,edges,buildings,plazas,zones,cycleLanes,barriers}=layout;
+  const world=urbanMesh(layout,{groundedMarkings:true,signMesh,pbr,externalFrontage,streetKit});
+  if (kit&&layout.family.id==='waterfront') {
+    // Continue the harbour from the south edge of the chart. Keep the
+    // walkable promenade, coping and inland basins at their physical extents.
+    world.flat(bounds.x1-185,bounds.z2,bounds.x2+185,bounds.z2+185,-.024,'#224a59',material.water);
+  }
   return {
-    world:saveMesh('world.f32',urbanMesh(layout,{groundedMarkings:true,signMesh,pbr,externalFrontage,streetKit})),
+    world:saveMesh('world.f32',world),
     signs:saveMesh('signs.f32',signMesh),posts,
     lamps:layout.authored?layout.lamps.map(([x,z])=>[x,z,layout.surfaceAt(x,z)+4.59,0]):layout.lamps,
     storefronts:externalFrontage&&!streetKit?layout.buildings.filter(building=>building.storefront):[],
     ...(layout.authored?{nativeDistrict:'bistro/exterior.usdc'}:kit?{streetAssets:kit.assets,parkedVehicles:kit.parkedVehicles}:{}),
-    ...(!layout.authored&&streetKit?{districtDesign:'urban-district-v3',districtFamily:layout.family.id,
+    ...(!layout.authored&&streetKit?{districtDesign:layout.designVersion,districtFamily:layout.family.id,
+      streetscape:{seed,bounds,roads,nodes,water,props,lamps,edges,buildings,plazas,zones,cycleLanes,barriers,
+        trees:trees.map((t,i)=>({...t,palm:layout.family.id==='waterfront'&&i%3===0})),
+        grass:['park','water','school'].includes(layout.family.facility)&&layout.family.density<=5},
       districtBuildings:layout.buildings.map(building=>({...building,
         storefront:!!building.storefront&&['commercial','transit','market','water','clinic'].includes(layout.family.facility)})),
       districtBounds:layout.bounds}:{}),
@@ -54,9 +65,10 @@ function streetAssets({buildings,trees,props,barriers,lamps,posts,roads,surfaceA
     const alt=index%2===1;
     const width=scale*(alt ? 3.9+(index%4)*.18 : 3.8+(index%5)*.17), depth=width*(alt ? .94 : .87);
     const height=scale*(alt ? 4.5+(index%3)*.35 : 5.2+(index%4)*.38);
-    return {asset:alt?'tree2':'tree',x1:x-width/2,x2:x+width/2,z1:z-depth/2,z2:z+depth/2,
+    return {asset:alt?'treeStreet2':'treeStreet',x1:x-width/2,x2:x+width/2,z1:z-depth/2,z2:z+depth/2,
       y:surfaceAt(x,z)-.03,height};
   });
+  // The waterfront replaces one in three trees at the same root.
   const fernAssets=trees.flatMap(({x,z,scale},index)=>{
     if (!['park','campus','waterfront','school'].includes(family.id) && index%2!==0) return [];
     const r=.52*scale;
@@ -65,8 +77,6 @@ function streetAssets({buildings,trees,props,barriers,lamps,posts,roads,surfaceA
       y:surfaceAt(x,z)-.03,height:.42*scale}];
   });
   const parkedVehicles=[];
-  const parkedColors=['#d9dde0','#4a5a68','#8d3b32','#3b464e','#c8c1b0','#2f4458'];
-  const toYawDeg=(item,dx,dz)=>item.yaw!==undefined ? -item.yaw*180/Math.PI : (dz>dx ? 90 : 0);
   const oriented=(asset,item,wDef,dDef,hDef)=>{
     const x=(item.x1+item.x2)/2, z=(item.z1+item.z2)/2;
     const dx=item.x2-item.x1, dz=item.z2-item.z1;
@@ -175,6 +185,24 @@ function streetAssets({buildings,trees,props,barriers,lamps,posts,roads,surfaceA
 
   const skyline=[];
   const random=randomSource(seed^0xa127fd);
+  if (bounds&&redesigned&&['park','campus','waterfront','school','clinic'].includes(family.id)) {
+    // The low-detail groves stand beyond the episode limits, clear of the
+    // navigable paths. Group trees instead of evenly spacing a perimeter row.
+    for (const side of [-1,1]) for (const horizontal of [true,false]) {
+      if (family.id==='waterfront'&&horizontal&&side===1) continue;
+      const [first,last]=horizontal?[bounds.x1,bounds.x2]:[bounds.z1,bounds.z2];
+      const limit=horizontal?(side<0?bounds.z1:bounds.z2):(side<0?bounds.x1:bounds.x2);
+      for (let i=0;i<3;i++) {
+        const center=first+(i+.18+random()*.64)*(last-first)/3;
+        for (let j=-1;j<=1;j++) {
+          const along=center+j*(3.5+random()*2.5),edge=limit+side*(6+random()*6);
+          const [x,z]=horizontal?[along,edge]:[edge,along];
+          const r=2.1+random()*2.4;
+          skyline.push({asset:'grove',x1:x-r,x2:x+r,z1:z-r,z2:z+r,y:-.35,height:r*(1.77+random()*.89)});
+        }
+      }
+    }
+  }
   if (bounds&&!redesigned) {
     for (const side of [-1,1]) for (const horizontal of [true,false]) {
       const [first,last]=horizontal?[bounds.x1,bounds.x2]:[bounds.z1,bounds.z2];
@@ -190,7 +218,7 @@ function streetAssets({buildings,trees,props,barriers,lamps,posts,roads,surfaceA
     }
   }
   return {
-    assets:[...buildingAssets,...treeAssets,...fernAssets,...propAssets,...lampAssets,...hydrantAssets,...facadeDressing,...skyline],
+    assets:[...buildingAssets,...treeAssets.filter((_,i)=>family.id!=='waterfront'||i%3!==0),...fernAssets,...propAssets,...lampAssets,...hydrantAssets,...facadeDressing,...skyline],
     parkedVehicles,
   };
 }

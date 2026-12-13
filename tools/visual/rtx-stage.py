@@ -194,7 +194,8 @@ def meshes(stage, path, source, surface, generated=True, tint=None, jacket=None)
                     uv[mask] = points[mask][:, dims] / {1:3.0, 2:3.2, 3:2.8, 4:2.4, 6:2.4, 28:3.0}[kind]
             UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, "vertex").Set(
                 Vt.Vec2fArray.FromNumpy(uv))
-        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(surface[kind])
+        slot = {29: "VehicleHeadlight", 30: "VehicleTaillight"}.get(kind, kind)
+        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(surface[slot])
     return prim
 
 
@@ -237,7 +238,6 @@ def _vehicle_lamps(stage, path, kind, surface):
         for side in (-1, 1):
             for cx, cy, r in ((0.47, 1.878, 0.064), (0.63, 1.852, 0.064)):
                 x0 = side * cx
-                base = len(pts)
                 for k in range(segs):
                     a0 = 2.0 * np.pi * k / segs
                     a1 = 2.0 * np.pi * (k + 1) / segs
@@ -289,6 +289,11 @@ def _vehicle_lamps(stage, path, kind, surface):
 def actor_prototypes(stage, manifest, source, surface):
     prototypes = {}
     model = {name: detailed_rows(VISUAL / "vehicles" / f"{name}.f32.gz") for name in ("car", "van")}
+    # One model per paint swatch keeps the number of vehicle prototypes bounded.
+    fleet = ["suv", "car", "hatchback", "family-sedan", "hatchback", "suv"]
+    for name in set(fleet) - {"car"}:
+        model[name] = detailed_rows(VISUAL / "vehicles" / f"{name}.f32.gz")
+    car_index = 0
     cyclist_asset = VISUAL / "urban-kit/cyclist.usdc"
     walker = detailed_rows(VISUAL / "casual-walker.f32.gz").reshape(9, -1, 3, 12)
     people_path = VISUAL / "people/manifest.json"
@@ -302,7 +307,7 @@ def actor_prototypes(stage, manifest, source, surface):
             path = VISUAL / "people" / people[variety]["file"]
             avatar.GetPrim().GetReferences().AddReference(
                 os.path.relpath(path, Path(stage.GetRootLayer().realPath).parent), "/Person")
-        for i in range(25):
+        for i in range(25 + (people[variety].get("gestures", 0) if people else 0)):
             if people:
                 ref = UsdGeom.Xform.Define(stage, f"/Library/Walker{variety}_{i}")
                 ref.GetPrim().GetReferences().AddInternalReference(f"/Library/People{variety}/P{i}")
@@ -313,6 +318,12 @@ def actor_prototypes(stage, manifest, source, surface):
                 meshes(stage, f"/Library/Walker{variety}_{i}", pose, surface, generated=False, jacket=jacket)
     prototypes["_walkerCount"] = variety_count
     root_dir = Path(stage.GetRootLayer().realPath).parent
+    prototypes["_speakers"] = [i for i, row in enumerate(people) if row.get("gestures") == 12]
+    rider = VISUAL / "people/commuter.usdc"
+    if rider.is_file():
+        ref = UsdGeom.Xform.Define(stage, "/Library/Rider")
+        ref.GetPrim().GetReferences().AddReference(os.path.relpath(rider, root_dir), "/Person")
+        prototypes["_rider"] = True
     for key, file in manifest["actors"].items():
         kind, color = key.split(":")
         if kind == "pedestrian":
@@ -320,8 +331,16 @@ def actor_prototypes(stage, manifest, source, surface):
         path = f"/Library/Actor{len(prototypes)}"
         if kind in model:
             paint = srgb(np.array([int(color[j:j+2], 16)/255 for j in (1, 3, 5)]))
-            meshes(stage, path, model[kind], surface, generated=False, tint=paint)
-            _vehicle_lamps(stage, path, kind, surface)
+            name = kind
+            if kind == "car":
+                name = fleet[car_index % len(fleet)]
+                car_index += 1
+            # Preserve the traffic palette in the clear coat but attenuate its
+            # albedo under direct sun, particularly on large untextured panels.
+            meshes(stage, path, model[name], surface, generated=False,
+                   tint=paint * (.52 if name in ("suv","hatchback","family-sedan") else 1.0))
+            if name in ("car", "van"):
+                _vehicle_lamps(stage, path, kind, surface)
         elif kind == "bike" and cyclist_asset.is_file():
             ref = UsdGeom.Xform.Define(stage, path)
             ref.GetPrim().GetReferences().AddReference(os.path.relpath(cyclist_asset, root_dir), "/Actor")
@@ -333,17 +352,40 @@ def actor_prototypes(stage, manifest, source, surface):
 
 def actor_instances(stage, manifest, prototypes):
     walker_count = int(prototypes.get("_walkerCount", 4))
+    animated = manifest.get("animateCrowd", False)
+    used = set()
+    cast = {}
+
+    def place(path, prototype):
+        reference(stage, path, prototype)
+        used.add(prototype)
+
     for i, actor in enumerate(manifest["instances"]):
         path = f"{WORLD}/Actors/A{i}"
         anchor = UsdGeom.Xform.Define(stage, path)
         anchor.AddTransformOp().Set(Gf.Matrix4d().SetTranslate(Gf.Vec3d(0, 0, PARKED_Z)))
         if actor["mesh"].startswith("pedestrian:"):
-            # Stable CRC32 hash across actor id so all 8 avatars mix evenly in crowds
-            h = zlib.crc32(actor["id"].encode()) % walker_count
-            for pose in range(25):
-                reference(stage, f"{path}/P{pose}", f"/Library/Walker{h}_{pose}")
+            # Cycle through the cast without repeats within a conversation.
+            h = zlib.crc32((manifest.get("sceneKey", "") + actor["id"]).encode()) % walker_count
+            first, count = 0, 25
+            speakers = prototypes.get("_speakers", ())
+            if animated and speakers and "-chat-" in actor["id"]:
+                group, _, member = actor["id"].rpartition("-")
+                base = zlib.crc32((manifest["sceneKey"] + group).encode())
+                participant = int(member) if member.isdecimal() else h
+                h = speakers[(base + participant * 3) % len(speakers)]
+                first, count = 25, 12
+                actor["gestureOffset"] = (participant * 5 + base) % count
+            cast.setdefault(h, set()).update(range(first, first + count))
+            actor["poseCount"] = count
+            for pose in range(count):
+                place(f"{path}/P{pose}", f"/Library/Walker{h}_{first+pose}")
+        elif animated and actor["mesh"].startswith("bike:") and prototypes.get("_rider"):
+            actor["poseCount"] = 24
+            for pose in range(24):
+                place(f"{path}/P{pose}", f"/Library/Rider/P{pose}")
         else:
-            reference(stage, f"{path}/Body", prototypes[actor["mesh"]])
+            place(f"{path}/Body", prototypes[actor["mesh"]])
     for i, veh in enumerate(manifest.get("parkedVehicles", ())):
         key = f"{veh['kind']}:{veh['color']}"
         proto = prototypes.get(key) or next((v for k, v in prototypes.items() if k.startswith(veh["kind"] + ":")), None)
@@ -352,7 +394,30 @@ def actor_instances(stage, manifest, prototypes):
         anchor = UsdGeom.Xform.Define(stage, f"{WORLD}/Parked/V{i}")
         anchor.AddTranslateOp().Set(Gf.Vec3d(veh["x"], -veh["z"], veh.get("y", 0.0)))
         anchor.AddRotateZOp().Set(float(-veh.get("yaw", 0.0) * 180.0 / np.pi))
-        reference(stage, f"{WORLD}/Parked/V{i}/Body", proto)
+        place(f"{WORLD}/Parked/V{i}/Body", proto)
+
+    if animated:
+        # The catalog owns all variants. Override only the session layer so UE
+        # never imports unused pose meshes, vehicles or their textures.
+        manifest["activeAvatars"] = sorted(cast)
+        manifest["hasRider"] = "/Library/Rider/P0" in used
+        if manifest["hasRider"]:
+            used.add("/Library/Rider")
+        for h in cast:
+            used.add(f"/Library/People{h}")
+        unused = []
+        for node in stage.GetPrimAtPath("/Library").GetChildren():
+            if str(node.GetPath()) not in used:
+                unused.append(node.GetPath())
+            elif node.GetName().startswith("People"):
+                poses = cast[int(node.GetName()[6:])]
+                for child in node.GetChildren():
+                    name = child.GetName()
+                    if name.startswith("P") and name[1:].isdigit() and int(name[1:]) not in poses:
+                        unused.append(child.GetPath())
+        with Sdf.ChangeBlock():
+            for path in unused:
+                Sdf.CreatePrimInLayer(stage.GetRootLayer(), path).active = False
 
 
 def lights(stage, manifest, style):

@@ -28,9 +28,12 @@ def check(output, runtime):
                   for name in catalog.base.get("storefronts", ())]
     canonical_poses = 0
     masked_people = 0
-    for avatar in (root / 'assets/visual/people').glob('*.usdc'):
+    people = root / 'assets/visual/people'
+    roster = json.loads((people / 'manifest.json').read_text())['avatars']
+    for record in roster:
+        avatar = people / record['file']
         person = Usd.Stage.Open(str(avatar))
-        for pose in range(25):
+        for pose in range(record["poses"] + record.get("gestures", 0)):
             # The RTX pose anchor is overwritten when hiding/showing a pose;
             # forward conversion must survive on the mesh below that anchor.
             mesh = person.GetPrimAtPath(f'/Person/P{pose}/PersonMesh{pose}')
@@ -50,7 +53,7 @@ def check(output, runtime):
             continue
         state = case["frames"][0]
         target = output / f"{name}.usdc"
-        bundle, style = catalog.compose(target, state)
+        bundle, style = catalog.compose(target, state, animate_crowd=True)
         profiles = adapt_stage(target, bundle, style, storefronts,
                                looks["looks"][state["look"]], output / "decoded-textures")
         stage = Usd.Stage.Open(str(target))
@@ -59,7 +62,8 @@ def check(output, runtime):
         counts['maskedPedestrianMaterials'] = masked_people
         if (root / "assets/visual/people/manifest.json").is_file():
             pinned = [profile for profile in profiles if profile["path"].startswith('/Library/People')]
-            assert len(pinned) == 12, "District profiles dropped the shared pedestrian texture residency"
+            assert len(pinned) == sum(len(roster[idx]["materials"]) for idx in bundle["activeAvatars"])
+            assert all(stage.GetPrimAtPath(p["path"]).IsActive() for p in pinned)
             counts['pedestrianMaterials'] = len(pinned)
         for prim in Usd.PrimRange(stage.GetPrimAtPath("/World/Authored")):
             if prim.IsA(UsdShade.Shader):

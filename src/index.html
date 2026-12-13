@@ -58,6 +58,11 @@
             <details id="reference-controls" hidden>
               <summary>画面风格</summary>
               <div class="style-editor">
+                <label for="photo-presentation" hidden>街景渲染</label>
+                <select id="photo-presentation" hidden>
+                  <option value="cinematic">电影光照 · 仅预览</option>
+                  <option value="standard">标准光照</option>
+                </select>
                 <label for="reference-style">风格预设</label>
                 <select id="reference-style"><option value="">自定义</option></select>
                 <textarea id="reference-prompt" aria-label="场景风格提示词" rows="2" maxlength="2500" placeholder="输入风格提示词"></textarea>

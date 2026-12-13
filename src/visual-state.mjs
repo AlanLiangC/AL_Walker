@@ -33,6 +33,9 @@ export function visualState(engine,camera) {
     actors:engine.actors.map(({id,kind,color,x,y,z,yaw,speed,progress,nativeBlueprint})=>({
       id,mesh:kind+':'+color,x,y,z,yaw,
       ...(nativeBlueprint?{nativeBlueprint}:{}),
+      // Two wheel revolutions per pedal stroke. Stopped cyclists hold the last pose.
+      ...(kind==='bike'&&!world.layout?.native&&Number.isFinite(progress)?
+        {cyclePhase:((progress/(4*Math.PI*.338))%1+1)%1}:{}),
       ...(kind==='pedestrian'?{stride:speed?Math.round(Math.sin(engine.time*9+progress)*2):0,
         walkPhase:speed>0&&progress>0?(progress%1.25)/1.25:null,
         walkPose:speed>0&&progress>0?1+Math.floor(progress/1.25*8)%8:0}:{}),

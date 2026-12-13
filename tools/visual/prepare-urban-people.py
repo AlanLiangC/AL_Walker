@@ -30,8 +30,15 @@ def prepare(root):
         clean_hair_fringes(root / 'textures')
     for path in root.glob('*.usdc'):
         stage = Usd.Stage.Open(str(path))
-        for pose in range(25):
+        rider = path.name == 'commuter.usdc'
+        poses = [p for p in stage.GetPrimAtPath('/Person').GetChildren()
+                 if p.GetName().startswith('P') and p.GetName()[1:].isdigit()]
+        assert len(poses) in ((24,) if rider else (25, 37)), (path, len(poses))
+        for pose in range(len(poses)):
             mesh = stage.GetPrimAtPath(f'/Person/P{pose}/PersonMesh{pose}')
+            if rider:
+                assert mesh and stage.GetPrimAtPath(f'/Person/P{pose}/Cycle{pose}')
+                continue
             forward = UsdGeom.Xformable(mesh).GetLocalTransformation().TransformDir(Gf.Vec3d(0,-1,0))
             assert forward[1] > .999 and abs(forward[0]) < .001, (path, pose, forward)
         for prim in stage.Traverse():

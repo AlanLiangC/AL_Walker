@@ -99,6 +99,7 @@ struct FCityActor
     TArray<USceneComponent*> Walk;
     FString Mesh;
     int32 Pose = INDEX_NONE;
+    int32 GestureOffset = INDEX_NONE;
 };
 
 struct FCitySignal
@@ -227,9 +228,12 @@ private:
                 return false;
             }
             ConfigureDynamicActorTree(Actor.Root);
-            if (Actor.Mesh.StartsWith(TEXT("pedestrian:")))
+            const int32 PoseCount = static_cast<int32>(JsonNum(Row, TEXT("poseCount"),
+                Actor.Mesh.StartsWith(TEXT("pedestrian:")) ? 25 : 0));
+            Actor.GestureOffset = static_cast<int32>(JsonNum(Row, TEXT("gestureOffset"), INDEX_NONE));
+            if (PoseCount)
             {
-                for (int32 Pose = 0; Pose < 25; ++Pose)
+                for (int32 Pose = 0; Pose < PoseCount; ++Pose)
                 {
                     if (USceneComponent* Part = Component(Path + FString::Printf(TEXT("/P%d"), Pose)))
                     {
@@ -237,7 +241,7 @@ private:
                         Actor.Walk.Add(Part);
                     }
                 }
-                if (Actor.Walk.Num() != 25)
+                if (Actor.Walk.Num() != PoseCount)
                 {
                     return false;
                 }
@@ -402,6 +406,12 @@ private:
             SunComp->SetIntensity(SunLux);
             SunComp->SetLightColor(SunColor);
             SunComp->SetLightSourceAngle(SunAngle);
+            // Near the curb, the default long-distance cascade bias visibly
+            // detaches tyres and feet from their shadows.
+            SunComp->SetDynamicShadowDistanceMovableLight(9200.f);
+            SunComp->SetDynamicShadowCascades(3);
+            SunComp->SetShadowBias(.16f);
+            SunComp->SetShadowSlopeBias(.28f);
             SunComp->SetCastShadows(SunLux > 0.5f);
             SunComp->SetAtmosphereSunLight(SunLux > 0.01f);
         }
@@ -837,10 +847,24 @@ private:
             if (Actor->Walk.Num())
             {
                 double Phase = 0;
-                const int32 LegacyPose = Row.GetIntegerField(TEXT("walkPose"));
-                const int32 Pose = Row.TryGetNumberField(TEXT("walkPhase"), Phase)
-                    ? 1 + FMath::Clamp(static_cast<int32>(Phase * 24), 0, 23)
-                    : LegacyPose == 0 ? 0 : 1 + (LegacyPose - 1) * 3;
+                int32 Pose = 0;
+                if (Actor->GestureOffset != INDEX_NONE)
+                {
+                    const double Rate = 5.5 + (Actor->GestureOffset % 4) * .65;
+                    Pose = (FMath::FloorToInt(RenderTime * Rate) + Actor->GestureOffset) % Actor->Walk.Num();
+                }
+                else if (Actor->Mesh.StartsWith(TEXT("bike:")))
+                {
+                    Row.TryGetNumberField(TEXT("cyclePhase"), Phase);
+                    Pose = FMath::Clamp(static_cast<int32>(Phase * Actor->Walk.Num()), 0, Actor->Walk.Num()-1);
+                }
+                else
+                {
+                    const int32 LegacyPose = Row.GetIntegerField(TEXT("walkPose"));
+                    Pose = Row.TryGetNumberField(TEXT("walkPhase"), Phase)
+                        ? 1 + FMath::Clamp(static_cast<int32>(Phase * 24), 0, 23)
+                        : LegacyPose == 0 ? 0 : 1 + (LegacyPose - 1) * 3;
+                }
                 if (!Actor->Walk.IsValidIndex(Pose))
                 {
                     return false;
