@@ -169,6 +169,24 @@ def _wrap_deg(angle):
     return ((angle + 180.0) % 360.0) - 180.0
 
 
+def _aligned_depth(camera, sensor):
+    """CARLA uses a pinhole camera. The target's distance does not affect its pose."""
+    if not sensor:
+        return True
+    other=sensor['camera']
+    if sensor['fov']!=camera['fov'] or math.dist(camera['eye'],other['eye'])>1e-5:
+        return False
+    a=np.subtract(camera['target'],camera['eye'])
+    b=np.subtract(other['target'],other['eye'])
+    length_a,length_b=math.hypot(*a),math.hypot(*b)
+    return length_a>0 and length_b>0 and math.dist(a/length_a,b/length_b)<1e-6
+
+
+def _depth_meters(image):
+    rgba=np.frombuffer(image.raw_data,dtype=np.uint8).reshape(image.height,image.width,4).astype(np.float32)
+    return (rgba[...,2]+256*rgba[...,1]+65536*rgba[...,0])*(1000/16777215)
+
+
 class NativeCity:
     def __init__(self, root, gpu="3", port=24561):
         self.server=NativeServer(root,gpu,port)
@@ -231,10 +249,14 @@ class NativeCity:
             sensor.destroy()
         self.sensors=[]
 
+    def _depth_sensor(self,transform,fov):
+        blueprint=self.blueprints.find("sensor.camera.depth")
+        for k,v in {"image_size_x":"256","image_size_y":"144","fov":str(fov),"sensor_tick":"0.0"}.items():
+            blueprint.set_attribute(k,v)
+        return self._collector(blueprint,transform)
+
     def _configure_sensors(self,camera,native=False,rig=()):
-        if self.cinematic:
-            # The preview needs the display camera's own projection. In particular,
-            # the policy's depth unit may be mounted elsewhere or have a different FOV.
+        if not native:
             rig=()
         self.depth_config=next((s for s in rig if s['type']=='depth'),None)
         self.lidar_config=next((s for s in rig if s['type']=='lidar'),None)
@@ -243,7 +265,11 @@ class NativeCity:
         lidar_fov=self.lidar_config['fov'] if self.lidar_config else 240
         lidar_rays=self.lidar_config['rays'] if self.lidar_config else 91
         screen_percentage=100
-        key=(camera["fov"],native,depth_fov,lidar_range,lidar_fov,lidar_rays,screen_percentage,self.cinematic)
+        # Share the normal RGB-D rig's depth. A displaced policy camera must never
+        # determine which objects occlude the atmosphere in the RGB view.
+        separate_depth=self.cinematic and not _aligned_depth(camera,self.depth_config)
+        key=(camera["fov"],native,depth_fov,lidar_range,lidar_fov,lidar_rays,screen_percentage,
+             self.cinematic,separate_depth)
         if key==self.sensor_key:return
         self._destroy_sensors()
         capture_hz=20 if native else 30
@@ -259,12 +285,12 @@ class NativeCity:
             if blueprint.has_attribute(k):blueprint.set_attribute(k,v)
         self.rgb,self.rgb_queue=self._collector(blueprint,transform)
         self.depth=self.depth_queue=None
+        self.lens_depth=self.lens_depth_queue=None
         self.lidar=self.lidar_queue=None
         if native or self.cinematic:
-            blueprint=self.blueprints.find("sensor.camera.depth")
-            for k,v in {"image_size_x":"256","image_size_y":"144","fov":str(depth_fov),"sensor_tick":"0.0"}.items():
-                blueprint.set_attribute(k,v)
-            self.depth,self.depth_queue=self._collector(blueprint,transform)
+            self.depth,self.depth_queue=self._depth_sensor(transform,depth_fov)
+        if separate_depth:
+            self.lens_depth,self.lens_depth_queue=self._depth_sensor(transform,camera['fov'])
         if native:
             blueprint=self.blueprints.find("sensor.lidar.ray_cast")
             settings={"channels":"1","upper_fov":"0","lower_fov":"0","range":str(lidar_range),
@@ -301,7 +327,7 @@ class NativeCity:
             "light-snow":   dict(cloudiness=95,sun_altitude_angle=22,sun_azimuth_angle=120,precipitation=28,precipitation_deposits=18,wetness=28,fog_density=18,fog_distance=18,fog_falloff=1.1,wind_intensity=22,scattering_intensity=1.5,mie_scattering_scale=0.06,rayleigh_scattering_scale=0.040),
         }
         params=dict(presets.get(effective,presets["daylight"]))
-        if not look and not (self.cinematic and state.get('episodeLook')):
+        if not look:
             if domain=="storm":
                 params.update(cloudiness=98,precipitation=92,precipitation_deposits=92,wetness=98,fog_density=24,fog_distance=14,wind_intensity=75)
             elif domain=="storm-night":
@@ -318,9 +344,9 @@ class NativeCity:
                 params.update(wetness=0,precipitation_deposits=0,cloudiness=88)
             elif effective=='golden-hour':
                 params.update(sun_altitude_angle=6.6,sun_azimuth_angle=326,cloudiness=14)
-            elif effective=='rainy-night':
+            elif effective=='rainy-night' and (look or domain!='storm-night'):
                 params.update(wetness=100,precipitation_deposits=95,cloudiness=57)
-            elif effective=='after-rain':
+            elif effective=='after-rain' and (look or domain!='storm'):
                 params.update(cloudiness=34,sun_altitude_angle=23)
         weather=self.carla.WeatherParameters(**params)
         self.world.set_weather(weather)
@@ -595,8 +621,6 @@ class NativeCity:
 
     def capture(self,state):
         start=time.perf_counter()
-        if state.get("presentation")=="cinematic" and state.get("nativeSensors"):
-            raise ValueError("Presentation rendering is separate from sensor capture")
         town=Path(state.get('nativeMap','Town10HD_Opt')).name
         if town!=self.server.active_town:
             self._destroy_sensors()
@@ -631,6 +655,8 @@ class NativeCity:
         self._configure_sensors(state["camera"],native,state.get('nativeRig',()))
         transform=self._transform(state["camera"]["eye"],state["camera"]["target"])
         commands=[self.carla.command.ApplyTransform(self.rgb.id,transform)]
+        if self.lens_depth:
+            commands.append(self.carla.command.ApplyTransform(self.lens_depth.id,transform))
         if self.depth:
             camera=self.depth_config['camera'] if self.depth_config else state['camera']
             commands.append(self.carla.command.ApplyTransform(self.depth.id,
@@ -660,9 +686,9 @@ class NativeCity:
         native_data=None
         depth_packet=b""
         if self.depth:
-            depth=self._matched(self.depth_queue,frame)
-            rgba=np.frombuffer(depth.raw_data,dtype=np.uint8).reshape(depth.height,depth.width,4).astype(np.float32)
-            meters=(rgba[...,2]+256*rgba[...,1]+65536*rgba[...,0])*(1000/16777215)
+            meters=_depth_meters(self._matched(self.depth_queue,frame))
+        if self.lens_depth:
+            lens_meters=_depth_meters(self._matched(self.lens_depth_queue,frame))
         if native:
             values=meters.astype(np.float64).round(4).reshape(-1)
             native_data={"frame":frame,"sampleTick":state["tick"],"width":256,"height":144,
@@ -695,7 +721,7 @@ class NativeCity:
         captured=time.perf_counter();jpeg=state.get("imageFormat")=="jpeg"
         if self.cinematic:
             from street_lens import present
-            pixels=present(pixels,meters,state,self.weather_look,native=True)
+            pixels=present(pixels,lens_meters if self.lens_depth else meters,state,self.weather_look,native=True)
         graded=time.perf_counter()
         if jpeg:
             data=self.jpeg.encode(pixels)

@@ -9,7 +9,7 @@ import numpy as np
 
 from nav_cap.perception.dynamic_tracker import DynamicTrackerSkill
 from nav_cap.perception.local_manifold import LocalManifoldSkill
-from nav_cap.perception.local_surface import LocalSurfaceSkill
+from nav_cap.perception.local_surface import LocalSurfaceSkill, fit_curb
 from nav_cap.perception.open_vocab_vision import OpenVocabVisionSkill
 from nav_cap.perception.rare_vlm_oracle import RareVlmOracleSkill
 from nav_cap.perception.state_estimator import StateEstimatorSkill
@@ -160,6 +160,10 @@ class PerceptionPipeline:
             )
 
         ox, oz = self.manifold_skill.origin_world
+        curb = None
+        if (obs.guidance_level in ("waypoint-only", "coarse") and not obs.scene_is_indoor
+                and not traffic.crosswalk_detected and road.next_turn_dist_m > 2.5):
+            curb = fit_curb(obs.depth, obs.rgb_fov_deg)
         perc_ms = (time.perf_counter() - t0) * 1000.0
         return WorldState(
             sim_time=obs.sim_time,
@@ -185,6 +189,9 @@ class PerceptionPipeline:
             depth_pts_fr=depth_pts_fr,
             visual_detections=visual_dets,
             ground_risk=ground_risk,
+            curb_edge_fr=curb,
+            passage_depth=obs.depth,
+            passage_fov_deg=obs.rgb_fov_deg,
             vlm_fact=vlm_fact,
             taboo_points=taboo_pts,
             diagnostics={

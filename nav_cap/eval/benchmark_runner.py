@@ -30,6 +30,7 @@ def run_single_episode(
     mode: str = "code-only",
     endpoint: str | None = None,
     method: str | None = None,
+    presentation: str | None = None,
     seed: int | None = None,
     ticks: int = 2,
     registry_path: str | None = None,
@@ -53,6 +54,7 @@ def run_single_episode(
         robot=robot_id,
         endpoint=endpoint,
         method=method,
+        presentation=presentation,
         ticks=ticks,
     ) as env:
         obs, info = env.reset(seed=seed)
@@ -138,6 +140,7 @@ def run_single_episode(
             vlm_call_rate_pct=float(vlm_stats.get("vlm_call_rate_pct", 0.0)),
             fallback_rate_pct=float(fb_pct),
             active_skill_histogram=skill_hist,
+            presentation=info.get("presentation"),
             failure_slice=[] if success else list(recent_slices)[-12:],
         )
 
@@ -153,6 +156,7 @@ def run_episodes_batch(
     mode: str = "code-only",
     endpoint: str | None = None,
     method: str | None = None,
+    presentation: str | None = None,
     seed: int | None = 1729,
     ticks: int = 2,
     registry_path: str | None = None,
@@ -168,6 +172,7 @@ def run_episodes_batch(
             "mode": mode,
             "endpoint": endpoint,
             "method": method,
+            "presentation": presentation,
             "seed": seed,
             "ticks": ticks,
             "registry_path": registry_path,

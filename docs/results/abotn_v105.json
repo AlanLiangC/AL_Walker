@@ -1,0 +1,98 @@
+{
+  "version": "CoaP v105",
+  "count": 628,
+  "source_sha256": "ff4ba1a028c963415df23eecc6aff3996fb0e683ccbace2d417bbe4ae878f80d",
+  "splits": {
+    "outdoor": {
+      "count": 225,
+      "sr_all": 89.78,
+      "sr_l": 97.33,
+      "sr_m": 90.67,
+      "sr_h": 81.33,
+      "spl_all": 86.26,
+      "spl_l": 95.71,
+      "spl_m": 84.72,
+      "spl_h": 78.33,
+      "raw_sr": 98.22,
+      "tcr_new": 89.69,
+      "dcr_new": 89.76,
+      "scenes": 15,
+      "arrivals": 221,
+      "counted_success": 202,
+      "tasks_with_collision": 30,
+      "status": {
+        "stop": 221,
+        "max_steps": 4
+      },
+      "v37_to_v105": {
+        "0->0": 23,
+        "0->1": 1,
+        "1->1": 201
+      },
+      "settings": {
+        "arrive_threshold": 0.5,
+        "collision_threshold": 3,
+        "occ_dilation_meters": 0.5,
+        "render_scale": 1.0,
+        "max_steps": 100
+      }
+    },
+    "indoor": {
+      "count": 240,
+      "sr_all": 88.75,
+      "sr_l": 90.0,
+      "sr_h": 87.5,
+      "spl_all": 74.57,
+      "spl_l": 74.15,
+      "spl_h": 75.0,
+      "raw_sr": 92.92,
+      "tcr_new": 88.75,
+      "dcr_new": 88.75,
+      "scenes": 16,
+      "arrivals": 223,
+      "counted_success": 213,
+      "tasks_with_collision": 12,
+      "status": {
+        "stop": 223,
+        "max_steps": 17
+      },
+      "v37_to_v105": {
+        "0->0": 27,
+        "1->1": 213
+      },
+      "settings": {
+        "arrive_threshold": 0.5,
+        "collision_threshold": 1,
+        "occ_dilation_meters": 0.2,
+        "render_scale": 1.0,
+        "max_steps": 100
+      }
+    },
+    "poi": {
+      "count": 163,
+      "sr_all": 96.32,
+      "spl_all": 93.74,
+      "scenes": 11,
+      "arrivals": 157,
+      "counted_success": 157,
+      "tasks_with_collision": 5,
+      "status": {
+        "stop": 157,
+        "collision": 5,
+        "max_steps": 1
+      },
+      "v37_to_v105": {
+        "0->0": 6,
+        "1->1": 157
+      },
+      "settings": {
+        "arrive_threshold": 2.0,
+        "collision_threshold": 1,
+        "collision_mode": "hard",
+        "occ_dilation_meters": 0.5,
+        "render_scale": 1.5,
+        "max_steps": 100
+      }
+    }
+  }
+}

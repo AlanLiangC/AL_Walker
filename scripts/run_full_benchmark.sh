@@ -50,6 +50,7 @@ RENDER_PORT_BASE=18771
 CARLA_PORT_BASE=24600
 RENDER_QUEUE=0
 RECORD_TRACE=0
+PRESENTATION=""
 VLM_MODEL=""
 VLM_TP="auto"
 VLM_MAX_LEN=8192
@@ -89,6 +90,7 @@ Optional:
   --render-replicas-per-gpu N  Independent render servers per selected render GPU (default: 1)
   --render-port-base PORT  First HTTP port for this run's render servers (default: 18771)
   --carla-port-base PORT   First CARLA RPC port for this run (default: 24600)
+  --presentation MODE      Require cinematic or standard lighting on rendered CoaP
   --render-queue           Share synthetic jobs with workers as they finish their CARLA groups
   --record-trace           Save each CoaP decision and sampled RGB frames
   --deadlock-seconds N     Same optional no-motion cutoff for all methods (default: 0)
@@ -130,6 +132,7 @@ while [[ $# -gt 0 ]]; do
     --carla-port-base) CARLA_PORT_BASE="$2"; shift 2 ;;
     --render-queue) RENDER_QUEUE=1; shift ;;
     --record-trace) RECORD_TRACE=1; shift ;;
+    --presentation) PRESENTATION="$2"; shift 2 ;;
     --vlm-model) VLM_MODEL="$2"; shift 2 ;;
     --vlm-tp) VLM_TP="$2"; shift 2 ;;
     --vlm-max-len) VLM_MAX_LEN="$2"; shift 2 ;;
@@ -305,8 +308,8 @@ print(int(b // (1024 * 1024)))
 TS="$(date +%Y%m%d_%H%M%S)"
 OUT_DIR="${OUT_DIR:-$ROOT/.eden/results/full_bench_${TS}}"
 LOG_DIR="$OUT_DIR/_logs"
-mkdir -p "$OUT_DIR" "$LOG_DIR"
 if (( ! DRY_RUN )); then
+  mkdir -p "$OUT_DIR" "$LOG_DIR"
   exec {RUN_LOCK_FD}>"$OUT_DIR/.benchmark.lock"
   if ! flock -n "$RUN_LOCK_FD"; then
     echo "[ERROR] A benchmark already owns the output directory $OUT_DIR." >&2
@@ -391,6 +394,10 @@ start_render_servers() {
     done
   fi
   RENDER_URLS_LIST=()
+  # Keep policy workers single-threaded. Split the CPU budget across render
+  # replicas so the RGB lighting pass can run its short OpenMP loops in parallel.
+  local render_threads=$(( (NPROC + ${#render_devices[@]} - 1) / ${#render_devices[@]} ))
+  if (( render_threads > 12 )); then render_threads=12; fi
   local _pids=()
   local _logs=()
   for idx in "${!render_devices[@]}"; do
@@ -402,6 +409,7 @@ start_render_servers() {
     echo "  [spawn] Render Server GPU=$g port=$port carla_port=$carla_port -> $logf"
     if (( ! DRY_RUN )); then
       setsid env CITYNAV_CARLA_PORT="$carla_port" CITYNAV_UE_INSTANCE="$ue_inst" \
+        OMP_NUM_THREADS="$render_threads" OMP_WAIT_POLICY=PASSIVE \
         bash "$ROOT/tools/visual/run.sh" --native --photo-gpu "$g" --port "$port" >"$logf" 2>&1 &
       local pid="$!"
       SPAWNED_PIDS+=("$pid")
@@ -620,6 +628,9 @@ for method in "${METHODS[@]}"; do
   [[ -n "$TRACK" ]] && CMD+=(--track "$TRACK")
   if [[ -n "$COAP_CONFIG" && ( "$method" == coap || "$method" == coap-headless || "$method" == coap-rare-vlm ) ]]; then
     CMD+=(--coap-config "$COAP_CONFIG")
+  fi
+  if [[ -n "$PRESENTATION" && ( "$method" == coap || "$method" == coap-rare-vlm ) ]]; then
+    CMD+=(--presentation "$PRESENTATION")
   fi
   if (( RENDER_QUEUE )) && [[ "$method" == coap || "$method" == coap-rare-vlm ]]; then
     CMD+=(--render-queue)

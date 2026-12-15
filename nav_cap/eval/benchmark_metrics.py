@@ -6,7 +6,7 @@ Ingests heterogeneous outputs from:
   - Agent-as-Policy (`vlm-agent`, `vlm-skill-agent`, `llm-agent`, `vlm-waypoints`, `navharness`)
   - Multi-GPU orchestrator runs (`scripts/benchmark_orchestrator.py`)
 
-Computes 6 orthogonal metric dimensions, stratified Track A/B/C + Backend + Difficulty breakdowns,
+Computes five metric groups, stratified Track A/B/C + Backend + Difficulty breakdowns,
 a bounded [0, 100] CityNav Composite Index (CNI), and writes:
   - `benchmark_summary.json`
   - `leaderboard.md`
@@ -68,7 +68,7 @@ class StandardEpisodeRecord:
     has_jaywalk: bool = False
     has_signal_rule: bool = False
     is_timeout: bool = False
-    # Social & comfort
+    # Social interactions
     personal_space_ps: float = 0.0
     near_misses: float = 0.0
     group_intrusions: float = 0.0
@@ -395,7 +395,7 @@ def load_records_from_path(
 
 
 def compute_method_metrics(records: list[StandardEpisodeRecord]) -> dict[str, Any]:
-    """Compute all 6 benchmark metric dimensions + CNI composite index on a list of episodes."""
+    """Compute five diagnostic groups and CNI from unrounded episode data."""
     if not records:
         return {"n": 0, "CNI": 0.0}
     n = len(records)
@@ -433,14 +433,8 @@ def compute_method_metrics(records: list[StandardEpisodeRecord]) -> dict[str, An
     vlm_tokens = float(np.mean([r.vlm_tokens for r in records]))
     wall_s = float(np.mean([r.wall_s for r in records]))
 
-    # Bounded [0, 100] Social & Smoothness Comfort Sub-Score
-    comfort = float(np.clip(100.0 - 4.0 * ps - 5.0 * nm - 20.0 * gcr - 0.35 * rvp, 0.0, 100.0))
-    # Bounded [0, 100] CityNav Composite Index (CNI)
-    cni = float(np.clip(
-        0.35 * sr + 0.15 * (spl * 100.0) + 0.25 * score + 0.15 * zcr + 0.10 * comfort,
-        0.0,
-        100.0,
-    ))
+    # SR, Score and ZCR are on the 0–100 scale. SPL is a fraction.
+    cni = float(np.clip((7 * sr + 3 * (100 * spl) + 5 * score + 3 * zcr) / 18, 0.0, 100.0))
 
     return {
         "n": n,
@@ -467,7 +461,6 @@ def compute_method_metrics(records: list[StandardEpisodeRecord]) -> dict[str, An
         "NM": round(nm, 2),
         "GCR": round(gcr, 3),
         "SoftV": round(soft_v, 2),
-        "Comfort": round(comfort, 2),
         # 4. Motion & Anti-Oscillation
         "Jerk": round(jerk, 2),
         "Rev": round(rev, 2),
@@ -514,6 +507,7 @@ def build_full_report(grouped: dict[str, list[StandardEpisodeRecord]]) -> dict[s
 
 def render_markdown_leaderboard(report: dict[str, Any], title: str = "CityNav v5 Benchmark Leaderboard") -> str:
     lines = [f"# {title}\n"]
+    lines.append("CNI = (7 × SR% + 3 × 100 × SPL + 5 × Score + 3 × ZCR%) / 18.\n")
     lines.append("## 1. Overall Leaderboard (Sorted by CityNav Composite Index `CNI ↑`)\n")
     lines.append(
         "| Method | N | CNI ↑ | SR% ↑ | SPL ↑ | Prog% ↑ | Score ↑ | ZCR% ↑ | CR% ↓ | JWR% ↓ | SVR% ↓ | TOR% ↓ | PS ↓ | NM ↓ | YawF ↓ | Revisit% ↓ | Step(ms) ↓ | VLM Calls |"
@@ -524,7 +518,7 @@ def render_markdown_leaderboard(report: dict[str, Any], title: str = "CityNav v5
     for m, d in report["methods"].items():
         o = d["overall"]
         lines.append(
-            f"| `{m}` | {o['n']} | **{o['CNI']:.1f}** | {o['SR_pct']:.1f} | {o['SPL']:.3f} | {o['Prog_pct']:.1f} | "
+            f"| `{m}` | {o['n']} | **{o['CNI']:.2f}** | {o['SR_pct']:.1f} | {o['SPL']:.3f} | {o['Prog_pct']:.1f} | "
             f"{o['Score']:.1f} | {o['ZCR_pct']:.1f} | {o['CR_pct']:.1f} | {o['JWR_pct']:.1f} | {o['SVR_pct']:.1f} | "
             f"{o['TOR_pct']:.1f} | {o['PS']:.2f} | {o['NM']:.2f} | {o['YawF']:.1f} | {o['Revisit_pct']:.1f} | "
             f"{o['StepMs']:.1f} | {o['VlmCalls']:.1f} |"
@@ -572,7 +566,7 @@ def render_latex_leaderboard(report: dict[str, Any]) -> str:
         o = d["overall"]
         m_tex = m.replace("_", r"\_")
         lines.append(
-            f"{m_tex} & {o['CNI']:.1f} & {o['SR_pct']:.1f} & {o['SPL']:.3f} & {o['Prog_pct']:.1f} & "
+            f"{m_tex} & {o['CNI']:.2f} & {o['SR_pct']:.1f} & {o['SPL']:.3f} & {o['Prog_pct']:.1f} & "
             f"{o['Score']:.1f} & {o['ZCR_pct']:.1f} & {o['CR_pct']:.1f} & {o['JWR_pct']:.1f} & "
             f"{o['PS']:.2f} & {o['Revisit_pct']:.1f} & {o['StepMs']:.1f} & {o['VlmCalls']:.1f} \\\\"
         )

@@ -40,6 +40,7 @@ from nav_cap.eval.benchmark_metrics import (
     render_markdown_leaderboard,
 )
 from nav_cap.eval.episode_trace import EpisodeTrace
+from scripts.benchmark_sources import policy_fingerprint
 
 
 HEADLESS_METHODS = {"pure-pursuit", "dwa", "orca", "mppi", "coap-headless", "llm-agent"}
@@ -79,6 +80,12 @@ METHOD_DEFAULTS: dict[str, dict[str, Any]] = {
     "vlm-waypoints":   {"ticks": 2, "default_track": "auto",    "needs_render": True,  "needs_gpu": False},
     "navharness":      {"ticks": 2, "default_track": "auto",    "needs_render": True,  "needs_gpu": False},
 }
+
+
+def coap_source_sha256(previous: str | None = None) -> str:
+    """Fingerprint the policy and installed skill registry for this run."""
+    policy_dir = ROOT / "nav_cap"
+    return policy_fingerprint(policy_dir, chain(policy_dir.rglob("*.py"), policy_dir.rglob("*.json")), previous)
 
 
 def select_episodes(split: str, ids_csv: str, limit: int, backend: str) -> list[dict[str, Any]]:
@@ -125,21 +132,46 @@ def partition_episodes_scene_aware(eps: list[dict[str, Any]], n_shards: int) -> 
 def partition_rendered_work(
     eps: list[dict[str, Any]], n_workers: int,
 ) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
-    """Assign CARLA map groups first and queue UE5 work for available workers."""
-    native = [ep for ep in eps if ep.get("backend") == "native"]
-    synthetic = [ep for ep in eps if ep.get("backend") != "native"]
-    if n_workers == 1 or not synthetic:
-        return partition_episodes_scene_aware(eps, n_workers), []
-    if not native:
-        return [[] for _ in range(n_workers)], synthetic
+    """Balance native map time budgets, then let every worker pull from the UE5 queue."""
+    n_workers = min(n_workers, len(eps))
+    if n_workers <= 1:
+        return [eps], []
 
-    native_seconds = sum(max(1, ep.get("maxSeconds", 1)) for ep in native)
-    synthetic_seconds = sum(max(1, ep.get("maxSeconds", 1)) for ep in synthetic)
-    native_share = round(n_workers * native_seconds / (native_seconds + synthetic_seconds))
-    native_maps = len({ep.get("sceneId") for ep in native})
-    native_workers = min(len(native), n_workers - 1, max(native_maps, native_share, n_workers - len(synthetic)))
-    shards = partition_episodes_scene_aware(native, native_workers)
-    shards.extend([] for _ in range(min(len(synthetic), n_workers - len(shards))))
+    def cost(ep):
+        return max(1, ep.get("maxSeconds", 1))
+
+    maps = defaultdict(list)
+    synthetic = []
+    for ep in eps:
+        if ep.get("backend") == "native":
+            maps[ep.get("sceneId")].append(ep)
+        else:
+            synthetic.append(ep)
+
+    # Keep at least one worker free for UE5. Split a long map across
+    # independent renderers if it would outlast the average worker budget.
+    groups = list(maps.values())
+    budgets = [sum(map(cost, group)) for group in groups]
+    counts = [1] * len(groups)
+    limit = n_workers - bool(synthetic)
+    target = sum(map(cost, eps)) / n_workers
+    while sum(counts) < limit:
+        available = [i for i, group in enumerate(groups) if counts[i] < len(group)]
+        if not available:
+            break
+        i = max(available, key=lambda j: budgets[j] / counts[j])
+        if budgets[i] <= target * counts[i] and sum(counts) + len(synthetic) >= n_workers:
+            break
+        counts[i] += 1
+
+    shards = [[] for _ in range(n_workers)]
+    loads = [0] * n_workers
+    for i in sorted(range(len(groups)), key=budgets.__getitem__, reverse=True):
+        slots = sorted(range(limit), key=loads.__getitem__)[:counts[i]]
+        for ep in sorted(groups[i], key=cost, reverse=True):
+            slot = min(slots, key=loads.__getitem__)
+            shards[slot].append(ep)
+            loads[slot] += cost(ep)
     return shards, synthetic
 
 
@@ -163,6 +195,7 @@ def _run_coap_episode(
     record_trace: bool,
     agent_cache: dict[str, Any],
     resources: ExitStack,
+    presentation: str | None = None,
 ) -> dict[str, Any]:
     os.environ["COAP_VISION_GPU"] = str(vision_gpu)
     from nav_cap.adapters.citynav_adapter import DEFAULT_SENSOR_SUITE, CityNavPhysicalAdapter
@@ -222,9 +255,11 @@ def _run_coap_episode(
             episode=eid, robot=robot, endpoint=None if method == "coap-headless" else endpoint,
             ticks=ticks, sensors=sensors, terminate_on_critical=True,
             native_sensors=bool(endpoint and method != "coap-headless"), eval_track=track_override,
+            presentation=presentation,
         ))
         agent_cache["environment"] = env
     obs, info = env.reset(episode=eid, seed=ep["seed"])
+    presentation = info.get("presentation")
     route_len = float(info.get("referenceLengthM", ep.get("length", 50.0)))
     done = False
     with EpisodeTrace.record(ep_dir) if record_trace else nullcontext() as trace:
@@ -319,6 +354,7 @@ def _run_coap_episode(
         vlm_calls=vlm_calls,
         vlm_call_rate_pct=round(100.0 * vlm_calls / max(1, len(times_ms)), 3),
         active_skill_histogram=dict(skill_counts),
+        presentation=presentation,
     )
     ep_dir.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -391,7 +427,7 @@ def _run_shard(shard_cfg: dict[str, Any]) -> list[dict[str, Any]]:
                     clock_mode=clock_mode, deadlock_s=shard_cfg["deadlock_s"],
                     max_steps=max_steps, exact_pose=exact_pose, vision_gpu=vision_gpu,
                     coap_config=shard_cfg["coap_config"], record_trace=shard_cfg["record_trace"],
-                    agent_cache=cache, resources=resources,
+                    agent_cache=cache, resources=resources, presentation=shard_cfg["presentation"],
                 )
                 results.append(r)
                 if not r.get("skipped"):
@@ -530,6 +566,8 @@ def main() -> None:
     ap.add_argument("--clock-mode", default="step-locked", choices=("step-locked", "realtime"))
     ap.add_argument("--shield", action="store_true")
     ap.add_argument("--no-exact-pose", action="store_true")
+    ap.add_argument("--presentation", choices=("cinematic", "standard"),
+                    help="Require this lighting mode for every rendered CoaP observation")
     ap.add_argument("--render-urls", default="", help="Comma-separated render server URLs")
     ap.add_argument("--render-queue", action="store_true",
                     help="Share synthetic CoaP work after each worker's assigned CARLA scenes")
@@ -542,6 +580,8 @@ def main() -> None:
     args = ap.parse_args()
     if args.max_steps < 1 or not 0 <= args.deadlock_seconds < float("inf"):
         ap.error("--max-steps must be positive and --deadlock-seconds nonnegative and finite")
+    if args.presentation and args.method not in {"coap", "coap-rare-vlm"}:
+        ap.error("--presentation requires rendered CoaP")
     if args.render_queue and args.method not in {"coap", "coap-rare-vlm"}:
         ap.error("--render-queue requires coap or coap-rare-vlm")
     if args.coap_config is not None and args.method not in COAP_METHODS:
@@ -581,6 +621,7 @@ def main() -> None:
 
     args.output.mkdir(parents=True, exist_ok=True)
     protocol_path = args.output / "_protocol.json"
+    previous = json.loads(protocol_path.read_text(encoding="utf-8")) if protocol_path.exists() else None
     protocol = {
         "method": args.method, "split": args.split, "track": track, "robot": args.robot,
         "ticks": ticks, "max_steps": args.max_steps, "clock_mode": args.clock_mode,
@@ -595,19 +636,22 @@ def main() -> None:
 
         config_bytes = yaml.safe_dump(coap_config, sort_keys=True).encode("utf-8")
         protocol["coap_config_sha256"] = hashlib.sha256(config_bytes).hexdigest()
+        # Record the simulation separately from the policy. Never mix saved
+        # pre-fix crowd trajectories with a run using a different motion model.
+        sim = hashlib.sha256()
+        for name in ("src/engine.mjs", "src/social-navigation.mjs", "src/social-metrics.mjs",
+                     "src/urban-traffic.mjs", "tools/social/worker.mjs"):
+            sim.update(hashlib.sha256((ROOT / name).read_bytes()).digest())
+        protocol["simulation_sha256"] = sim.hexdigest()
+        if args.method != "coap-headless":
+            protocol["presentation"] = args.presentation or "renderer-default"
         # Historical v36 results already record their effective config and predate this field.
         if COAP_VERSION != 36:
             protocol["coap_version"] = COAP_VERSION
-            policy_dir = ROOT / "nav_cap"
-            policy_sha = hashlib.sha256()
-            for path in sorted(chain(policy_dir.rglob("*.py"), policy_dir.rglob("*.json"))):
-                policy_sha.update(path.relative_to(policy_dir).as_posix().encode("utf-8") + b"\0")
-                policy_sha.update(hashlib.sha256(path.read_bytes()).digest())
-            protocol["coap_source_sha256"] = policy_sha.hexdigest()
+            protocol["coap_source_sha256"] = coap_source_sha256((previous or {}).get("coap_source_sha256"))
     if args.record_trace:
         protocol["record_trace"] = True
-    if protocol_path.exists():
-        previous = json.loads(protocol_path.read_text(encoding="utf-8"))
+    if previous is not None:
         changes = sorted(key for key in protocol.keys() | previous.keys() if protocol.get(key) != previous.get(key))
         if changes:
             ap.error(f"{protocol_path} has different {', '.join(changes)}; use a separate --output")
@@ -678,6 +722,7 @@ def main() -> None:
                 "exact_pose": not args.no_exact_pose,
                 "coap_config": coap_config,
                 "record_trace": args.record_trace,
+                "presentation": args.presentation,
             })
 
         t0 = time.perf_counter()

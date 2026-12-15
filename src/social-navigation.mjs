@@ -4,7 +4,7 @@
 import { areaDistance, clamp, contains, distance, forward, heading, intersects, randomSource, wrap } from './math.mjs';
 import { trafficBox } from './traffic.mjs';
 
-export const socialVersion='citynav-social-v2';
+export const socialVersion='citynav-social-v3';
 const bodyRadius=.29;
 const length=v=>Math.hypot(v[0],v[1]);
 const unit=v=>{const d=length(v);return d>1e-9?v.map(x=>x/d):[0,0];};
@@ -164,24 +164,38 @@ function predictCost(actor,v,others,robot) {
 
 function chooseVelocity(actor,desired,others,robot,layout,signal,time,dt) {
   const [ux,uz]=unit(desired),speed=length(desired),s=actor.social;
+  // In the same 2.3 m interaction zone as the single-walker bypass, two
+  // walkers can pin each other beside a stopped robot. Leave distant pairs
+  // and scripted waits alone.
+  const stalledPair=s.blockedSeconds>.5 && speed>0 && Math.abs(robot.speed)<.16 &&
+    Math.hypot(robot.x-actor.x,robot.z-actor.z)<2.3 && others.some(o=>
+      o.kind==='pedestrian' && o.social?.blockedSeconds>.5 && !o.social.stationary &&
+      o.social.pauseUntil<=time && Math.hypot(o.x-actor.x,o.z-actor.z)<2*bodyRadius+.07);
+  // Keep checking during the first strides apart, or the next step can
+  // immediately re-enter the blocked configuration.
+  if(stalledPair)s.separateUntil=time+1.2;
+  const constrained=s.passingSide || time<(s.separateUntil??0);
+  // Distracted walkers can have an empty neighbour list while passing the
+  // robot. The fast path must respect its footprint just like the sampler.
+  const valid=(x,z)=>canOccupy(layout,x,z,bodyRadius,actor,signal,time) &&
+    (!constrained || physicalClear(actor,x,z,others,robot,robot.radius));
   if(!others.length) {
     const change=Math.hypot(desired[0]-s.vx,desired[1]-s.vz),factor=change?Math.min(1,2.4*dt/change):1;
     const v=[s.vx+(desired[0]-s.vx)*factor,s.vz+(desired[1]-s.vz)*factor];
-    if(canOccupy(layout,actor.x+v[0]*dt,actor.z+v[1]*dt,bodyRadius,actor,signal,time))return v;
+    if(valid(actor.x+v[0]*dt,actor.z+v[1]*dt))return v;
   }
   const candidates=[[0,0],desired];
   for(const scale of [1,.65,.3])for(const angle of [0,.36,-.36,.75,-.75,1.25,-1.25]) {
     const a=angle+s.sideBias*.035,c=Math.cos(a),q=Math.sin(a);
     candidates.push([(ux*c-uz*q)*speed*scale,(ux*q+uz*c)*speed*scale]);
   }
-  if(s.passingSide) candidates.push([-uz*speed,ux*speed],[uz*speed,-ux*speed],[-ux*speed,-uz*speed]);
+  if(constrained) candidates.push([-uz*speed,ux*speed],[uz*speed,-ux*speed],[-ux*speed,-uz*speed]);
   let best=[0,0],score=Infinity;
   for(let v of candidates) {
     const acceleration=Math.hypot(v[0]-s.vx,v[1]-s.vz),maxChange=2.4*dt;
     if(acceleration>maxChange&&length(v)>0)v=[s.vx+(v[0]-s.vx)*maxChange/acceleration,s.vz+(v[1]-s.vz)*maxChange/acceleration];
     const x=actor.x+v[0]*dt,z=actor.z+v[1]*dt;
-    if(!canOccupy(layout,x,z,bodyRadius,actor,signal,time))continue;
-    if(s.passingSide&&!physicalClear(actor,x,z,others,robot,robot.radius))continue;
+    if(!valid(x,z))continue;
     const cost=predictCost(actor,v,others,robot);
     if(cost<score){score=cost;best=v;}
   }
@@ -282,6 +296,23 @@ export function socialTraffic(base,layout,seed,signal,plans) {
         }
         const perceived=s.memory&&time-s.memory.seenAt<.8?s.memory:null;
         const others=perceived?[...nearby,perceived]:nearby;
+        // A shuttle endpoint can be occupied by a stopped robot. Turn back
+        // on the approach side instead of continually orbiting that endpoint.
+        const blocked=s.blockedSeconds>.35 && Math.abs(robot.speed)<.16;
+        if(blocked && s.pauseUntil<=time &&
+           distance(position(actor),position(robot))<robot.radius+bodyRadius+.55 &&
+           distance(target,position(robot))<robot.radius+bodyRadius+.025 &&
+           visible(actor,robot,staticNear(layout,actor.x,actor.z,3))) {
+          const next=(s.goal+(s.reversed?-1:1)+plan.points.length)%plan.points.length;
+          const exit=plan.points[next];
+          const approach=unit([target[0]-actor.x,target[1]-actor.z]);
+          const outward=unit([exit[0]-actor.x,exit[1]-actor.z]);
+          if(dot(approach,outward)<-.5 && distance(exit,position(robot))>robot.radius+bodyRadius+.48) {
+            s.goal=next;
+            target=exit;
+            s.passingSide=null;
+          }
+        }
         let dir=unit([target[0]-actor.x,target[1]-actor.z]);
         const toRobot=[robot.x-actor.x,robot.z-actor.z];
         const along=dot(dir,toRobot),side=dir[0]*toRobot[1]-dir[1]*toRobot[0];

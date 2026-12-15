@@ -1,4 +1,4 @@
-"""Presentation-only lighting for human viewers of the two CityNav UE backends.
+"""Depth-aware RGB lighting for both CityNav UE backends, including sensor capture.
 
 Both inputs are captured from the display camera, never from a displaced sensor.
 The renderer owns the geometry. The final pass uses eye-space Z in meters.
@@ -67,6 +67,16 @@ LOOKS = {
                        (193, 207, 227), .037, .69, (1.28, 1.45, 1.72), .13, snow=1),
 }
 
+# A task's art preset specifies its light and palette. A downpour and a wet
+# street share the same palette but have different visibility and precipitation.
+# Use CityNav's domain visibility (m) and precipitation rates for automatic views.
+WEATHER = {
+    'storm': LOOKS['after-rain']._replace(extinction=1/12, scatter=.65, rain=2.25, wet=1),
+    'storm-night': LOOKS['rainy-night']._replace(extinction=1/9.5, scatter=.74, rain=2.55),
+    'fog': LOOKS['morning-mist']._replace(extinction=1/7.3, scatter=.965),
+    'blizzard': LOOKS['light-snow']._replace(extinction=1/8.7, scatter=.88, snow=2.70),
+}
+
 
 @lru_cache(maxsize=1)
 def _kernel():
@@ -100,9 +110,8 @@ def _sky(look):
     return np.ascontiguousarray(np.rint(mapped * 255), dtype=np.uint8)
 
 
-@lru_cache(maxsize=20)
-def _tables(look, native):
-    p = LOOKS[look]
+@lru_cache(maxsize=2 * (len(LOOKS) + len(WEATHER)))
+def _tables(p, native):
     gray = np.arange(256)
     levels = np.interp(gray, [0, 32, 96, 176, 255], p.carla if native else p.unreal)
     mix = np.clip((gray - 28) / 161, 0, 1)[:, None]
@@ -132,8 +141,8 @@ def present(bgra, depth, state, look, *, native):
     pitch = math.atan2(dy, math.hypot(dx, dz))
     yaw = math.atan2(dz, dx)
     focal = width / (2 * math.tan(math.radians(camera['fov']) / 2))
-    p = LOOKS[look]
-    levels, opacity = _tables(look, native)
+    p = LOOKS[look] if state.get('look') else WEATHER.get(state.get('domain'), LOOKS[look])
+    levels, opacity = _tables(p, native)
     sky = _sky(look)
     # CARLA's packed depth clips at 1 km. The synthetic scene clips at camera.far.
     far = 999.0 if native else camera['far'] - .2

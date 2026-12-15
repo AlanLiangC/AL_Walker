@@ -123,6 +123,67 @@ def _map_label(raw_label: str) -> tuple[str, float]:
     return "OTHER", 0.35
 
 
+def _diffuse_red_plate(crop: np.ndarray) -> bool:
+    """A dim, broad red face with pale markings and no dark lamp housing."""
+    if min(crop.shape[:2]) < 8:
+        return False
+    hue, sat, val = cv2.split(cv2.cvtColor(crop, cv2.COLOR_RGB2HSV))
+    red = ((hue < 14) | (hue > 166)) & (sat > 90) & (val > 122)
+    pale = (sat < 90) & (val > 145)
+    return bool(red.mean() > 0.10 and pale.mean() > 0.15
+                and (val < 80).mean() < 0.16 and np.count_nonzero(red & (val >= 205)) < 4)
+
+
+def _lit_aperture(mask: np.ndarray, value: np.ndarray, low: float, high: float) -> bool:
+    """Look for a compact emitting disk on a darker vertical signal head."""
+    height, width = mask.shape
+    if height < width or height < 8:
+        return False
+    count, labels, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    for i in range(1, count):
+        x, y, w, h, area = stats[i]
+        if area < 4 or area > .26 * mask.size or area < .40 * w * h or not .5 * h <= w <= 2.1 * h:
+            continue
+        u, v = centers[i]
+        if not (.16 * width <= u < .84 * width and low * height <= v < high * height):
+            continue
+        # A casing continues vertically beyond the emitting lens. Signs and
+        # decorative bulbs usually lack a dark backplate along the same axis.
+        column = value[:, x:x + w]
+        level = value[labels == i].mean()
+        # A red lens can be mounted on a sunlit amber casing. Keep the
+        # contrast requirement, but allow the casing itself to be bright.
+        ceiling = 190 if low == 0. and level >= 225 else 155
+        dark = column < min(ceiling, level - 42)
+        if dark.mean() < .32:
+            continue
+        if low > 0 and (y == 0 or dark[:y].mean() < .27):
+            continue
+        if high < 1 and (y + h >= height or dark[y + h:].mean() < .27):
+            continue
+        return True
+    return False
+
+
+def _red_rim_on_pale_face(red: np.ndarray, sat: np.ndarray, val: np.ndarray) -> bool:
+    """Distinguish a foreshortened reflective sign from a vertical lamp.
+
+    The dark post next to the sign can look like a backplate. Check for
+    the pale face immediately under the red rim, in the same columns.
+    """
+    h, w = red.shape
+    if h < 10 or h < 1.25 * w or np.count_nonzero(red & (val >= 225)) >= 3:
+        return False
+    pale = (sat < 98) & (val > 142)
+    face = pale[h // 3:4 * h // 5]
+    if face.mean() < .20 or not np.any((val < 130).mean(axis=0) > .60):
+        return False
+    rim = red[:h // 2].any(axis=0)
+    coverage = face.mean(axis=0)
+    return bool(np.any(rim & (coverage >= .50))
+                and np.count_nonzero(rim & (coverage >= .30)) >= 2)
+
+
 def _classify_traffic_light_roi(
     rgb: np.ndarray, x1: float, y1: float, x2: float, y2: float, *, require_bright_amber: bool = False,
 ) -> str:
@@ -142,11 +203,54 @@ def _classify_traffic_light_roi(
     r_cnt = int(np.sum(red_m))
     y_cnt = int(np.sum(yel_m))
     g_cnt = int(np.sum(grn_m))
+    if require_bright_amber:
+        hue, sat, val = cv2.split(hsv)
+        # Orange street lighting often clips into the broad red mask. A
+        # lantern's red tassel is below its shade. On a signal the red lens
+        # sits above the other chambers, even when the casing is sunlit.
+        red_core = ((hue <= 7) | (hue >= 166)) & red_m
+        if r_cnt >= 4 and _red_rim_on_pale_face(red_m, sat, val):
+            return "UNKNOWN"
+        if r_cnt >= 4 and np.count_nonzero(red_core & (val >= 195)) < 4:
+            if (np.count_nonzero(red_core) < 4
+                    or not _lit_aperture(red_core, val, 0., .52)):
+                r_cnt = 0
+        # Snow and fog desaturate the lit lens. Require its position and
+        # contrast before accepting a weaker colour cue.
+        if r_cnt < 4 and np.count_nonzero((hue <= 12) | (hue >= 166)) >= 4:
+            fog_red = ((hue <= 7) | (hue >= 166)) & (sat >= 48) & (val >= 157)
+            if _lit_aperture(fog_red, val, 0., .49):
+                return "RED"
+        if (g_cnt < 4 or y_cnt >= g_cnt) and (r_cnt < 4 or not _lit_aperture(red_m, val, 0., .52)):
+            bottom = (hue >= 35) & (hue <= 98) & (sat >= 52) & (val >= 162)
+            if (np.count_nonzero(bottom) >= max(4, y_cnt, 4 * r_cnt)
+                    and _lit_aperture(bottom, val, .52, 1.)):
+                return "GREEN"
+        if r_cnt >= 4:
+            # At dusk a warm banner can span both red and amber hue bands.
+            warm_face = ((hue < 36) | (hue > 166)) & (sat > 50) & (val > 145)
+            if (warm_face.mean() > .48 and (val < 100).mean() < .23
+                    and np.count_nonzero(red_m & (val >= 233) & (sat >= 209)) < 4
+                    and not _lit_aperture(red_m, val, 0., .55)):
+                return "UNKNOWN"
     if require_bright_amber and y_cnt:
         # Broad yellow housings can contain more saturated pixels than the lit
         # red or green lens. Require a bright core before voting for amber.
-        bright_amber = int(np.count_nonzero(yel_m & (hsv[:, :, 2] >= 190)))
-        if bright_amber < max(4, 0.25 * y_cnt):
+        # Warm backgrounds often bleed into the edges of a detection.
+        # A lit amber lens must also have a bright core inside the box.
+        bright = yel_m & (hsv[:, :, 2] >= 190)
+        dy, dx = bright.shape[0] // 6, bright.shape[1] // 6
+        core = bright[dy:bright.shape[0] - dy, dx:bright.shape[1] - dx]
+        # A bright orange banner can occupy the entire detection without
+        # a distinct emitting lens. Do not turn its red shading into a vote.
+        warm = (yel_m | red_m) & (hsv[:, :, 2] >= 185)
+        if (y_cnt > r_cnt and warm.mean() > 0.55 and (hsv[:, :, 2] < 80).mean() < 0.05
+                and g_cnt < 4):
+            return "UNKNOWN"
+        if (np.count_nonzero(bright) < max(4, 0.25 * y_cnt) or np.count_nonzero(core) < 4
+                or not _lit_aperture(bright, hsv[:, :, 2], .31, .68)):
+            if y_cnt > r_cnt and not _lit_aperture(red_m, val, 0., .52):
+                r_cnt = 0
             y_cnt = 0
     best = max(r_cnt, y_cnt, g_cnt)
     if best < 4:
@@ -369,6 +473,12 @@ class OpenVocabVisionSkill:
                 light_col = _classify_traffic_light_roi(
                     rgb, x1, y1, x2, y2, require_bright_amber=self.require_bright_amber,
                 )
+
+                # Pass a diffuse red face to the existing stop-sign tracker.
+                if light_col == "RED" and score < 0.60 and has_depth:
+                    crop = rgb[max(0, round(y1)):round(y2), max(0, round(x1)):round(x2)]
+                    if _diffuse_red_plate(crop):
+                        cat, light_col = "STOP_SIGN", "UNKNOWN"
 
             candidates.append(
                 VisualDetection(

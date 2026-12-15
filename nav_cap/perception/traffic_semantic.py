@@ -42,6 +42,7 @@ class _StopApproach:
     confidence: float
     hold_s: float = 0.0
     cleared: bool = False
+    post_observations: int = 0
 
     def distance(self, ego: EgoState) -> float:
         return (self.x - ego.x) * self.fx + (self.z - ego.z) * self.fz
@@ -129,6 +130,41 @@ class TrafficSemanticSkill:
                         est_dist = min(est_dist, max(0.5, along - 2.2))
         return incoming, min_gap_s, est_dist
 
+    @staticmethod
+    def _supported_ground(depth: np.ndarray | None, fov_deg: float) -> bool:
+        """Check for a continuous ground patch under the lower central image.
+
+        Optical-axis depth Z projects to vertical displacement (v-cy)*Z/f.
+        Estimate pitch from two strips so the robot's gait does not turn a
+        sidewalk into a drop. A level but *lower* plane can still be water.
+        """
+        if depth is None or depth.ndim != 2 or min(depth.shape) < 32 or not 1 < fov_deg < 179:
+            return False
+        h, w = depth.shape
+        f = 0.5 * w / math.tan(0.5 * math.radians(fov_deg))
+        rows = np.arange(round(h * .73), round(h * .98))
+        z = depth[rows, w // 3:2 * w // 3:2]
+        good = np.isfinite(z) & (z > 0.4) & (z < 8)
+        if not good.all():
+            return False
+        down = z * ((rows + .5 - h / 2) / f)[:, None]
+        # A curb, bank or missing surface across the path takes precedence.
+        if np.any((np.abs(np.diff(down, axis=0)) > .065).mean(axis=1) > .25):
+            return False
+        section = len(rows) // 3
+        near = slice(-section, None)
+        far = slice(0, section)
+        dn, df = np.median(down[near]), np.median(down[far])
+        zn, zf = np.median(z[near]), np.median(z[far])
+        if zf - zn < .3:
+            return False
+        slope = (df - dn) / (zf - zn)
+        height = dn - slope * zn
+        if abs(slope) > .05 or not .60 < height < .68:
+            return False
+        residual = down - (height + slope * z)
+        return bool(np.mean(np.abs(residual) < .035) > .80)
+
     def _detect_rgb_cv(
         self,
         rgb: np.ndarray,
@@ -150,7 +186,7 @@ class TrafficSemanticSkill:
         green_mask = cv2.inRange(top_hsv, (48, 125, 150), (96, 255, 255))
         yellow_mask = cv2.inRange(top_hsv, (16, 145, 180), (34, 255, 255))
 
-        def _compact_lamp_score(mask: np.ndarray) -> tuple[float, float]:
+        def _compact_lamp_score(mask: np.ndarray, *, amber: bool = False) -> tuple[float, float]:
             """Find compact circular bright blobs (rejects huge red billboards/cars/foliage)."""
             num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
             best_score = 0.0
@@ -167,6 +203,31 @@ class TrafficSemanticSkill:
                 fill = area / max(1.0, float(bw * bh))
                 if fill < 0.42:
                     continue
+                x, y = stats[i, :2]
+                # A coloured patch on an equally bright surface lacks contrast
+                # with the surrounding housing. This excludes painted banners.
+                context = top_hsv[max(0, y - bh):y + 2 * bh, max(0, x - bw):x + 2 * bw, 2]
+                if np.count_nonzero(context < 146) < .15 * context.size:
+                    continue
+                if amber:
+                    # Look for the unlit red and green chambers on the
+                    # vertical axis. A bright window or cone can be compact too.
+                    if (y < bh or y + 2 * bh > mask.shape[0] or not .65 <= aspect <= 1.55
+                            or fill < .63):
+                        continue
+                    strip = top_hsv[:, x:x + bw, 2]
+                    upper, lower = strip[y - bh:y], strip[y + bh:y + 2 * bh]
+                    if ((upper < 120).mean() < .6 or (lower < 120).mean() < .6
+                            or strip[y:y + bh].max() < 211):
+                        continue
+                    if depth is not None and depth.size:
+                        dh, dw = depth.shape
+                        u, v = centroids[i] + (4, 2)
+                        z = float(depth[int(v * dh / 180), int(u * dw / 320)])
+                        if np.isfinite(z) and z > .4:
+                            diameter = z * max(bw, bh) * math.tan(math.radians(rgb_fov_deg) / 2) / 160
+                            if diameter > .58:
+                                continue
                 # Higher weight for compact bright circles in upper pole band
                 score = min(1.0, area / 24.0) * fill
                 if score > best_score:
@@ -176,7 +237,7 @@ class TrafficSemanticSkill:
 
         red_score, _ = _compact_lamp_score(red_mask)
         green_score, _ = _compact_lamp_score(green_mask)
-        yellow_score, _ = _compact_lamp_score(yellow_mask)
+        yellow_score, _ = _compact_lamp_score(yellow_mask, amber=True)
 
         signal_cv = "NONE"
         signal_conf = 0.0
@@ -261,18 +322,20 @@ class TrafficSemanticSkill:
         orange_ratio = float(np.mean(orange_mask > 0))
         work_zone_ahead = orange_ratio > 0.045
 
-        # 4. Open-water / canal drop-off visual hazard detector (catches waterfront-08-s14 where 2D LiDAR sees 9m clear!)
+        # 4. Snow and dusk can tint the entire sidewalk blue. Keep the
+        # conservative colour trigger unless depth confirms ground support.
         low_rgb = small[112:176, 64:256].astype(np.float32)
         low_hsv = hsv[112:176, 64:256]
-        # Water is blue-dominant (B > R + 12, B > G + 2, hue in blue-cyan 88..130) & low local edge variance
         blue_water = (
             (low_hsv[:, :, 0] >= 88)
             & (low_hsv[:, :, 0] <= 130)
             & (low_hsv[:, :, 1] >= 28)
             & (low_rgb[:, :, 2] > low_rgb[:, :, 0] + 12.0)
         )
-        water_ratio = float(np.mean(blue_water))
-        water_ahead = water_ratio > 0.34
+        vivid_blue = blue_water & (low_hsv[:, :, 1] > 180)
+        water_ahead = bool(blue_water.mean() > 0.34 and (
+            vivid_blue.mean() > 0.34 or not self._supported_ground(depth, rgb_fov_deg)
+        ))
 
         # 5. Visual asphalt-roadway vs lighter paved-sidewalk ground asymmetry (lower-left vs lower-right)
         gl_hsv = hsv[122:176, 16:142]
@@ -329,6 +392,13 @@ class TrafficSemanticSkill:
         # A near-side sign poses a constraint at the crossing beyond its post.
         # Only accept the paint estimate when it describes the same entrance.
         distance = sign.rel_forward + 0.75
+        # Once a near-side post has been observed repeatedly, the far-side
+        # sign can enter view as the first goes out of frame. It must not
+        # pull the established stop upstream to a different patch of paint.
+        if (approach is not None and approach.post_observations >= 3
+                and 0. < approach.distance(ego) < 4.5
+                and distance > approach.distance(ego) + 3.):
+            return approach
         earlier_crosswalk_stop = (
             painted_entrance is not None and 0.0 < painted_entrance < 3.5
             and distance > painted_entrance + 2.5
@@ -358,10 +428,23 @@ class TrafficSemanticSkill:
                 if not approach.cleared and approach.hold_s == 0.0:
                     approach.x += approach.fx * (0.35 * error)
                     approach.z += approach.fz * (0.35 * error)
+                    # A sign first seen partway through a turn has an
+                    # oblique approach axis. Once observations agree on
+                    # range, align that axis with the new travel direction.
+                    # Preserve the filtered distance and the stop timer.
+                    if (not earlier_crosswalk_stop and approach.post_observations >= 3
+                            and abs(error) < .65 and lateral > 1.2
+                            and fx * approach.fx + fz * approach.fz < .96
+                            and approach.distance(ego) > 2.):
+                        remaining = approach.distance(ego)
+                        approach.x, approach.z = ego.x + fx * remaining, ego.z + fz * remaining
+                        approach.fx, approach.fz = fx, fz
             elif earlier_crosswalk_stop and error < 0.0 and not approach.cleared and approach.hold_s == 0.0:
                 approach = self._stop_approach = _StopApproach(
                     ego.x + fx * distance, ego.z + fz * distance, fx, fz, sim_time, confidence
                 )
+        if not earlier_crosswalk_stop and abs(approach.distance(ego) - distance) < .65:
+            approach.post_observations += 1
         return approach
 
     def _observe_painted_entrance(
@@ -414,12 +497,35 @@ class TrafficSemanticSkill:
 
         if lamp_height(overhead) < 3.5:
             return None
+
+        def has_lit_lens(light: VisualDetection) -> bool:
+            # A small pedestrian head often scores below the overhead fixture.
+            # Accept a weaker box only with direct evidence of an emitting lens
+            # inside a dark housing, in the same frame as the paired heads.
+            if light.score >= .44:
+                return True
+            x1, y1, x2, y2 = light.bbox_norm
+            crop = obs.rgb[max(0, round(y1*height)):round(y2*height),
+                           max(0, round(x1*width)):round(x2*width)]
+            if min(crop.shape[:2]) < 5:
+                return False
+            h, s, v = cv2.split(cv2.cvtColor(crop, cv2.COLOR_RGB2HSV))
+            if light.light_color == "GREEN":
+                color = (h >= 40) & (h <= 96)
+            elif light.light_color == "RED":
+                color = (h <= 7) | (h >= 166)
+            else:
+                return False
+            lit = color & (s >= 100) & (v >= 190)
+            return np.count_nonzero(lit) >= 5 and lit.mean() <= .38 and (v < 110).mean() > .32
+
         return max(
-            (light for light in lights if light.score >= 0.44 and light.light_color != "UNKNOWN"
+            (light for light in lights if light.category == "TRAFFIC_LIGHT"
+             and light.score >= .28 and light.light_color != "UNKNOWN"
              and 1.65 < lamp_height(light) < 3.2
              and abs(light.rel_forward - overhead.rel_forward) < 4.0
              and abs(light.rel_left - overhead.rel_left) < 0.85
-             and 1.0 < light.rel_forward - paint_dist < 11.0),
+             and 1.0 < light.rel_forward - paint_dist < 11.0 and has_lit_lens(light)),
             key=lambda light: light.score, default=None,
         )
 
@@ -465,6 +571,13 @@ class TrafficSemanticSkill:
         detections = visual_detections or []
         lights = [d for d in detections if d.category == "TRAFFIC_LIGHT" and d.score >= 0.34
                   and 0.5 < d.rel_forward < 16.5 and abs(d.rel_left) < 4.5]
+        if obs.rgb is not None and obs.depth is not None:
+            h, w = obs.rgb.shape[:2]
+            scale = h / w * math.tan(math.radians(obs.rgb_fov_deg) / 2)
+            # Ground-level coloured objects (flowers, cabinets) are often
+            # proposed as signal heads. Back-project their top edge.
+            lights = [d for d in lights if d.light_color not in ("YELLOW", "RED")
+                      or .66 + (1 - 2 * d.bbox_norm[1]) * scale * (d.rel_forward - .25) > 1.36]
         paint_dist = cv_res["crosswalk_depth_m"] if cv_res is not None else None
         tracked_entrance = (
             self._observe_painted_entrance(ego, obs.sim_time, paint_dist, float(cv_res["crosswalk_center_u"]))
@@ -490,7 +603,7 @@ class TrafficSemanticSkill:
         pedestrian_light = None
         if (self.prefer_pedestrian_signal and light is not None and paint_dist is not None
                 and 0.55 < paint_dist <= 4.2 and abs(float(cv_res["crosswalk_center_u"])) < 0.32):
-            pedestrian_light = self._pedestrian_signal(light, lights, obs, paint_dist)
+            pedestrian_light = self._pedestrian_signal(light, detections, obs, paint_dist)
             if pedestrian_light is not None:
                 light = pedestrian_light
         signal_precedes_stop = False
@@ -502,14 +615,18 @@ class TrafficSemanticSkill:
             red_at_paint = light.light_color == "RED" and (
                 pedestrian_light is not None
                 or (self.associate_nearby_signal_with_paint and light.score >= 0.38 and paint_dist is not None
-                    and 0.45 < paint_dist <= 3.2 and 0.8 < light.rel_forward - paint_dist < 7.0
-                    and abs(light.rel_left) < 3.5 and abs(float(cv_res["crosswalk_center_u"])) < 0.34)
+                    and 0.45 < paint_dist <= 3.2 and 0.8 < light.rel_forward - paint_dist < 9.5
+                    and abs(light.rel_left) < 4.0 and abs(float(cv_res["crosswalk_center_u"])) < 0.34)
             )
             if paint_dist is not None and (pedestrian_light is not None or red_at_paint or abs(paint_dist - light_entry) < 2.0):
                 light_entry = paint_dist
             if paint_entrance is not None and (red_at_paint or abs(paint_entrance - light_entry) < 1.5):
                 light_entry = min(light_entry, paint_entrance)
-            red_matches_stop = red_at_paint and approach is not None and abs(light_entry - stop_entry) < 1.35
+            red_matches_stop = red_at_paint and approach is not None and (
+                abs(light_entry - stop_entry) < 1.35 or -.25 <= stop_entry < 3.4
+            )
+            if red_matches_stop:
+                light_entry = min(light_entry, max(.3, stop_entry))
             signal_precedes_stop = red_matches_stop or light_entry + 1.0 < stop_entry
             if signal_precedes_stop:
                 if self._signal_position is None or math.dist(self._signal_position, (light.wx, light.wz)) > 2.5:

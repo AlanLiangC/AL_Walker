@@ -42,6 +42,7 @@ class CityNavPhysicalAdapter:
         *,
         endpoint: str | None = None,
         method: str | None = None,
+        presentation: str | None = None,
         ticks: int = 1,
         sensors: list[dict[str, Any]] | None = None,
         terminate_on_critical: bool = True,
@@ -55,10 +56,13 @@ class CityNavPhysicalAdapter:
         self.robot = robot
         self.endpoint = endpoint.rstrip("/") if endpoint else None
         self.method = method or ("city-native" if episode.startswith("native-") else "city-ue")
+        if presentation not in (None, "standard", "cinematic"):
+            raise ValueError("Unknown lighting mode")
+        self.presentation = presentation  # None follows the renderer's default.
         self.ticks = int(ticks)
         self.sensors = sensors if sensors is not None else [dict(s) for s in DEFAULT_SENSOR_SUITE]
         self.terminate_on_critical = bool(terminate_on_critical)
-        # When False on city-native, CARLA captures RGB-only (~34 Hz) without Depth/3D-LiDAR overhead (~14 Hz)
+        # RGB-only clients skip the native lidar and depth transfer.
         self.native_sensors = True if native_sensors is None else bool(native_sensors)
         self.eval_track = eval_track if eval_track in {"track-a", "track-b", "track-c"} else None
         self.project_root = project_root or Path(__file__).resolve().parents[2]
@@ -277,6 +281,8 @@ class CityNavPhysicalAdapter:
             }
             if use_native:
                 photo_payload["nativeSensors"] = True
+            if self.presentation is not None:
+                photo_payload["presentation"] = self.presentation
             resp = self._http.post(
                 f"{self.endpoint}/eden/photo/frame",
                 json=photo_payload,
@@ -289,6 +295,11 @@ class CityNavPhysicalAdapter:
                 or resp.headers.get("X-CityNav-Tick") != str(result["info"]["simTick"])
             ):
                 raise RuntimeError("Rendered observation tick mismatch")
+            lighting = resp.headers.get("X-CityNav-Presentation")
+            if self.presentation is not None and lighting != self.presentation:
+                raise RuntimeError("Renderer did not apply the requested lighting")
+            if lighting:
+                result["info"]["presentation"] = lighting
             image = resp.content
             content_type = resp.headers.get("Content-Type", "").split(";", 1)[0]
             native = None
@@ -309,11 +320,15 @@ class CityNavPhysicalAdapter:
                 sresp = self._http.get(f"{self.endpoint}/eden/photo/sensors/{key}", timeout=30)
                 sresp.raise_for_status()
                 native = sresp.json()
+            if use_native and native is None:
+                raise RuntimeError("Renderer did not return the requested native sensors")
             if native is not None:
                 if native.get("sampleTick") != result["info"]["simTick"]:
                     raise RuntimeError("Native sensor sampleTick does not match RGB tick")
                 if "lidar" in native and native["lidar"] is not None:
                     nlidar = native["lidar"]
+                    if nlidar.get("sampleTick") != native["sampleTick"] or nlidar.get("frame") != native.get("frame"):
+                        raise RuntimeError("Native lidar frame does not match RGB-D")
                     lidar_ranges = np.asarray(nlidar["ranges"], dtype=np.float32)
                     lidar_max_range = float(nlidar.get("maxRange", self._cfg_lidar_range))
                     lidar_angle_min = float(nlidar.get("angleMin", -self._cfg_lidar_fov_rad * 0.5))

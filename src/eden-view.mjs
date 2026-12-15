@@ -41,9 +41,8 @@ export function bindEdenView(renderer,onChange) {
   let mode='original',cameraMode='chase',runMode='ready',scene={},state='off',lastMeta=null;
   let times=[],originalTick=null,profile,world,stream;
   let methods=[],customStyle='',rtxLook=referenceStyles.find(([id])=>id===query.get('look'))?.[0];
-  // Only the human display opts in. The policy and live APIs share requestPhoto
-  // but must always use the normal sensor rendering path.
-  let cinematic=!benchmark&&!diagnostic&&query.get('presentation')!=='standard';
+  const requestedLighting=query.get('presentation');
+  let cinematic=requestedLighting!=='standard';
   let initialRenderer=query.get('renderer');
   let preferredMethod;
   let reference=null,appearanceGeneration=0,pendingStyle=null,liveStarted=false;
@@ -70,16 +69,20 @@ export function bindEdenView(renderer,onChange) {
   const projectedSelected=()=>showPhoto()&&methodSelect.value==='projected-photo';
   const projectedReference=()=>projectedSelected()&&reference?.method==='projected-photo';
   const photoLabel='写实';
-  async function requestPhoto(engine,camera,id,requestStream,look,imageFormat='png',preview=false) {
+  async function requestPhoto(engine,camera,id,requestStream,look,imageFormat='png',lighting) {
     const method=profile?.methods.find(item=>item.id===id);
     const state=visualState(engine,camera);
     if (!photoSupports(method,state)) {
       throw new Error('当前场景或环境没有可用的写实渲染器');
     }
-    const presentation=preview&&cinematic&&method.presentationLooks?.length?'cinematic':undefined;
+    const presentation=lighting??(method.presentationLooks?.length?(cinematic?'cinematic':'standard'):undefined);
+    if (presentation!==undefined&&(!ueMethod(id)||!['standard','cinematic'].includes(presentation)||
+        presentation==='cinematic'&&!method.presentationLooks?.length)) {
+      throw new Error('当前渲染器不支持指定的光照模式');
+    }
     const frame=await renderPhoto(config,{...state,method:id,stream:requestStream,look,imageFormat,presentation},
       AbortSignal.timeout((method.timeout+130)*1000));
-    return {...frame,presentationTime:state.renderTime,presentation,look:look??state.episodeLook};
+    return {...frame,presentationTime:state.renderTime,look:look??state.episodeLook};
   }
   const modelLabel=()=>lastMeta?.backend==='passthrough'?'回显':'写实';
   const photoButton=controls.querySelector('[data-eden=photo]');
@@ -200,6 +203,10 @@ export function bindEdenView(renderer,onChange) {
   });
   const profileReady=config&&photoProfile(config).then(value=>{
     profile=value;
+    if (!requestedLighting) {
+      cinematic=profile?.methods.find(method=>ueMethod(method.id))?.defaultPresentation==='cinematic';
+      presentationSelect.value=cinematic?'cinematic':'standard';
+    }
     if (options()) restart();
     else photoUpdated();
   }).catch(()=>{ /* The photo renderer is optional. */ });
@@ -465,7 +472,7 @@ export function bindEdenView(renderer,onChange) {
     get clocked() { return !this.realtime&&showPhoto()&&!regenSelected()&&!projectedReference()&&(!liveSelected()||!liveStarted); },
     get paced() { return showPhoto()&&methodSelect.value==='city-rtx'; },
     readyAt(tick) { return !liveSelected()&&photo.ready(tick); },
-    async requestPhoto(engine,camera,id,renderStream,style) {
+    async requestPhoto(engine,camera,id,renderStream,style,presentation) {
       await photo.pending;
       await profileReady;
       const look=style===undefined?undefined:resolveRtxLook(style);
@@ -473,7 +480,7 @@ export function bindEdenView(renderer,onChange) {
       const context={scene:visualScene(engine.world),episodeId:engine.world.episode?.id??engine.task.id,
         domain:engine.domain.id,weather:visualWeather(engine.domain),seed:engine.seed};
       const selected=id??profile?.methods.find(method=>photoSupports(method,context))?.id;
-      return requestPhoto(engine,camera,selected,renderStream,look);
+      return requestPhoto(engine,camera,selected,renderStream,look,'png',presentation);
     },
     async requestWorld(engine,camera,request) {
       await photo.pending;
@@ -487,7 +494,7 @@ export function bindEdenView(renderer,onChange) {
       }
       return worldFrame(config,renderer,engine,camera,worldContext(engine,'robot',scene.weather),{...request,method});
     },
-    async realtimeCapture(engine,method,style) {
+    async realtimeCapture(engine,method,style,presentation) {
       await profileReady;
       const renderer=profile?.methods.find(item=>item.id===method&&item.continuous);
       const context={scene:visualScene(engine.world),domain:engine.domain.id};
@@ -495,7 +502,8 @@ export function bindEdenView(renderer,onChange) {
       const look=style===undefined?undefined:resolveRtxLook(style);
       if (style!==undefined&&!look) throw new Error('无法将风格映射为 RTX 环境');
       const session=crypto.randomUUID();
-      return camera=>requestPhoto(engine,camera,method,session,look,'jpeg');
+      const lighting=presentation??(renderer.presentationLooks?.length?(cinematic?'cinematic':'standard'):undefined);
+      return camera=>requestPhoto(engine,camera,method,session,look,'jpeg',lighting);
     },
     closeLive() {
       externalLive?.close();
@@ -586,7 +594,7 @@ export function bindEdenView(renderer,onChange) {
             }
             const requestedAt=performance.now();
             const frame=await requestPhoto(display,camera,method,stream??=crypto.randomUUID(),hasRtxLooks()?rtxLook:undefined,
-              realtime?'jpeg':'png',true);
+              realtime?'jpeg':'png');
             return {...frame,paired,capturedAt,captureMs:requestedAt-capturedAt,requestMs:performance.now()-requestedAt};
           },{realtime:realtime&&runMode==='running',now});
         }

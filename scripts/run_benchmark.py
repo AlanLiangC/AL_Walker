@@ -24,6 +24,7 @@ def main() -> None:
     parser.add_argument("--mode", default="code-only", choices=["code-only", "code+rare-vlm"])
     parser.add_argument("--endpoint", default=None, help="Rendered UE5 service URL, e.g. http://127.0.0.1:8771")
     parser.add_argument("--method", default=None, help="city-native or city-ue")
+    parser.add_argument("--presentation", choices=("cinematic", "standard"), help="Override the renderer's lighting")
     parser.add_argument("--vlm-url", default="http://127.0.0.1:8000/v1")
     parser.add_argument("--vlm-model", default="coap-architect")
     parser.add_argument("--ticks", type=int, default=2)
@@ -47,6 +48,7 @@ def main() -> None:
         mode=args.mode,
         endpoint=args.endpoint,
         method=args.method,
+        presentation=args.presentation,
         seed=args.seed,
         ticks=args.ticks,
         registry_path=args.registry,

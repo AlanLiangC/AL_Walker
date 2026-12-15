@@ -1130,7 +1130,8 @@
       const clientFps = state.running && state.emaFrameMs > 1 ? (1000.0 / state.emaFrameMs) : msg.fps;
       $('hud-fps').textContent = `${clientFps.toFixed(1)} FPS · ${(msg.frame_ms ?? 0).toFixed(0)}ms`;
     }
-    $('hud-ep').textContent = `${msg.episode_id} · ${msg.robot_id}`;
+    const lighting = msg.presentation === 'cinematic' ? ' · 电影光照' : msg.presentation === 'standard' ? ' · 标准光照' : '';
+    $('hud-ep').textContent = `${msg.episode_id} · ${msg.robot_id}${lighting}`;
     const gl = msg.guidance_level || 'precise';
     const eTrack = msg.eval_track || (gl === 'waypoint-only' ? 'track-a' : gl === 'coarse' ? 'track-b' : 'track-c');
     const cwM = msg.corridor_width_m || (eTrack === 'track-a' ? 9.0 : eTrack === 'track-b' ? 6.5 : 1.8);

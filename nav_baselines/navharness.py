@@ -41,6 +41,7 @@ class CameraAdapter(CityNavPhysicalAdapter):
         response = self._http.post(
             f"{self.endpoint}/eden/photo/frame",
             json={**state, "camera": {**camera, "target": target}, "key": key, "stream": self._stream,
+                  **({"presentation": self.presentation} if self.presentation else {}),
                   "method": self.method, "imageFormat": "jpeg", "nativeSensors": self.method == "city-native"},
             timeout=300,
         )

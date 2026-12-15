@@ -1,16 +1,24 @@
-# AL_Walker Code-Only-as-Policy（CoaP v37）架构
+# CoCo v105 的共享导航架构
 
-**CoaP v37** 是 CityNav 与 ABotN-Bench 共用的导航策略。两套基准共用感知、AST 技能、光滑轨迹簇和安全护盾四层决策核心。CityNav 提供机载传感器与 Track A/B/C 引导，ABotN-Bench 从 3DGS RGB-D、里程计和任务目标生成在线地图与 A\* 路径。CityNav 的不同引导输入共用同一默认配置，在适配器和规划代码内处理。
+CoCo 是项目中的导航策略，采用 Code-Only-as-Policy（CoaP）架构。命令行方法名为 `coap`，运行记录中的 `CoaP v105` 与本页的 CoCo v105 指向相同的[版本定义](../nav_cap/__init__.py)和[技能注册表](../nav_cap/skills/evolved/skill_registry.json)。默认闭环加载 34 项技能。代码生成和候选验证在离线阶段完成。
 
----
+| 路径 | 接入层 | 输入与输出 |
+| --- | --- | --- |
+| CityNav | [物理适配器](../nav_cap/adapters/citynav_adapter.py) | Go2 的 RGB-D、LiDAR、位姿与赛道引导进入控制核心，输出前进、转向和制动 |
+| ABotN-Bench | [3DGS 适配器](../abotn_bench/agents/coap_agent.py) | 从深度和里程计在线建图，按目标规划 A* 路径，输出评测器坐标系下的局部航点 |
+| 两者共用 | [策略入口](../nav_cap/harness/policy_engine.py) | 感知重建、技能组合、候选轨迹排序和独立安全检查，逐步接收执行反馈 |
 
-v37 将连续观测的近侧横道标线用于停牌定位，提高行人信号与亮黄灯芯的识别优先级，并在满足侧向净空、目标运动和交通状态约束时允许保持制动的原地侧转。 [RGB-D 验证结果](coap_benchmark_report.md#验证集与历史对照)
+### v105 的通行决策
+
+[通道检查](../nav_cap/perception/passage.py)结合行人和自行车的预测位置，比较九条候选通行路径。v105 在可用的深度图上沿候选中心和机身两侧检查连续地面。通道证据不足时限制横移，移动目标封住通道时先等待。下一次观测会重新评估左右净空。上一帧选侧只影响偏好，交通规则和安全制动继续生效。
+
+[街区回归记录](citynav_street_validation.md)区分开发路线和跨场景验证。[全量报告](coap_benchmark_report.md)列出统一配置在两套基准上的结果。下文给出接口、技能优先级和运行过程。
 
 ## 1. 框架定位、设计原则与坐标系约定
 
 ### 1.1 核心定位：Code-Only-as-Policy（CoaP）
 CoaP 将城市社交导航拆解为**离线代码进化**与**在线纯代码闭环**两个解耦阶段：
-- **在线默认模式（`code-only`）**：每步通过 AST 沙箱编译的 Python 技能、多时域光滑轨迹簇和确定性安全护盾完成控制，LLM/VLM 调用次数为 0。v37 的种子库包含 32 项技能。
+- **在线默认模式（`code-only`）**：每步通过 AST 沙箱编译的 Python 技能、多时域光滑轨迹簇和确定性安全护盾完成控制，LLM/VLM 调用次数为 0。当前种子库包含 34 项技能。
 - **历史对照模式（`code+rare-vlm`）**：保持相同快回路，仅在低置信度模糊路口、未知静障或长期卡滞时以非阻塞异步线程触发极低频本地 VLM（`< 2%` 帧），且 VLM 仅输出结构化语义事实 `SemanticFact`（严禁直接输出底盘控制动作）。
 - **零真值泄漏原则**：由 [`CityNavPhysicalAdapter`](../nav_cap/adapters/citynav_adapter.py) 强制隔离仿真器内部状态，任何策略技能与规划器均无法访问行人真值坐标、信号灯真值相态、NavMesh 边界或 Web Studio 专用的 `district_map` 街区底图元数据。
 
@@ -150,7 +158,7 @@ flowchart TB
   1. 用执行延迟队列驱动运动学 + IMU 陀螺仪（在线零偏估计）先验递推；
   2. 将当前 2D LiDAR 扫描点与局部滑动关键帧点云（最多 24 帧）执行 5 轮 trimmed SVD-ICP（剔除顶 15% 动态离群点）；若走廊几何呈一维退化（Hessian 特征值比 `eig_ratio < 0.22`，如单侧直墙+开阔马路），仅保留法向全量修正与 15% 弱切向修正防止沿墙滑漂；
   3. 城市峡谷多径偏置消除 GPS 航向罗盘低增益校正，防止长距离航向漂移。
-- **双窗防震荡卡滞检测**：维护 64 帧位姿滑窗 `_pos_window`，在非交规驻停时满足 `(1.2s 内净位移 < 0.14m 且 |v| < 0.14)` **或** `(2.8–3.8s 内净位移 < 0.22m 且 |v| < 0.28)` 即累加 `stuck_duration_s`，精准捕获原地来回晃动型死锁且避免正常慢速礼让误触发。
+- **双窗防震荡卡滞检测**：维护 64 帧位姿滑窗 `_pos_window`，在非交规驻停时满足 `(1.2s 内净位移 < 0.14m 且 abs(v) < 0.14)` **或** `(2.8–3.8s 内净位移 < 0.22m 且 abs(v) < 0.28)` 即累加 `stuck_duration_s`，精准捕获原地来回晃动型死锁且避免正常慢速礼让误触发。
 
 ### 4.2 `LocalManifoldSkill`（[`local_manifold.py`](../nav_cap/perception/local_manifold.py)）
 - **防切角圆角流形**：`build_corner_safe_manifold` 使用有界二次贝塞尔内切圆角（`fillet_radius = 0.14m`，不越出折线凸角）按 `0.25m` 均匀弧长重采样为 `(S, 8)` 矩阵 `[x, z, tx, tz, lnx, lnz, s, kappa]`，并在单调局部弧长窗内投影自车位置（防止自交环路跳变）。
@@ -185,7 +193,7 @@ flowchart TB
     3. 中下部高饱和橙色施工锥桶/护栏占比检测（`> 4.5%`）；
     4. 底部开放蓝青色水面/运河跌落视觉风险检测（`water_ratio > 0.34` 且前向 LiDAR 开阔 `> 3.2m`）；
     5. 下左右象限低亮度低饱和度暗色沥青对比分析（`V < 92, S < 45` 差值 `> 0.28`），输出 **`road_asphalt_side ∈ {-1, 0, +1}`**；
-  - **时间+里程锁存与路缘停牌状态机**：对临近路缘即将滑出相机顶部视野的红灯（3s）与停牌（6s）按自车里程递减锁存；无灯斑马线临近路缘（`0.3–1.35m`）自动执行“一停二看”；停牌必须在 `< 1.32m` 路缘框内以 `|v| < 0.10 m/s` 停稳 `>= 0.70s` 方可放行（`stop_sign_cleared=True`）；同时累积过街持续时间 `in_crosswalk_s` 防逗留。
+  - **时间+里程锁存与路缘停牌状态机**：对临近路缘即将滑出相机顶部视野的红灯（3s）与停牌（6s）按自车里程递减锁存；无灯斑马线临近路缘（`0.3–1.35m`）自动执行“一停二看”；停牌必须在 `< 1.32m` 路缘框内以 `abs(v) < 0.10 m/s` 停稳 `>= 0.70s` 方可放行（`stop_sign_cleared=True`）；同时累积过街持续时间 `in_crosswalk_s` 防逗留。
 - **L3（仅 `code+rare-vlm` 启用）**：在冷却 `3.5s` 外遇到低置信度路口（`conf < 0.65`）、静障卡滞（`> 1.2s`）或长期卡滞（`>= 4.0s`）时，异步调用本地 vLLM 返回 `SemanticFact`（有效期 `2.5–6.0s`）。
 
 ### 4.6 ABotN 在线语义地图与航点接口
@@ -196,7 +204,7 @@ flowchart TB
 
 ---
 
-## 5. Layer 2：AST 安全沙箱与 CoaP v37 技能决策
+## 5. Layer 2：AST 安全沙箱与 CoaP 技能决策
 
 ### 5.1 零信任 AST 沙箱（[`sandbox.py`](../nav_cap/harness/sandbox.py)）
 每段技能代码在注册/热加载时均须通过 `AstSandbox.validate_source` 静态审查与受限命名空间编译：
@@ -214,7 +222,7 @@ flowchart TB
 
 ### 5.3 CityNav 基础技能
 
-以下为 v37 注册表中的 24 项基础技能。触发阈值和参数以 [种子定义](../nav_cap/skills/seed_skills.py)和[发布注册表](../nav_cap/skills/evolved/skill_registry.json)为准。
+以下为当前注册表中的 26 项基础技能。触发阈值和参数以 [种子定义](../nav_cap/skills/seed_skills.py)和[发布注册表](../nav_cap/skills/evolved/skill_registry.json)为准。
 
 | 优先级 | 技能 | 作用 |
 | ---: | --- | --- |
@@ -234,18 +242,26 @@ flowchart TB
 | 56 | `CrossingFlowYieldSkill` | 为横向穿行的行人和骑行者减速或等待。 |
 | 60 | `OncomingKeepRightSkill` | 与迎面行人会车时优先靠右，受限时选择开阔侧。 |
 | 64 | `OvertakeSlowWalkerSkill` | 与同向慢行行人保持距离，从有净空的一侧超越。 |
-| 68 | `FrontObstacleCourtesySkill` | 临近前方行人时减速礼让，控制轨迹偏移。 |
-| 70 | `FlankShoulderGuardSkill` | 在侧肩行人和骑行者附近抑制随机横摆。 |
+| 68 | `FrontObstacleCourtesySkill` | 预测前方行人横穿的时间与位置，在路径相交前礼让。 |
+| 70 | `FlankShoulderGuardSkill` | 按运动方向和预计碰撞时间判断侧向风险，保留上游已发出的让行指令。 |
 | 72 | `StationaryCrowdGroupDetourSkill` | 沿人群外围绕行，避免穿过群组内部。 |
 | 76 | `FastCyclistEvadeSkill` | 提前避开迎面骑行者，并为横穿车流礼让。 |
 | 82 | `WorkZoneAndWaterGuardSkill` | 根据障碍与净空选择施工区绕行方向。 |
+| 83 | `PredictivePassingSkill` | 结合行人与自行车的预测位置、路缘和净空选择通行侧。 |
+| 84 | `BottleneckYieldSkill` | 当移动目标靠近且候选通道均无法保持足够间距时，短暂停车让行。 |
 | 90 | `CrosswalkRuleSkill` | 处理信号、停牌、道闸及来车间隙。 |
 | 95 | `AntiOscillationBreakoutSkill` | 用重访代价和有时限的合法通道承诺打破往复。 |
-| 100 | `SmartSafeRecoverySkill` | 避开交通等待和近人情形，在净空允许时脱困。 |
+| 100 | `SmartSafeRecoverySkill` | 利用近期制动和净位移识别停滞，交通和净空条件允许时原地转向。 |
+
+两项通行技能通过 [`api.get_passage_scan()`](../nav_cap/harness/api_primitives.py) 共享一份只读观测。[局部通道计算](../nav_cap/perception/passage.py)在道路切线坐标系下采样九条路径，每条路径有 14 个位置点，覆盖前方 0.3 至 4.2 米。横移量随距离平滑增加，到 2.4 米后沿路段平行前进。评分考虑静态距离场、路缘、地面代价、车道方位，以及机器人和已确认目标在对应时刻的预测间距。速度外推最多两秒。检测到路口、转弯距离不足、激光雷达不可用或姿态置信度不足时，沿用原有技能。
+
+第 105 版把预计经过的位置投影到深度图，检查中心和机身两侧是否存在连续的地面观测。投影使用当前室外相机的水平安装假设和 0.66 米安装高度。仅凭深度无法推断法律边界，也不能区分所有可通行和不可通行的平地。缺少地面观测或检测到目标靠近时，新技能会把候选横移量限制在机身直径以内。对回到路线上更有利的方向，允许从原有偏移逐步收回。
+
+选择通行侧时，上一步的目标偏移只影响仍可行的候选。道路方向明显变化、观测中断或上一帧由其他技能接管后，先前的偏移失效。技能给轨迹规划器提供偏移和限速，实际执行的弧线仍经过净空、可行域和安全护盾检查。
 
 ### 5.4 在线建图与拓扑技能
 
-v37 的 32 项种子技能包含上述 24 项基础技能和以下 8 项扩展。技能按当前观测与地图摘要触发。
+当前的 34 项种子技能包含上述 26 项基础技能和以下 8 项扩展。技能按当前观测与地图摘要触发。
 
 | 优先级 | 技能 | 作用 |
 | :---: | :--- | :--- |
@@ -258,7 +274,7 @@ v37 的 32 项种子技能包含上述 24 项基础技能和以下 8 项扩展�
 | 47 | `IndoorTerminalPrecisionSkill` | 控制室内终点的精准接近与窄走廊跟踪。 |
 | 96 | `OnlineDeadEndEscapeSkill` | 在卡角或反复重访时，沿在线 A\* 提供的绕行路径脱困。 |
 
-[`SkillRegistry`](../nav_cap/skills/registry.py) 优先加载仓库中的 [v37 注册表](../nav_cap/skills/evolved/skill_registry.json)，其中包含全部 32 项技能。注册表缺失时也会用 v37 的种子库初始化。
+[`SkillRegistry`](../nav_cap/skills/registry.py) 优先加载仓库中的 [默认注册表](../nav_cap/skills/evolved/skill_registry.json)，其中包含全部 34 项技能。注册表缺失时也会用当前种子库初始化。
 
 ---
 
@@ -278,7 +294,7 @@ v37 的 32 项种子技能包含上述 24 项基础技能和以下 8 项扩展�
    - `_rear_clear_m` 联合查询**滚动静态 `sdf_grid`（覆盖 `-120°..+120°` 以外的 120° 车尾雷达盲区）**、侧后 LiDAR 射线（扣除 `+0.35m` 前装偏置）与后方动态目标；
    - 仅当 `params.reverse_escape` 激活、过去 **`4.5s` 内无近距人类**、前鼻净空 `< 0.82m` 且车尾净空 `> 0.85m` 时才进入短时闭环 `BACKUP`（`<= 0.65s` 或退距 `<= 0.42m`，航向闭环控角相对路线 `±26°`）；否则直接进入前向宽绕行 `BYPASS`（世界系同步偏移目标与轨迹簇参考，越过障碍 `1.30m` 归中，受阻则自动换侧）。
 4. **活跃路段防切角目标与平滑横向偏置**：
-   - 前瞻距离 `look_dist = clip(1.05 + 0.55|v|, 0.95, 2.05) × lookahead_scale`，并严格钳制在当前 `active_seg_end` 之前（距最终终点 `< 1.8m` 时直瞄终点关闭偏置）；
+   - 前瞻距离 `look_dist = clip(1.05 + 0.55abs(v), 0.95, 2.05) × lookahead_scale`，并严格钳制在当前 `active_seg_end` 之前（距最终终点 `< 1.8m` 时直瞄终点关闭偏置）；
    - 合并近墙缓冲 `wall_cushion_r` 与受墙体保护的技能横向偏置 `social_shift_r`，经速率限幅 `_smooth_shift_r`（普通 `0.85 m/s`，骑行者侧闪 `1.35 m/s`）平滑过渡；
    - **未偏置航向原地转向判定**：仅当未叠加偏置的原始路线方位角 `|atan2(la_r, la_f)| > pivot_thresh` 时才原地转向，彻底杜绝横向偏置跳变引发的无限打转；
    - **U 型平底走廊跟踪（Track A / B 消除中轴引力）**：在 `track-a` / `track-b` 粗略走廊下彻底将传统 V 型中线势阱替换为 **U 型平底走廊（死区半宽 Track A `2.20 m` / Track B `1.65 m`）**——死区内零 Stanley 中线回拉；Track A 直接面向当前合法街角 `macro_goal_x/z` 规划，Track B 在走廊内部保持当前所选人行道横向位置沿走廊切向平推（仅当局部技能主动发出横向偏置时才换道），彻底摆脱中轴吸附；Track C 保留精确 Pure-Pursuit + Stanley + 抗饱和积分项 `_lat_integral`。
@@ -301,12 +317,12 @@ v37 的 32 项种子技能包含上述 24 项基础技能和以下 8 项扩展�
 
 | 级次 | 防线名称 | 核心触发判据 | 安全执行动作 |
 | :---: | :--- | :--- | :--- |
-| **0** | 原始 LiDAR 10 扇区闭合速率 TTC | `[-48°, +48°]` 扇区前帧 `<4.2m`、本帧 `<1.75m` 且闭合速度 `> max(0.75, |v|+0.50)`、`sec_ttc < 1.15s` 或 `r < 0.78m` | 零延迟紧急刹停（`throttle=0, brake=True`） |
+| **0** | 原始 LiDAR 10 扇区闭合速率 TTC | `[-48°, +48°]` 扇区前帧 `<4.2m`、本帧 `<1.75m` 且闭合速度 `> max(0.75, abs(v)+0.50)`、`sec_ttc < 1.15s` 或 `r < 0.78m` | 零延迟紧急刹停（`throttle=0, brake=True`） |
 | **0b** | 倒车车尾保险杠护盾 | 仅 `throttle < 0` 时：侧后 LiDAR 扣除 `+0.35m` 偏置后车尾净空 `< 0.48m`，或后方/侧后方运动体净距 `< 0.95m` | 立即终止倒车（`throttle=0, brake=True`） |
-| **1** | 精确前向 LiDAR 保险杠管 | 过滤 `r <= 0.10m` 顶棚杂波；严格前管（半宽 `r_ego + 0.08m` 且 `fwd_ego > r_ego + 0.12m`）+ 窄鼻芯 + 主动转向入角护栏；动态停车距 `base + 0.42v` | 减速区线性降油门；硬刹区若**已近停（`|v|<0.12`）且 `1.35m` 内无人**，释放轮锁（`brake=False`）以 `±0.68` 向开阔前锥角原地转向脱困；否则硬刹 |
-| **1b** | 3D Metric Depth 前向硬刹 | `depth_pts_fr` 前方 `|right| <= r_ego + 0.16m` 处最小距离 `< r_ego + 0.36 + 0.42v` | 渐进减速或 `HARD_DEPTH_STOP` 紧急刹停 |
-| **2** | 分类型动态运动体 TTC 保护 | `VEH`（`lat_pad=0.65, surf=1.05, ttc=2.30s, dist=7.5m`）；`BIKE`（`0.58, 0.88, 2.15s, 6.2m`）；`PED`（`0.44, 0.66, 1.50s, 3.6m`） | 硬刹停；**骑行者主动侧闪豁免**：当 `BIKE` 表面距 `>1.25m` 且自车正朝远离骑行者方向转向（`|turn|>0.18`）时不锁死刹车，允许快速闪出车道；仅对卡滞 `>2.6s` 的静止远侧方行人（`surf>0.72, |left|>0.76`）放行 |
-| **2b** | 视觉 `PED/BIKE` 近场兜底 | 开放视觉检出 `score >= 0.30`、`rel_fwd < 1.15m` 且 `|rel_left| < 0.68m`（即使卡尔曼尚未锁定） | 立即硬刹（外围 `<1.65m` 限油门 `0.18`） |
+| **1** | 精确前向 LiDAR 保险杠管 | 过滤 `r <= 0.10m` 顶棚杂波；严格前管（半宽 `r_ego + 0.08m` 且 `fwd_ego > r_ego + 0.12m`）+ 窄鼻芯 + 主动转向入角护栏；动态停车距 `base + 0.42v` | 减速区线性降油门；硬刹区若**已近停（`abs(v)<0.12`）且 `1.35m` 内无人**，释放轮锁（`brake=False`）以 `±0.68` 向开阔前锥角原地转向脱困；否则硬刹 |
+| **1b** | 3D Metric Depth 前向硬刹 | `depth_pts_fr` 前方 `abs(right) <= r_ego + 0.16m` 处最小距离 `< r_ego + 0.36 + 0.42v` | 渐进减速或 `HARD_DEPTH_STOP` 紧急刹停 |
+| **2** | 分类型动态运动体 TTC 保护 | `VEH`（`lat_pad=0.65, surf=1.05, ttc=2.30s, dist=7.5m`）；`BIKE`（`0.58, 0.88, 2.15s, 6.2m`）；`PED`（`0.44, 0.66, 1.50s, 3.6m`） | 硬刹停；**骑行者主动侧闪豁免**：当 `BIKE` 表面距 `>1.25m` 且自车正朝远离骑行者方向转向（`abs(turn)>0.18`）时不锁死刹车，允许快速闪出车道；仅对卡滞 `>2.6s` 的静止远侧方行人（`surf>0.72, abs(left)>0.76`）放行 |
+| **2b** | 视觉 `PED/BIKE` 近场兜底 | 开放视觉检出 `score >= 0.30`、`rel_fwd < 1.15m` 且 `abs(rel_left) < 0.68m`（即使卡尔曼尚未锁定） | 立即硬刹（外围 `<1.65m` 限油门 `0.18`） |
 | **2c** | 视觉水面边缘防坠落 | `diagnostics["water_hazard_ahead"] == True` | 立即硬刹并满舵回拉向路线中心线 |
 | **3** | 交通信号与停牌硬停车 | `RED/GUARD` `<3.2m`、未清 `STOP_SIGN` `<1.28m`、`YIELD_TRAFFIC` 间隙 `<1.8s` 且 `<3.2m` | 强制 `throttle=0, brake=True` |
 | **4** | 路口与近人限速器 | 斑马线内限速 `1.00 m/s`、`2.8m` 内有前向行人/骑行者限速 `0.80 m/s`、开阔上限 `1.75 m/s` | 钳制最大前向油门 |
@@ -339,10 +355,10 @@ flowchart LR
 - [`nav_cap/perception/`](../nav_cap/perception/)：
   - [`pipeline.py`](../nav_cap/perception/pipeline.py) · [`state_estimator.py`](../nav_cap/perception/state_estimator.py) · [`local_manifold.py`](../nav_cap/perception/local_manifold.py)
   - [`open_vocab_vision.py`](../nav_cap/perception/open_vocab_vision.py) · [`dynamic_tracker.py`](../nav_cap/perception/dynamic_tracker.py) · [`traffic_semantic.py`](../nav_cap/perception/traffic_semantic.py) · [`rare_vlm_oracle.py`](../nav_cap/perception/rare_vlm_oracle.py) · [`online_semantic_map.py`](../nav_cap/perception/online_semantic_map.py)
-- [`nav_cap/skills/`](../nav_cap/skills/)：CoaP v37 的 32 项种子技能 [`seed_skills.py`](../nav_cap/skills/seed_skills.py)、注册表 [`registry.py`](../nav_cap/skills/registry.py) 与版本化存储 [`evolved/skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)
+- [`nav_cap/skills/`](../nav_cap/skills/)：CoaP 的 34 项种子技能 [`seed_skills.py`](../nav_cap/skills/seed_skills.py)、注册表 [`registry.py`](../nav_cap/skills/registry.py) 与版本化存储 [`evolved/skill_registry.json`](../nav_cap/skills/evolved/skill_registry.json)
 - [`abotn_bench/agents/coap_agent.py`](../abotn_bench/agents/coap_agent.py) 将 ABotN 观测接入共用策略，并输出评测航点。
 - [`nav_cap/harness/`](../nav_cap/harness/)：主策略引擎 [`policy_engine.py`](../nav_cap/harness/policy_engine.py)、受控 API [`api_primitives.py`](../nav_cap/harness/api_primitives.py)、AST 沙箱 [`sandbox.py`](../nav_cap/harness/sandbox.py) 与独立安全护盾 [`safety_shield.py`](../nav_cap/harness/safety_shield.py)
 - [`nav_cap/field/`](../nav_cap/field/)：光滑轨迹簇主规划器 [`trajectory_lattice.py`](../nav_cap/field/trajectory_lattice.py)、兼容控制与 BEV 场采样 [`streamline_controller.py`](../nav_cap/field/streamline_controller.py)
 - [`nav_cap/evolution/`](../nav_cap/evolution/) & [`scripts/eval_coap_validation.py`](../scripts/eval_coap_validation.py)：离线失败取证、vLLM 技能进化与 64 核并行验证集评测
-- [`docs/coap_benchmark_report.md`](./coap_benchmark_report.md)：v37 全量测试成绩、独立验证与复现命令
-- [`docs/citynav_navigation_baselines.md`](./citynav_navigation_baselines.md)：全部 23 项导航方法（Web Studio 20 项 + CLI Agent-as-Policy 3 项）输入输出、原理、6 维度指标与验收文档
+- [`docs/coap_benchmark_report.md`](./coap_benchmark_report.md)：v105 全量测试成绩、独立验证与复现命令
+- [`docs/citynav_navigation_baselines.md`](./citynav_navigation_baselines.md)：全部 23 项导航方法（Web Studio 20 项 + CLI Agent-as-Policy 3 项）输入输出、原理、计分公式与验收记录

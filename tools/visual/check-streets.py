@@ -106,6 +106,7 @@ def probe(args):
                     look=look,
                     imageFormat="jpeg",
                     nativeSensors=True,
+                    **({"presentation": args.presentation} if args.presentation else {}),
                 ),
                 timeout=930,
             )
@@ -113,6 +114,8 @@ def probe(args):
             assert result.headers["X-CityNav-Frame"] == key
             assert int(result.headers["X-CityNav-Tick"]) == state["tick"]
             assert "X-CityNav-Native-Sensors" in result.headers
+            mode = result.headers["X-CityNav-Presentation"]
+            assert not args.presentation or args.presentation == mode
             if label:
                 (output / f"{tag}-{label}.jpg").write_bytes(result.content)
             if label == "start":
@@ -127,12 +130,12 @@ def probe(args):
                     and values.max() > values.min()
                 )
                 (output / f"{tag}-depth.json").write_text(json.dumps(depth))
-            return float(result.headers["X-CityNav-Render-Ms"])
+            return float(result.headers["X-CityNav-Render-Ms"]), mode
 
-        first = frame(frames[0], "start")
-        times = [frame(state) for state in frames[1:]]
+        first, mode = frame(frames[0], "start")
+        times = [frame(state)[0] for state in frames[1:]]
         (output / f"{tag}-time.json").write_text(
-            json.dumps(dict(load=first, times=times))
+            json.dumps(dict(load=first, times=times, presentation=mode))
         )
         print(
             episode,
@@ -192,6 +195,7 @@ if __name__ == "__main__":
     parser.add_argument("--url", default="http://127.0.0.1:8771")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--frames", type=int, default=45)
+    parser.add_argument("--presentation", choices=("cinematic", "standard"))
     parser.add_argument("--families", nargs="+", choices=FAMILIES, default=FAMILIES)
     parser.add_argument("--no-views", action="store_true")
     parser.add_argument("--summarize-only", action="store_true")

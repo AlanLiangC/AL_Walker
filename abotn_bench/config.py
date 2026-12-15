@@ -129,7 +129,7 @@ METHOD_CATALOG: list[dict[str, Any]] = [
         "needs_depth": True,
         "needs_vlm": False,
         "checkpoint": "",
-        "description": "3DGS RGB-D 在线建图、语义 A*、32 项 AST 技能、光滑轨迹簇和安全护盾。默认 0 次 VLM 调用。",
+        "description": "3DGS RGB-D 在线建图、语义 A*、共享 AST 技能库、光滑轨迹簇和安全护盾。默认 0 次 VLM 调用。",
     },
     {
         "id": "socialnav",

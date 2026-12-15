@@ -1,6 +1,7 @@
 """Top-level Code-Only-as-Policy Agent combining Perception, Skill Library, Vector Field & Safety Shield."""
 from __future__ import annotations
 
+from collections import deque
 import math
 from pathlib import Path
 import time
@@ -59,6 +60,7 @@ class CodeOnlyPolicyAgent:
 
         self._user_overrides: dict[str, float] = {}
         self._last_action: ActionCommand | None = None
+        self._obstacle_brakes: deque[tuple[float, float]] = deque(maxlen=128)
         self._last_waiting = False
         self._fallback_count = 0
         self._step_count = 0
@@ -73,6 +75,7 @@ class CodeOnlyPolicyAgent:
         self.controller.reset(seed=seed)
         self.shield.reset()
         self._last_action = None
+        self._obstacle_brakes.clear()
         self._last_waiting = False
         self._fallback_count = 0
         self._step_count = 0
@@ -132,8 +135,23 @@ class CodeOnlyPolicyAgent:
             blocking_vlm=blocking_vlm,
         )
 
+        # Compare requested and executed commands. Intermittent tracking gaps
+        # should neither erase a prolonged veto nor turn a traffic wait into one.
+        while self._obstacle_brakes and self._obstacle_brakes[0][0] <= world.sim_time - 2.0:
+            self._obstacle_brakes.popleft()
+        if abs(world.ego.speed) >= 0.12 or self._last_waiting:
+            self._obstacle_brakes.clear()
+        world.ego.obstacle_brake_s = sum(dt for _, dt in self._obstacle_brakes)
+
         # Layer 2: Deterministic Layered Code-Only Skill Router (under AST Sandbox)
-        ctx = SkillApiContext(world, self._base_params())
+        previous_pass_m = None
+        last = self._last_world
+        if (last is not None and self._last_params is not None
+                and self._last_params.mode_tag == "PREDICTIVE_PASS"
+                and 0.0 < world.sim_time - last.sim_time <= .5
+                and last.road.tangent_x * world.road.tangent_x + last.road.tangent_z * world.road.tangent_z > .95):
+            previous_pass_m = self._last_params.lateral_bias
+        ctx = SkillApiContext(world, self._base_params(), previous_pass_m=previous_pass_m)
         fired: list[str] = []
         active_skill = "ManifoldCruiseSkill"
         had_error = False
@@ -167,6 +185,10 @@ class CodeOnlyPolicyAgent:
         # Layer 4: Independent Safety Shield
         safe_action = self.shield.filter(raw_action, world)
 
+        if (raw_action.throttle > 0 and safe_action.brake
+                and safe_action.shield_reason.startswith(("HARD_TTC_STOP", "HARD_LIDAR_STOP"))
+                and not (params.full_stop_hold or params.stop_line_active or params.yield_wait)):
+            self._obstacle_brakes.append((world.sim_time, world.step_dt))
         self._last_action = safe_action
         # ONLY pause stuck timer on active traffic-rule holds (RED/GUARD/STOP_SIGN);
         # NEVER decay stuck_s during social yield_wait or obstacle braking (breaks school-08-s03 deadlocks!)

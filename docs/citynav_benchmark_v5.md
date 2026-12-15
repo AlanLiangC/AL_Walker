@@ -1,6 +1,6 @@
 # CityNav v5 城市社交导航仿真器与评测基准设计（测试集 500 · 总计 2,800）
 
-> 基准版本：`citynav-urban-v5-understanding`（`urban-district-v4` / `citynav-social-v3` / `citynav-extreme-v2`）。CoaP 策略版本为 [v37](coap_architecture.md)。
+> 基准版本：`citynav-urban-v5-understanding`（`urban-district-v4` / `citynav-social-v3` / `citynav-extreme-v2`）。当前策略为 [CoCo v105](coap_architecture.md)。
 
 本版本围绕**真实城市机器人导航训练与验证**的核心目标，重点解决传统导航仿真器“导航折线过度精确、路径过于干净、无视觉盲跟模型也能拿高分”的痛点，系统性重构了引导真实度、静态/动态占道复杂度、布局/风格/规则覆盖度与 **2,000 训练 / 300 验证 / 500 测试** 零泄漏基准集。
 
@@ -46,18 +46,20 @@
 
 ## 二、2,800-Episode 零泄漏基准集分布（测试集 500，`benchmark/episodes.json`）
 
-严格按物理地理街区划分 `train` / `validation` / `test`（**场景交集严格为 `0`**，且三个子集均同时包含 CARLA 原生写实街区与 UE5 合成街区，其中原生街区 `native-01..03 → train`、`native-04 → validation`、`native-05..07 → test`）：
+[任务清单](../benchmark/episodes.json)按街区划分 `train` / `validation` / `test`（**场景交集严格为 `0`**，且三个子集均同时包含 CARLA 原生写实街区与 UE5 合成街区，其中原生街区 `native-01..03 → train`、`native-04 → validation`、`native-05..07 → test`）：
 
 | 维度 | `train`（2,000） | `validation`（300） | `test`（500） | 总计（2,800） |
 | --- | ---: | ---: | ---: | ---: |
 | **原生写实 / 合成街区** | 152 / 1,848 | 49 / 251 | 131 / 369 | **332 / 2,468** |
-| **难度（简 / 中 / 难 / 极）** | 204 / 722 / 678 / 396 | 31 / 112 / 112 / 45 | 51 / 187 / 181 / 81 | **286 / 1,021 / 971 / 522** |
+| **难度（简 / 中 / 难 / 极）** | 204 / 722 / 678 / 396 | 31 / 112 / 112 / 45 | 50 / 188 / 180 / 82 | **285 / 1,022 / 970 / 523** |
 | **评测赛道（Track A / B / C）** | 1,009 / 769 / 222 | 137 / 106 / 57 | 235 / 179 / 86 | **1,381 / 1,054 / 365** |
-| **占道（清爽 / 适中 / 杂乱）** | 204 / 357 / 1,439 | 31 / 57 / 212 | 51 / 100 / 349 | **286 / 514 / 2,000** |
-| **布局家族覆盖数** | 15 类（每类 129–152） | 15 类（每类 17–49） | 16 类（含 `bistro`，每类 14–134） | **16 / 16 全覆盖** |
+| **占道（清爽 / 适中 / 杂乱）** | 204 / 352 / 1,444 | 31 / 56 / 213 | 50 / 103 / 347 | **285 / 511 / 2,004** |
+| **布局家族覆盖数** | 15 类（每类 129–152） | 15 类（每类 17–49） | 16 类（含 `bistro`，每类 13–131） | **16 / 16 全覆盖** |
 | **视觉风格 / 天气域覆盖** | 10 风格 / 8 天气 | 10 风格 / 8 天气 | 10 风格 / 8 天气 | **全覆盖** |
 
 ---
+
+可用 `node tools/benchmark-manifest.mjs benchmark/episodes.json` 重新导出任务清单。重新导出后应核对各分集的任务 ID 和清单指纹。
 
 ## 三、Web Studio 分组与筛选交互
 
@@ -79,8 +81,8 @@ node tools/benchmark-manifest.mjs benchmark/episodes.json
 
 ---
 
-## 四、6 维度评测指标体系、Agent-as-Policy 框架与多卡全量评测
+## 四、统一计分、模型接入与多卡评测
 
-- **统一指标与排行榜生成器（[nav_cap/eval/benchmark_metrics.py](../nav_cap/eval/benchmark_metrics.py)）**：统一聚合 CoaP、经典控制、点目标/图像目标/VLA 与 Agent-as-Policy 结果，覆盖 **任务完成效率（SR / SPL / Prog / NE）**、**安全合规（Score / ZCR / 分类碰撞 CR / JWR / SVR / TOR）**、**社交礼仪（PS / NM / GCR / Comfort）**、**运动与抗振荡（Jerk / Rev / YawF / Revisit%）**、**实时延迟与 Token 成本** 及 **Track A/B/C 分层切片**，计算有界 `[0, 100]` 综合指数 `CNI`，自动生成 `benchmark_summary.json`、`leaderboard.md` 与论文级 `leaderboard.tex`。
+- [统一计分器](../nav_cap/eval/benchmark_metrics.py)汇总任务完成、安全与规则、社交行为、运动质量和计算成本。CNI 使用 SR、SPL、环境评分和零严重违规率。详见[指标定义](citynav_navigation_baselines.md#4-citynav-指标与排名)和[当前全量报告](coap_benchmark_report.md)。
 - **通用本地 vLLM Agent-as-Policy 框架（[nav_baselines/vlm_agent.py](../nav_baselines/vlm_agent.py)）**：支持任意本地开源 VLM/LLM 权重以 **`vlm-agent`**（Set-of-Mark 多模态直控）、**`vlm-skill-agent`**（VLM 高层参数 + CoaP 光滑轨迹簇 1:1 消融）与 **`llm-agent`**（零真值纯文本推理控车）三种范式接入。
 - **多卡高效全量评测脚本（[scripts/run_full_benchmark.sh](../scripts/run_full_benchmark.sh)）**：输入 `--gpus N --method M [--vlm-model ...] --split test`，自动按显存与 TP 拓扑切分 Render 与 vLLM GPU、按场景聚类分片减少关卡重载、进程内常驻模型权重并自动产出完整排行榜。详见 [CityNav 导航基线与评测参考](citynav_navigation_baselines.md)。

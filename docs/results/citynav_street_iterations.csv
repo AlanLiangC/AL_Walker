@@ -1,0 +1,16 @@
+episode,track,backend,v94,v95,v96,v97,v98,v99,v100,v101,v102,v103,v104,v105
+campus-07-s18,track-a,synthetic,arrived,arrived,,,arrived,arrived,arrived,,,,,
+market-07-s07,track-a,synthetic,arrived,timeout,,,arrived,arrived,arrived,,,,,
+native-04-e05,track-b,native,arrived,,,jaywalk,jaywalk,collision-static,arrived,arrived,arrived,arrived,collision-static,collision-static
+native-04-e07,track-b,native,arrived,,,arrived,arrived,arrived,jaywalk,jaywalk,jaywalk,collision-static,collision-static,arrived
+native-04-e08,track-a,native,jaywalk,,collision-pedestrian,timeout,timeout,timeout,timeout,,,,,
+native-04-e16,track-a,native,collision-static,jaywalk,jaywalk,jaywalk,jaywalk,jaywalk,jaywalk,,,,,
+native-04-e17,track-b,native,collision-static,collision-pedestrian,collision-static,jaywalk,collision-static,collision-static,collision-static,,,,,
+native-04-e19,track-a,native,jaywalk,arrived,collision-pedestrian,arrived,arrived,arrived,arrived,,,,,
+native-04-e20,track-b,native,jaywalk,,collision-static,collision-static,collision-static,jaywalk,jaywalk,,,,,
+native-04-s03,track-a,native,jaywalk,jaywalk,collision-pedestrian,jaywalk,collision-static,collision-static,collision-static,,,,,
+nightmarket-07-s16,track-a,synthetic,timeout,collision-pedestrian,,timeout,arrived,arrived,arrived,,,,,
+oldtown-07-s05,track-b,synthetic,stop-sign,,arrived,,arrived,arrived,arrived,,,,,
+oldtown-07-s09,track-a,synthetic,timeout,arrived,arrived,stop-sign,arrived,arrived,collision-pedestrian,arrived,arrived,arrived,arrived,arrived
+plaza-07-s17,track-c,synthetic,collision-bike,,collision-bike,collision-bike,collision-bike,collision-bike,collision-bike,,,,,
+transit-07-s06,track-a,synthetic,timeout,,timeout,,arrived,arrived,arrived,,,,,

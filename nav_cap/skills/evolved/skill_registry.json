@@ -1,5 +1,5 @@
 {
-  "version": 37,
+  "version": 105,
   "skills": [
     {
       "name": "RouteGuidedCruiseSkill",
@@ -281,11 +281,11 @@
       "name": "FrontObstacleCourtesySkill",
       "priority": 68,
       "category": "social",
-      "description": "Close-range social courtesy guard keeping speed below 0.72 m/s, yielding to moving pedestrians, and gliding politely around standing blockers.",
-      "source_code": "def apply_skill(api):\n    agents = api.get_dynamic_agents(radius_m=5.5)\n    road = api.get_road_geometry()\n    ego = api.get_ego_state()\n    p = api.current_params()\n    front = [a for a in agents if a.agent_type == \"PED\" and a.rel_forward > 0.05 and a.rel_forward < 4.6 and abs(a.rel_left) < 1.55]\n    if not front:\n        return False\n    nearest = front[0]\n    v_soc = clip(0.26 + 0.13 * nearest.surface_dist_m, 0.24, 0.70)\n    if nearest.ttc_s < 2.2:\n        v_soc = min(v_soc, 0.36)\n    bias = p.lateral_bias\n    if abs(nearest.rel_left) < 1.05 and nearest.dist_m < 4.0:\n        want_left = nearest.rel_left <= 0.0\n        step = 0.44 if road.mission_corridor_width_m <= 2.4 else 0.72\n        base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n        if want_left and road.left_clear_m >= 1.05:\n            bias = clip(base_d + step, -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else step\n        elif (not want_left) and road.right_clear_m >= 1.05:\n            bias = clip(base_d - step, -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else -step\n    is_moving = nearest.speed > 0.20 or nearest.ttc_s < 1.75\n    must_wait = (\n        is_moving\n        and ego.stuck_duration_s < 3.0\n        and (\n            (nearest.surface_dist_m < 1.32 and abs(nearest.rel_left) < 0.92 and nearest.rel_forward > 0.05)\n            or (nearest.ttc_s < 1.85 and nearest.surface_dist_m < 2.00 and abs(nearest.rel_left) < 0.98)\n        )\n    )\n    if (not is_moving or ego.stuck_duration_s >= 3.0) and nearest.surface_dist_m < 1.45:\n        v_soc = min(v_soc, 0.38)\n    api.set_field_params(\n        v_max=min(p.v_max, 0.0 if must_wait else v_soc),\n        yield_wait=p.yield_wait or must_wait,\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.46 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.50),\n        k_repulse=max(p.k_repulse, 1.75),\n        social_radius=max(p.social_radius, 1.55),\n        exploration_temp=min(p.exploration_temp, 0.03),\n        mode_tag=\"FRONT_SOCIAL_COURTESY\",\n        reason=\"Close-range social courtesy yield and personal-space guard\",\n    )\n    return True\n",
-      "version": 8,
+      "description": "Predict pedestrian crossings in the robot frame and yield before entering an approaching pedestrian’s path.",
+      "source_code": "def apply_skill(api):\n    agents = api.get_dynamic_agents(radius_m=5.5)\n    road = api.get_road_geometry()\n    ego = api.get_ego_state()\n    p = api.current_params()\n    front = [a for a in agents if a.agent_type == \"PED\" and a.rel_forward > 0.05 and a.rel_forward < 4.6 and abs(a.rel_left) < 1.55]\n    if not front:\n        return False\n    nearest = front[0]\n    v_soc = clip(0.26 + 0.13 * nearest.surface_dist_m, 0.24, 0.70)\n    if nearest.ttc_s < 2.2:\n        v_soc = min(v_soc, 0.36)\n    bias = p.lateral_bias\n    if abs(nearest.rel_left) < 1.05 and nearest.dist_m < 4.0:\n        want_left = nearest.rel_left <= 0.0\n        step = 0.44 if road.mission_corridor_width_m <= 2.4 else 0.72\n        base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n        if want_left and road.left_clear_m >= 1.05:\n            bias = clip(base_d + step, -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else step\n        elif (not want_left) and road.right_clear_m >= 1.05:\n            bias = clip(base_d - step, -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else -step\n    is_moving = nearest.speed > 0.20 or nearest.ttc_s < 1.75\n    must_wait = (\n        is_moving\n        and ego.stuck_duration_s < 3.0\n        and (\n            (nearest.surface_dist_m < 1.32 and abs(nearest.rel_left) < 0.92 and nearest.rel_forward > 0.05)\n            or (nearest.ttc_s < 1.85 and nearest.surface_dist_m < 2.00 and abs(nearest.rel_left) < 0.98)\n        )\n    )\n    # Predict where an approaching pedestrian will be when we reach them.\n    # Yield before occupying their path, even when the present bearing is wide.\n    if (nearest.age_frames >= 3 and 0.25 < nearest.speed <= 1.8\n            and 1.0 < nearest.rel_forward < 3.8 and ego.stuck_duration_s < 2.2):\n        along = nearest.vx * sin(ego.yaw) - nearest.vz * cos(ego.yaw)\n        lateral = -nearest.vx * cos(ego.yaw) - nearest.vz * sin(ego.yaw)\n        closing = max(0.0, ego.speed) - along\n        eta = nearest.rel_forward / max(0.1, closing)\n        predicted = nearest.rel_left + lateral * min(eta, 1.4)\n        if (closing > 0.5 and eta < 2.4 and abs(predicted) < 0.95\n                and abs(lateral) > max(0.25, abs(along) * 0.6) and lateral * nearest.rel_left < 0):\n            must_wait = True\n    if (not is_moving or ego.stuck_duration_s >= 3.0) and nearest.surface_dist_m < 1.45:\n        v_soc = min(v_soc, 0.38)\n    api.set_field_params(\n        v_max=min(p.v_max, 0.0 if must_wait else v_soc),\n        yield_wait=p.yield_wait or must_wait,\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.46 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.50),\n        k_repulse=max(p.k_repulse, 1.75),\n        social_radius=max(p.social_radius, 1.55),\n        exploration_temp=min(p.exploration_temp, 0.03),\n        mode_tag=\"FRONT_SOCIAL_COURTESY\",\n        reason=\"Close-range social courtesy yield and personal-space guard\",\n    )\n    return True\n",
+      "version": 90,
       "enabled": true,
-      "origin": "v8-urban-understanding",
+      "origin": "social-clearance",
       "metrics_note": "",
       "params": {}
     },
@@ -293,11 +293,11 @@
       "name": "FlankShoulderGuardSkill",
       "priority": 70,
       "category": "social",
-      "description": "Protects against close shoulder-grazing pedestrians walking alongside or slightly ahead of the robot's flanks with calm predictable steering (zero jitter).",
-      "source_code": "def apply_skill(api):\n    agents = api.get_dynamic_agents(radius_m=2.2)\n    road = api.get_road_geometry()\n    p = api.current_params()\n    flankers = [\n        a for a in agents\n        if a.agent_type in (\"PED\", \"BIKE\")\n        and -0.25 <= a.rel_forward <= 0.95\n        and abs(a.rel_left) < 1.18\n        and a.surface_dist_m < 0.95\n    ]\n    if not flankers:\n        return False\n    f = flankers[0]\n    go_left = f.rel_left <= 0.0\n    safe_clear = road.left_clear_m if go_left else road.right_clear_m\n    if safe_clear < 0.85:\n        must_pause = f.surface_dist_m < (0.68 if f.speed > 0.18 else 0.58)\n        api.set_field_params(\n            v_max=0.0 if must_pause else min(p.v_max, 0.24),\n            yield_wait=must_pause,\n            exploration_temp=0.0,\n            mode_tag=\"FLANK_SHOULDER_GUARD\",\n            reason=\"Pause in narrow pinch beside flanking pedestrian\",\n        )\n        return True\n    step = 0.52 if road.mission_corridor_width_m <= 2.4 else 0.75\n    base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n    bias = clip(base_d + (step if go_left else -step), -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)\n    api.set_field_params(\n        v_max=min(p.v_max, 0.34 if f.surface_dist_m < 0.68 else 0.48),\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.58 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.55),\n        k_repulse=max(p.k_repulse, 2.05),\n        social_radius=max(p.social_radius, 1.65),\n        exploration_temp=0.0,\n        mode_tag=\"FLANK_SHOULDER_GUARD\",\n        reason=\"Nudge smoothly away from shoulder-grazing flanking pedestrian\",\n    )\n    return True\n",
-      "version": 15,
+      "description": "Keep the shoulder clear and preserve a previous yield when a person moves inward alongside the front of the robot.",
+      "source_code": "def apply_skill(api):\n    agents = api.get_dynamic_agents(radius_m=2.2)\n    road = api.get_road_geometry()\n    p = api.current_params()\n    flankers = [\n        a for a in agents\n        if a.agent_type in (\"PED\", \"BIKE\")\n        and -0.25 <= a.rel_forward <= 0.95\n        and abs(a.rel_left) < 1.18\n        and a.surface_dist_m < 0.95\n    ]\n    if not flankers:\n        return False\n    f = flankers[0]\n    go_left = f.rel_left <= 0.0\n    safe_clear = road.left_clear_m if go_left else road.right_clear_m\n    ego = api.get_ego_state()\n    lateral = -f.vx * cos(ego.yaw) - f.vz * sin(ego.yaw)\n    # A faster walker coming from behind can draw level while the controller\n    # decelerates. Use one control interval plus the yield ramp in the lattice.\n    along = f.vx * sin(ego.yaw) - f.vz * cos(ego.yaw)\n    horizon = 0.10 + max(ego.speed, 0.0) / 2.35\n    reaches_front = f.rel_forward + max(0.0, along - ego.speed) * horizon >= 0.0\n    # Keep a stopped robot out of the crossing for longer. While moving,\n    # continue steering away unless a collision is imminent.\n    risk_window = 1.5 if ego.speed < 0.05 else 0.5\n    approaching = (reaches_front and f.ttc_s < risk_window\n                   and f.rel_forward <= ego.robot_radius + f.radius\n                   and f.rel_left * lateral < -0.12 and f.surface_dist_m < 0.68 and f.speed > 0.25)\n    if safe_clear < 0.85 or approaching:\n        must_pause = f.surface_dist_m < (0.68 if f.speed > 0.18 else 0.58)\n        api.set_field_params(\n            v_max=0.0 if must_pause else min(p.v_max, 0.24),\n            yield_wait=p.yield_wait or must_pause,\n            exploration_temp=0.0,\n            mode_tag=\"FLANK_SHOULDER_GUARD\",\n            reason=\"Pause in narrow pinch beside flanking pedestrian\",\n        )\n        return True\n    step = 0.52 if road.mission_corridor_width_m <= 2.4 else 0.75\n    base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n    bias = clip(base_d + (step if go_left else -step), -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)\n    api.set_field_params(\n        v_max=min(p.v_max, 0.34 if f.surface_dist_m < 0.68 else 0.48),\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.58 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.55),\n        k_repulse=max(p.k_repulse, 2.05),\n        social_radius=max(p.social_radius, 1.65),\n        exploration_temp=0.0,\n        mode_tag=\"FLANK_SHOULDER_GUARD\",\n        reason=\"Nudge smoothly away from shoulder-grazing flanking pedestrian\",\n    )\n    return True\n",
+      "version": 90,
       "enabled": true,
-      "origin": "v15-round4-calibrated",
+      "origin": "social-clearance",
       "metrics_note": "",
       "params": {}
     },
@@ -305,11 +305,11 @@
       "name": "StationaryCrowdGroupDetourSkill",
       "priority": 72,
       "category": "social",
-      "description": "Detects emergent chatting circles, queues, and dense stationary pedestrian clusters and routes cleanly around their outer O-space boundary to prevent group-cut violations.",
-      "source_code": "def apply_skill(api):\n    groups = api.get_social_groups(radius_m=7.0)\n    agents = api.get_dynamic_agents(radius_m=5.8)\n    ego = api.get_ego_state()\n    road = api.get_road_geometry()\n    p = api.current_params()\n    lnx = -cos(ego.yaw)\n    lnz = -sin(ego.yaw)\n    target_left = None\n    if groups:\n        g = groups[0]\n        target_left = (g.cx - ego.x) * lnx + (g.cz - ego.z) * lnz\n    else:\n        cluster = [a for a in agents if a.agent_type == \"PED\" and a.rel_forward > 0.2 and a.rel_forward < 5.2 and abs(a.rel_left) < 1.85 and a.speed < 0.45]\n        if len(cluster) >= 2:\n            target_left = sum(a.rel_left for a in cluster) / float(len(cluster))\n    if target_left is None:\n        return False\n    go_left = target_left <= 0.0\n    if go_left and (road.left_clear_m < 1.10 or road.veh_lane_side == 1):\n        go_left = False\n    elif (not go_left) and (road.right_clear_m < 1.10 or road.veh_lane_side == -1):\n        go_left = True\n    step = 0.62 if road.mission_corridor_width_m <= 2.4 else 1.05\n    base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n    bias = clip(base_d + (step if go_left else -step), -2.35, 2.35) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)\n    api.set_field_params(\n        v_max=min(p.v_max, 0.54),\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.72 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.65),\n        k_repulse=max(p.k_repulse, 1.95),\n        social_radius=max(p.social_radius, 1.75),\n        mode_tag=\"FRONT_CLUSTER_DETOUR\",\n        reason=\"Wide outer-edge O-space detour around pedestrian group or queue\",\n    )\n    return True\n",
-      "version": 8,
+      "description": "Detour around groups and keep a consistent route-relative passing side when pedestrians walk abreast.",
+      "source_code": "def apply_skill(api):\n    groups = api.get_social_groups(radius_m=7.0)\n    agents = api.get_dynamic_agents(radius_m=5.8)\n    ego = api.get_ego_state()\n    road = api.get_road_geometry()\n    p = api.current_params()\n    lnx = -cos(ego.yaw)\n    lnz = -sin(ego.yaw)\n    target_left = None\n    tl = api.get_traffic_light()\n    if (not road.scene_is_indoor and road.next_turn_dist_m > 4.0 and abs(road.heading_err_rad) < 0.80\n            and not (tl.crosswalk_detected or tl.incoming_cross_traffic or road.online_crosswalk_active)\n            and not (p.stop_line_active or p.full_stop_hold or p.yield_wait or p.reverse_escape)):\n        # A yaw correction can put both pedestrians on the other side of the image.\n        # Keep the passing side in the street frame while there is a clear outer gap.\n        people = [d for d in api.get_visual_detections(\"PED\", 5.6)\n                  if d.score >= 0.40 and 0.75 < d.rel_forward < 5.3 and abs(d.rel_left) < 2.7]\n        if len(people) >= 2 and min(d.rel_forward for d in people) < 4.5:\n            lateral = [(d.wx - ego.x) * road.left_nx + (d.wz - ego.z) * road.left_nz for d in people]\n            side = 1.0 if max(lateral) < -0.05 else (-1.0 if min(lateral) > 0.05 else 0.0)\n            clear = road.left_clear_m if side > 0.0 else road.right_clear_m\n            front = road.front_left_clear_m if side > 0.0 else road.front_right_clear_m\n            if (side and max(lateral) - min(lateral) > 0.35 and min(abs(v) for v in lateral) < 1.3\n                    and clear > 1.15 and front > 1.45 and road.veh_lane_side * side <= 0.0):\n                limit = 0.62 if road.mission_corridor_width_m <= 2.4 else 1.80\n                bias = clip(road.center_offset_m + side * 0.38, -limit, limit)\n                api.set_field_params(\n                    lateral_bias=bias, v_max=min(p.v_max, 0.48), k_lane=max(p.k_lane, 2.6),\n                    social_radius=max(p.social_radius, 1.75), exploration_temp=0.0,\n                    corridor_slack_m=max(p.corridor_slack_m, abs(bias) + 0.35),\n                    mode_tag=\"GROUP_OUTER_EDGE\", reason=\"Keep the unobstructed side of a pedestrian pair\",\n                )\n                return True\n    if groups:\n        g = groups[0]\n        target_left = (g.cx - ego.x) * lnx + (g.cz - ego.z) * lnz\n    else:\n        cluster = [a for a in agents if a.agent_type == \"PED\" and a.rel_forward > 0.2 and a.rel_forward < 5.2 and abs(a.rel_left) < 1.85 and a.speed < 0.45]\n        if len(cluster) >= 2:\n            target_left = sum(a.rel_left for a in cluster) / float(len(cluster))\n    if target_left is None:\n        return False\n    go_left = target_left <= 0.0\n    if go_left and (road.left_clear_m < 1.10 or road.veh_lane_side == 1):\n        go_left = False\n    elif (not go_left) and (road.right_clear_m < 1.10 or road.veh_lane_side == -1):\n        go_left = True\n    step = 0.62 if road.mission_corridor_width_m <= 2.4 else 1.05\n    base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n    bias = clip(base_d + (step if go_left else -step), -2.35, 2.35) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)\n    api.set_field_params(\n        v_max=min(p.v_max, 0.54),\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.72 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.65),\n        k_repulse=max(p.k_repulse, 1.95),\n        social_radius=max(p.social_radius, 1.75),\n        mode_tag=\"FRONT_CLUSTER_DETOUR\",\n        reason=\"Wide outer-edge O-space detour around pedestrian group or queue\",\n    )\n    return True\n",
+      "version": 104,
       "enabled": true,
-      "origin": "v8-urban-understanding",
+      "origin": "citynav-predictive-passages",
       "metrics_note": "",
       "params": {}
     },
@@ -318,10 +318,10 @@
       "priority": 76,
       "category": "social",
       "description": "High-priority (above generic courtesy) 9.5m-horizon fast cyclist evasion: actively sidesteps oncoming cyclists instead of freezing in their lane, and yields to crossing cyclists.",
-      "source_code": "def apply_skill(api):\n    agents = api.get_dynamic_agents(radius_m=9.5)\n    ego = api.get_ego_state()\n    road = api.get_road_geometry()\n    p = api.current_params()\n    bikes = [\n        a for a in agents\n        if (a.agent_type == \"BIKE\" or (a.agent_type == \"PED\" and a.speed > 1.80))\n        and a.rel_forward > -0.5\n        and a.rel_forward < 9.2\n        and abs(a.rel_left) < 2.6\n    ]\n    if not bikes:\n        return False\n    b = bikes[0]\n    if b.ttc_s > 3.6 and b.dist_m > 5.0:\n        return False\n    fx = sin(ego.yaw)\n    fz = -cos(ego.yaw)\n    lnx = -cos(ego.yaw)\n    lnz = -sin(ego.yaw)\n    v_fwd = b.vx * fx + b.vz * fz\n    v_left = b.vx * lnx + b.vz * lnz\n    # Crossing perpendicularly across our path -> hold cleanly so cyclist zips past in front!\n    is_crossing = (abs(v_left) > abs(v_fwd) * 0.95) and (b.rel_left * v_left < -0.25)\n    if is_crossing:\n        must_wait = (b.ttc_s < 2.4 and b.dist_m < 6.5) or (b.surface_dist_m < 1.8 and abs(b.rel_left) < 1.8)\n        api.set_field_params(\n            v_max=0.0 if must_wait else min(p.v_max, 0.36),\n            yield_wait=must_wait,\n            social_radius=max(p.social_radius, 1.85),\n            mode_tag=\"FAST_CYCLIST_EVADE\",\n            reason=\"Yield to perpendicularly crossing fast cyclist\",\n        )\n        return True\n    # Head-on / same-corridor fast cyclist -> NEVER freeze in their lane! Actively sidestep out of their line!\n    want_left = b.rel_left <= 0.0\n    if want_left and road.left_clear_m < 0.90 and road.right_clear_m >= 1.05:\n        want_left = False\n    elif (not want_left) and road.right_clear_m < 0.90 and road.left_clear_m >= 1.05:\n        want_left = True\n    step = 0.78 if road.mission_corridor_width_m <= 2.4 else 1.05\n    base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n    bias = clip(base_d + (step if want_left else -step), -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else (step if want_left else -step)\n    api.set_field_params(\n        v_max=min(max(p.v_max, 0.62), 0.76),\n        yield_wait=False,\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.85 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.65),\n        k_repulse=max(p.k_repulse, 2.30),\n        social_radius=max(p.social_radius, 1.90),\n        mode_tag=\"FAST_CYCLIST_EVADE\",\n        reason=\"Active lateral sidestep out of oncoming fast cyclist lane\",\n    )\n    return True\n",
-      "version": 9,
+      "source_code": "def apply_skill(api):\n    agents = api.get_dynamic_agents(radius_m=9.5)\n    ego = api.get_ego_state()\n    road = api.get_road_geometry()\n    p = api.current_params()\n    if p.full_stop_hold or p.yield_wait:\n        return False\n    bikes = [\n        a for a in agents\n        if (a.agent_type == \"BIKE\" or (a.agent_type == \"PED\" and a.speed > 1.80))\n        and a.rel_forward > -0.5\n        and a.rel_forward < 9.2\n        and abs(a.rel_left) < 2.6\n    ]\n    if not bikes:\n        return False\n    b = bikes[0]\n    if b.ttc_s > 3.6 and b.dist_m > 5.0:\n        return False\n    fx = sin(ego.yaw)\n    fz = -cos(ego.yaw)\n    lnx = -cos(ego.yaw)\n    lnz = -sin(ego.yaw)\n    v_fwd = b.vx * fx + b.vz * fz\n    v_left = b.vx * lnx + b.vz * lnz\n    # Crossing perpendicularly across our path -> hold cleanly so cyclist zips past in front!\n    is_crossing = (abs(v_left) > abs(v_fwd) * 0.95) and (b.rel_left * v_left < -0.25)\n    if is_crossing:\n        must_wait = (b.ttc_s < 2.4 and b.dist_m < 6.5) or (b.surface_dist_m < 1.8 and abs(b.rel_left) < 1.8)\n        api.set_field_params(\n            v_max=0.0 if must_wait else min(p.v_max, 0.36),\n            yield_wait=must_wait,\n            social_radius=max(p.social_radius, 1.85),\n            mode_tag=\"FAST_CYCLIST_EVADE\",\n            reason=\"Yield to perpendicularly crossing fast cyclist\",\n        )\n        return True\n    # Head-on / same-corridor fast cyclist -> NEVER freeze in their lane! Actively sidestep out of their line!\n    want_left = b.rel_left <= 0.0\n    if want_left and road.left_clear_m < 0.90 and road.right_clear_m >= 1.05:\n        want_left = False\n    elif (not want_left) and road.right_clear_m < 0.90 and road.left_clear_m >= 1.05:\n        want_left = True\n    step = 0.78 if road.mission_corridor_width_m <= 2.4 else 1.05\n    base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n    bias = clip(base_d + (step if want_left else -step), -1.65, 1.65) if road.mission_corridor_width_m > 2.4 else (step if want_left else -step)\n    api.set_field_params(\n        v_max=min(p.v_max, 0.76),\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.85 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.65),\n        k_repulse=max(p.k_repulse, 2.30),\n        social_radius=max(p.social_radius, 1.90),\n        mode_tag=\"FAST_CYCLIST_EVADE\",\n        reason=\"Active lateral sidestep out of oncoming fast cyclist lane\",\n    )\n    return True\n",
+      "version": 97,
       "enabled": true,
-      "origin": "v9-round2-refined",
+      "origin": "citynav-passing-clearance",
       "metrics_note": "",
       "params": {}
     },
@@ -330,10 +330,34 @@
       "priority": 82,
       "category": "hazard",
       "description": "Safely routes around visually detected construction cones/barriers using front-cone clearance and applies rare-VLM semantic side guidance when present.",
-      "source_code": "def apply_skill(api):\n    tl = api.get_traffic_light()\n    road = api.get_road_geometry()\n    vlm = api.get_vlm_fact()\n    p = api.current_params()\n    if tl.work_zone_ahead:\n        score_l = road.front_left_clear_m + 0.4 * min(road.left_clear_m, 3.0) - (2.0 if road.veh_lane_side == 1 else 0.0)\n        score_r = road.front_right_clear_m + 0.4 * min(road.right_clear_m, 3.0) - (2.0 if road.veh_lane_side == -1 else 0.0)\n        go_left = score_l >= score_r\n        step = 0.58 if road.mission_corridor_width_m <= 2.4 else 0.95\n        base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n        bias = clip(base_d + (step if go_left else -step), -2.2, 2.2) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)\n        api.set_field_params(\n            v_max=min(p.v_max, 0.54),\n            lateral_bias=bias,\n            corridor_slack_m=max(p.corridor_slack_m, 0.75 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.60),\n            mode_tag=\"WORK_ZONE_BYPASS\",\n            reason=\"Cautious flank bypass of visually detected work zone\",\n        )\n        return True\n    if vlm is not None and vlm.suggested_side in (\"LEFT\", \"RIGHT\") and vlm.confidence >= 0.65:\n        step = 0.45 if road.mission_corridor_width_m <= 2.4 else 0.85\n        bias = step if vlm.suggested_side == \"LEFT\" else -step\n        api.set_field_params(\n            v_max=min(p.v_max, 0.70),\n            lateral_bias=bias,\n            corridor_slack_m=max(p.corridor_slack_m, 0.55),\n            mode_tag=\"VLM_SEMANTIC_HINT\",\n            reason=\"Apply rare-VLM semantic side hint\",\n        )\n        return True\n    return False\n",
-      "version": 8,
+      "source_code": "def apply_skill(api):\n    tl = api.get_traffic_light()\n    road = api.get_road_geometry()\n    vlm = api.get_vlm_fact()\n    p = api.current_params()\n    if p.full_stop_hold or p.yield_wait or p.stop_line_active or p.reverse_escape:\n        return False\n    if tl.work_zone_ahead:\n        score_l = road.front_left_clear_m + 0.4 * min(road.left_clear_m, 3.0) - (2.0 if road.veh_lane_side == 1 else 0.0)\n        score_r = road.front_right_clear_m + 0.4 * min(road.right_clear_m, 3.0) - (2.0 if road.veh_lane_side == -1 else 0.0)\n        go_left = score_l >= score_r\n        step = 0.58 if road.mission_corridor_width_m <= 2.4 else 0.95\n        base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n        bias = clip(base_d + (step if go_left else -step), -2.2, 2.2) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)\n        api.set_field_params(\n            v_max=min(p.v_max, 0.54),\n            lateral_bias=bias,\n            corridor_slack_m=max(p.corridor_slack_m, 0.75 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.60),\n            mode_tag=\"WORK_ZONE_BYPASS\",\n            reason=\"Cautious flank bypass of visually detected work zone\",\n        )\n        return True\n    if vlm is not None and vlm.suggested_side in (\"LEFT\", \"RIGHT\") and vlm.confidence >= 0.65:\n        step = 0.45 if road.mission_corridor_width_m <= 2.4 else 0.85\n        bias = step if vlm.suggested_side == \"LEFT\" else -step\n        api.set_field_params(\n            v_max=min(p.v_max, 0.70),\n            lateral_bias=bias,\n            corridor_slack_m=max(p.corridor_slack_m, 0.55),\n            mode_tag=\"VLM_SEMANTIC_HINT\",\n            reason=\"Apply rare-VLM semantic side hint\",\n        )\n        return True\n    return False\n",
+      "version": 104,
       "enabled": true,
-      "origin": "v8-urban-understanding",
+      "origin": "citynav-predictive-passages",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "PredictivePassingSkill",
+      "priority": 83,
+      "category": "social",
+      "description": "Choose a traversable passing corridor using predicted separation, ground risk and side continuity.",
+      "source_code": "def apply_skill(api):\n    p = api.current_params()\n    if (p.stop_line_active or p.yield_wait or p.full_stop_hold or p.reverse_escape\n            or p.mode_tag in (\"FAST_CYCLIST_EVADE\", \"SOCIAL_REORIENT\", \"FLANK_SEPARATE\")):\n        return False\n    scan = api.get_passage_scan()\n    if scan is None:\n        return False\n    center = scan.straight\n    if center.clearance_m > 0.35 and center.social_m > 0.78 and center.ground_cost < 0.35:\n        return False\n    # Prefer staying the course if the extra space does not justify a lane change.\n    best = None\n    best_cost = 1000.0\n    for c in scan.options:\n        if not c.feasible:\n            continue\n        cost = (0.85 * c.shift_m ** 2 + 0.82 * c.offset_m ** 2 + 5.0 * c.ground_cost\n                + 8.0 * max(0.0, 0.60 - c.clearance_m) ** 2\n                + 9.0 * max(0.0, 1.00 - c.social_m) ** 2)\n        if not c.ground_seen:\n            cost += 2.0 * c.shift_m ** 2\n        if scan.previous_m is not None:\n            cost += 0.80 * (c.offset_m - scan.previous_m) ** 2\n        if cost < best_cost:\n            best = c\n            best_cost = cost\n    if best is not None and not best.ground_seen and best.social_m < 0.5:\n        return False\n    if best is None or (abs(best.shift_m) < 0.05 and center.social_m > 0.78):\n        return False\n    api.set_field_params(\n        v_max=min(p.v_max, 0.52 if best.social_m < 1.0 else 0.72),\n        lateral_bias=best.offset_m, exploration_temp=0.0,\n        corridor_slack_m=max(p.corridor_slack_m, abs(best.offset_m) + 0.25),\n        mode_tag=\"PREDICTIVE_PASS\", reason=\"Preserve clearance on a feasible route-relative passage\",\n    )\n    return True\n",
+      "version": 105,
+      "enabled": true,
+      "origin": "citynav-evidence-bounded-passing",
+      "metrics_note": "",
+      "params": {}
+    },
+    {
+      "name": "BottleneckYieldSkill",
+      "priority": 84,
+      "category": "social",
+      "description": "Wait when a moving person closes all comfortable passages, then reassess on new observations.",
+      "source_code": "def apply_skill(api):\n    p = api.current_params()\n    if p.stop_line_active or p.full_stop_hold or p.yield_wait or p.reverse_escape:\n        return False\n    scan = api.get_passage_scan()\n    if scan is None or not scan.closing or any(c.feasible and c.social_m > 0.50 for c in scan.options):\n        return False\n    if api.get_ego_state().stuck_duration_s >= 2.5:\n        return False\n    api.set_field_params(\n        v_max=0.0, yield_wait=True, exploration_temp=0.0,\n        mode_tag=\"BOTTLENECK_YIELD\", reason=\"Allow moving traffic to vacate a narrow passage\",\n    )\n    return True\n",
+      "version": 105,
+      "enabled": true,
+      "origin": "citynav-evidence-bounded-passing",
       "metrics_note": "",
       "params": {}
     },
@@ -341,11 +365,11 @@
       "name": "CrosswalkRuleSkill",
       "priority": 90,
       "category": "traffic",
-      "description": "Enforces RED/YELLOW/GUARD_CLOSED signals, STOP_SIGN mandatory curb stops, cross-traffic yield gaps, and brisk anti-linger crosswalk clearance.",
-      "source_code": "def apply_skill(api):\n    tl = api.get_traffic_light()\n    road = api.get_road_geometry()\n    p = api.current_params()\n\n    if tl.state in (\"RED\", \"YELLOW\", \"GUARD_CLOSED\") and tl.confidence >= 0.48 and 0.0 <= tl.dist_to_stop_line_m < 10.5:\n        hold = (tl.dist_to_stop_line_m < 3.0) or (tl.crosswalk_detected and tl.dist_to_stop_line_m < 3.4)\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if hold else 0.50),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            full_stop_hold=hold,\n            mode_tag=\"CROSSWALK_RED_STOP\",\n            reason=\"Hold before signalized crosswalk or crossing guard\",\n        )\n        return True\n\n    if tl.state == \"STOP_SIGN\" and not tl.stop_sign_cleared and 0.0 <= tl.dist_to_stop_line_m < 8.5:\n        hold = tl.dist_to_stop_line_m < 1.28\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if hold else 0.42),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            full_stop_hold=hold,\n            mode_tag=\"STOP_SIGN_HOLD\",\n            reason=\"Mandatory curb full stop at stop sign / unsignalized crosswalk\",\n        )\n        return True\n\n    if tl.state == \"YIELD_TRAFFIC\" and tl.dist_to_stop_line_m < 7.5:\n        wait = tl.cross_traffic_gap_s < 2.6 and tl.dist_to_stop_line_m < 3.6\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if wait else 0.58),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            yield_wait=wait,\n            mode_tag=\"UNSIGNALIZED_TRAFFIC_YIELD\",\n            reason=\"Yield to incoming cross-traffic vehicles\",\n        )\n        return True\n\n    if tl.crosswalk_detected:\n        # Anti-linger: once cleared/green, cross briskly at 1.04 m/s (under crossing speed cap!) whenever path is open\n        agents = api.get_dynamic_agents(radius_m=2.2)\n        ped_close = any(a.rel_forward > 0.0 and abs(a.rel_left) < 1.15 for a in agents)\n        if road.front_clear_m > 2.0 and not ped_close:\n            v_cw = min(max(p.v_max, 1.02), 1.06)\n            tag = \"CROSSWALK_BRISK_CLEAR\"\n            why = \"Cross clear crosswalk briskly to prevent crosswalk-linger\"\n        else:\n            v_cw = min(p.v_max, 0.90)\n            tag = \"CROSSWALK_CAUTIOUS_PASS\"\n            why = \"Stay aligned and under crosswalk speed cap\"\n        api.set_field_params(\n            v_max=v_cw,\n            mode_tag=tag,\n            reason=why,\n        )\n        return True\n    return False\n",
-      "version": 8,
+      "description": "Keep existing pedestrian and curb holds while resolving lights, signs and cross traffic.",
+      "source_code": "def apply_skill(api):\n    tl = api.get_traffic_light()\n    road = api.get_road_geometry()\n    p = api.current_params()\n\n    if tl.state in (\"RED\", \"YELLOW\", \"GUARD_CLOSED\") and tl.confidence >= 0.48 and 0.0 <= tl.dist_to_stop_line_m < 10.5:\n        hold = p.full_stop_hold or (tl.dist_to_stop_line_m < 3.0) or (tl.crosswalk_detected and tl.dist_to_stop_line_m < 3.4)\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if hold else 0.50),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            full_stop_hold=hold,\n            mode_tag=\"CROSSWALK_RED_STOP\",\n            reason=\"Hold before signalized crosswalk or crossing guard\",\n        )\n        return True\n\n    if tl.state == \"STOP_SIGN\" and not tl.stop_sign_cleared and 0.0 <= tl.dist_to_stop_line_m < 8.5:\n        hold = p.full_stop_hold or tl.dist_to_stop_line_m < 1.28\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if hold else 0.42),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            full_stop_hold=hold,\n            mode_tag=\"STOP_SIGN_HOLD\",\n            reason=\"Mandatory curb full stop at stop sign / unsignalized crosswalk\",\n        )\n        return True\n\n    if tl.state == \"YIELD_TRAFFIC\" and tl.dist_to_stop_line_m < 7.5:\n        wait = tl.cross_traffic_gap_s < 2.6 and tl.dist_to_stop_line_m < 3.6\n        api.set_field_params(\n            v_max=min(p.v_max, 0.0 if wait else 0.58),\n            stop_line_active=True,\n            stop_line_dist_m=tl.dist_to_stop_line_m,\n            yield_wait=p.yield_wait or wait,\n            mode_tag=\"UNSIGNALIZED_TRAFFIC_YIELD\",\n            reason=\"Yield to incoming cross-traffic vehicles\",\n        )\n        return True\n\n    if tl.crosswalk_detected:\n        # Anti-linger: once cleared/green, cross briskly at 1.04 m/s (under crossing speed cap!) whenever path is open\n        agents = api.get_dynamic_agents(radius_m=2.2)\n        ped_close = any(a.rel_forward > 0.0 and abs(a.rel_left) < 1.15 for a in agents)\n        if road.front_clear_m > 2.0 and not ped_close:\n            v_cw = min(max(p.v_max, 1.02), 1.06)\n            tag = \"CROSSWALK_BRISK_CLEAR\"\n            why = \"Cross clear crosswalk briskly to prevent crosswalk-linger\"\n        else:\n            v_cw = min(p.v_max, 0.90)\n            tag = \"CROSSWALK_CAUTIOUS_PASS\"\n            why = \"Stay aligned and under crosswalk speed cap\"\n        api.set_field_params(\n            v_max=v_cw,\n            mode_tag=tag,\n            reason=why,\n        )\n        return True\n    return False\n",
+      "version": 92,
       "enabled": true,
-      "origin": "v8-urban-understanding",
+      "origin": "citynav-crossing-clearance",
       "metrics_note": "",
       "params": {}
     },
@@ -377,11 +401,11 @@
       "name": "SmartSafeRecoverySkill",
       "priority": 100,
       "category": "recovery",
-      "description": "Pedestrian-safe 2-phase unstuck and long-horizon wide bypass recovery when stalled > 2.2s by static clutter or standing blockers, coordinated with taboo memory and legal stochasticity.",
-      "source_code": "def apply_skill(api):\n    ego = api.get_ego_state()\n    road = api.get_road_geometry()\n    p = api.current_params()\n    if p.full_stop_hold or p.stop_line_active or p.yield_wait:\n        return False\n    goal = api.get_nav_goal()\n    if goal.checkpoints_remaining == 0 and goal.dist_m < 2.0:\n        return False\n    if ego.stuck_duration_s < 2.2:\n        return False\n    agents = api.get_dynamic_agents(radius_m=2.8)\n    moving_front = [\n        a for a in agents\n        if a.rel_forward > 0.0 and abs(a.rel_left) < 1.05 and (a.speed > 0.18 or a.agent_type in (\"BIKE\", \"VEH\"))\n    ]\n    if moving_front:\n        return False\n    any_close_human = any(a.agent_type in (\"PED\", \"BIKE\") and a.dist_m < 1.85 for a in agents)\n    near_static_ped = [a for a in agents if a.rel_forward > 0.0 and abs(a.rel_left) < 1.05]\n    if near_static_ped:\n        blk = near_static_ped[0]\n        go_left = blk.rel_left <= 0.0\n    else:\n        score_l = 0.8 * road.long_clear_left_m + road.front_left_clear_m + 0.5 * road.left_clear_m - (2.4 if road.veh_lane_side > 0.5 else 0.0)\n        score_r = 0.8 * road.long_clear_right_m + road.front_right_clear_m + 0.5 * road.right_clear_m - (2.4 if road.veh_lane_side < -0.5 else 0.0)\n        go_left = score_l >= score_r\n    if go_left and road.left_clear_m < 0.95 and road.right_clear_m >= 1.15:\n        go_left = False\n    elif (not go_left) and road.right_clear_m < 0.95 and road.left_clear_m >= 1.15:\n        go_left = True\n    step = 0.78 if road.mission_corridor_width_m <= 2.4 else 1.15\n    base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n    bias = clip(base_d + (step if go_left else -step), -2.05, 2.05) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)\n    need_rev = (ego.stuck_duration_s >= 2.6) and (not any_close_human) and (road.front_clear_m < 1.15)\n    v_rec = 0.36 if near_static_ped else 0.60\n    api.set_field_params(\n        v_max=min(max(p.v_max, v_rec), 0.64 if not near_static_ped else 0.38),\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.95 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.80),\n        k_lane=0.72,\n        exploration_temp=max(p.exploration_temp, 0.62),\n        horizon_scale=max(p.horizon_scale, 1.85),\n        commit_s=max(p.commit_s, 2.40),\n        taboo_weight=max(p.taboo_weight, 3.20),\n        reverse_escape=need_rev,\n        mode_tag=\"ANTI_FREEZE_RECOVERY\",\n        reason=\"Pedestrian-safe long-horizon bypass recovery from stall\",\n    )\n    return True\n",
-      "version": 12,
+      "description": "Turn away from stationary flank conflicts under braking. Request a short separation step only after the pedestrian is behind the shoulder.",
+      "source_code": "def apply_skill(api):\n    ego = api.get_ego_state()\n    road = api.get_road_geometry()\n    p = api.current_params()\n    tl = api.get_traffic_light()\n    distant_sign = tl.state == \"STOP_SIGN\" and tl.dist_to_stop_line_m > 5.0\n    if p.full_stop_hold or (p.stop_line_active and not distant_sign):\n        return False\n    # A stationary pedestrian can be waiting for us to turn away. Request\n    # a turn only under braking, with the opposite side visibly unoccupied.\n    if ego.stuck_duration_s >= 6.0 and ego.net_progress_4s_m < 0.08 and abs(ego.speed) < 0.04:\n        near = [a for a in api.get_dynamic_agents(radius_m=2.2) if a.agent_type in (\"PED\", \"BIKE\", \"VEH\")]\n        if (len(near) == 1 and not p.stop_line_active and (tl.state in (\"NONE\", \"GREEN\") or distant_sign)\n                and not tl.crosswalk_detected\n                and not tl.incoming_cross_traffic):\n            a = near[0]\n            side = -1.0 if a.rel_left > 0 else 1.0\n            gap = road.long_clear_left_m if side > 0 else road.long_clear_right_m\n            ped = a.agent_type == \"PED\" and a.surface_dist_m < 0.40 and a.speed < 0.12\n            if (ped and a.visual_confirmed and -0.65 < a.rel_forward < -0.12\n                    and abs(a.rel_left) > 0.40 and road.long_clear_center_m > 2.0\n                    and road.veh_lane_side * side <= 0 and not p.yield_wait):\n                api.set_field_params(\n                    v_max=min(p.v_max, 0.25), lateral_bias=side, reverse_escape=False,\n                    exploration_temp=0.0, mode_tag=\"FLANK_SEPARATE\",\n                    reason=\"Recheck the open direction after turning away from a stationary pedestrian\",\n                )\n                return True\n            bike = (a.agent_type == \"BIKE\" and a.speed < 0.08 and a.ttc_s > 4.0\n                    and abs(a.rel_left) > 0.95 and 0.40 < a.surface_dist_m < 0.88\n                    and ego.obstacle_brake_s >= 1.0 and ego.stuck_duration_s >= 8.0)\n            if ((ped or bike) and a.visual_confirmed\n                    and -0.12 <= a.rel_forward < (1.25 if bike else 0.8) and abs(a.rel_left) > 0.4\n                    and gap > 2.5 and road.veh_lane_side * side <= 0):\n                api.set_field_params(\n                    v_max=0.0, yield_wait=True, lateral_bias=side, reverse_escape=False,\n                    exploration_temp=0.0, mode_tag=\"FLANK_YIELD_TURN\",\n                    reason=\"Keep braking and turn away from a stationary shoulder\",\n                )\n                return True\n    if p.yield_wait:\n        return False\n    goal = api.get_nav_goal()\n    if goal.checkpoints_remaining == 0 and goal.dist_m < 2.0:\n        return False\n    if ego.stuck_duration_s < 2.2:\n        return False\n    agents = api.get_dynamic_agents(radius_m=2.8)\n    moving_front = [\n        a for a in agents\n        if a.rel_forward > 0.0 and abs(a.rel_left) < 1.05 and (a.speed > 0.18 or a.agent_type in (\"BIKE\", \"VEH\"))\n    ]\n    if moving_front:\n        return False\n    # A forward recovery may have been vetoed on most recent control steps.\n    # Reorient away from a stationary shoulder only if that side is open.\n    if (ego.obstacle_brake_s >= 0.8 - 1e-6 and ego.net_progress_4s_m < 0.14\n            and abs(ego.speed) < 0.08 and tl.state in (\"NONE\", \"GREEN\")\n            and not tl.crosswalk_detected and not tl.incoming_cross_traffic):\n        blockers = [a for a in agents if a.agent_type == \"PED\" and a.speed <= 0.16\n                    and a.rel_forward > 0.0 and abs(a.rel_left) > 0.38\n                    and 0.10 < a.surface_dist_m < 0.70 and a.ttc_s > 2.5]\n        if blockers:\n            side = -1.0 if blockers[0].rel_left > 0.0 else 1.0\n            gap = road.front_left_clear_m if side > 0 else road.front_right_clear_m\n            depth = road.long_clear_left_m if side > 0 else road.long_clear_right_m\n            occupied = any(a.rel_left * side >= 0 and a.dist_m < 1.85 for a in agents)\n            shoulder = road.left_clear_m if side > 0 else road.right_clear_m\n            if (not occupied and road.veh_lane_side * side < 0.5 and shoulder > 1.2\n                    and (gap > 1.2 or depth > 2.5)):\n                api.set_field_params(\n                    v_max=min(p.v_max, 0.30), lateral_bias=side * 0.75,\n                    reverse_escape=False, exploration_temp=0.0, mode_tag=\"SOCIAL_REORIENT\",\n                    reason=\"Stationary flank repeatedly blocks forward recovery\",\n                )\n                return True\n    # When even the recovery arc has made no progress, use the nearer\n    # part of an observed opening. Never interrupt a pivot or a yield.\n    gap = road.best_gap_left_rad\n    if (ego.stuck_duration_s >= 8.0 and abs(ego.speed) < 0.06 and abs(ego.yaw_rate) < 0.12\n            and ego.net_progress_4s_m < 0.10 and ego.reversal_count_recent == 0\n            and (tl.state in (\"NONE\", \"GREEN\") or distant_sign)\n            and not tl.crosswalk_detected and not tl.incoming_cross_traffic\n            and road.front_clear_m < 1.6\n            and (abs(road.heading_err_rad) < 1.75\n                 or abs(road.heading_err_rad + gap) < abs(road.heading_err_rad) - 0.20)\n            and road.best_gap_depth_m > 2.8 and road.best_gap_width_m > 2.0 * ego.robot_radius + 0.55\n            and road.veh_lane_side * gap <= 0.0 and abs(gap) < 1.4\n            and not any(a.agent_type in (\"PED\", \"BIKE\", \"VEH\") for a in api.get_dynamic_agents(radius_m=3.6))):\n        api.set_field_params(\n            v_max=min(p.v_max, 0.32), lateral_bias=0.0, reverse_escape=False,\n            exploration_temp=0.0, horizon_scale=0.8, mode_tag=\"GAP_REJOIN\",\n            reason=\"Replan through a broad observed gap at low speed\",\n        )\n        return True\n    if p.stop_line_active:\n        return False\n    any_close_human = any(a.agent_type in (\"PED\", \"BIKE\") and a.dist_m < 1.85 for a in agents)\n    near_static_ped = [a for a in agents if a.rel_forward > 0.0 and abs(a.rel_left) < 1.05]\n    if near_static_ped:\n        blk = near_static_ped[0]\n        go_left = blk.rel_left <= 0.0\n    else:\n        score_l = 0.8 * road.long_clear_left_m + road.front_left_clear_m + 0.5 * road.left_clear_m - (2.4 if road.veh_lane_side > 0.5 else 0.0)\n        score_r = 0.8 * road.long_clear_right_m + road.front_right_clear_m + 0.5 * road.right_clear_m - (2.4 if road.veh_lane_side < -0.5 else 0.0)\n        go_left = score_l >= score_r\n    if go_left and road.left_clear_m < 0.95 and road.right_clear_m >= 1.15:\n        go_left = False\n    elif (not go_left) and road.right_clear_m < 0.95 and road.left_clear_m >= 1.15:\n        go_left = True\n    step = 0.78 if road.mission_corridor_width_m <= 2.4 else 1.15\n    base_d = road.center_offset_m if road.mission_corridor_width_m > 2.4 else 0.0\n    bias = clip(base_d + (step if go_left else -step), -2.05, 2.05) if road.mission_corridor_width_m > 2.4 else (step if go_left else -step)\n    need_rev = (ego.stuck_duration_s >= 2.6) and (not any_close_human) and (road.front_clear_m < 1.15)\n    v_rec = 0.36 if near_static_ped else 0.60\n    api.set_field_params(\n        v_max=min(max(p.v_max, v_rec), 0.64 if not near_static_ped else 0.38),\n        lateral_bias=bias,\n        corridor_slack_m=max(p.corridor_slack_m, 0.95 if road.mission_corridor_width_m <= 2.4 else abs(bias) + 0.80),\n        k_lane=0.72,\n        exploration_temp=max(p.exploration_temp, 0.62),\n        horizon_scale=max(p.horizon_scale, 1.85),\n        commit_s=max(p.commit_s, 2.40),\n        taboo_weight=max(p.taboo_weight, 3.20),\n        reverse_escape=need_rev,\n        mode_tag=\"ANTI_FREEZE_RECOVERY\",\n        reason=\"Pedestrian-safe long-horizon bypass recovery from stall\",\n    )\n    return True\n",
+      "version": 94,
       "enabled": true,
-      "origin": "v12-long-horizon-stochastic",
+      "origin": "citynav-flank-clearance",
       "metrics_note": "",
       "params": {}
     }
@@ -424,6 +448,121 @@
         "OnlineDeadEndEscapeSkill"
       ],
       "note": "Indoor 240-task SR jumped 76.25% -> 89.17% (95.0% zero-col, SPL 75.28%); Outdoor 225-task SR jumped 75.56% -> 78.67%+ (park1 100%, park2 93.3%, 20260319120452 86.7%) with 100% pure sensors & zero GT."
+    },
+    {
+      "version": 90,
+      "origin": "social-clearance",
+      "skills_upgraded": [
+        "SmartSafeRecoverySkill",
+        "FrontObstacleCourtesySkill",
+        "FlankShoulderGuardSkill"
+      ],
+      "note": "Use physical observations and executed command feedback to resolve close encounters."
+    },
+    {
+      "version": 91,
+      "origin": "citynav-ground-and-recovery",
+      "skills_upgraded": [
+        "SmartSafeRecoverySkill",
+        "CrosswalkRuleSkill"
+      ],
+      "note": "Use physical depth to distinguish tinted ground from water and recover from sustained stalls."
+    },
+    {
+      "version": 92,
+      "origin": "citynav-crossing-clearance",
+      "skills_upgraded": [
+        "CrosswalkRuleSkill",
+        "SmartSafeRecoverySkill"
+      ],
+      "note": "Preserve curb holds, face an open gap under braking and reacquire the route after a sustained standstill."
+    },
+    {
+      "version": 94,
+      "origin": "citynav-flank-clearance",
+      "skills_upgraded": [
+        "SmartSafeRecoverySkill"
+      ],
+      "note": "Recheck clearance after a braked shoulder turn, then step away from the pedestrian in a measured free direction."
+    },
+    {
+      "version": 95,
+      "origin": "citynav-street-corners",
+      "skills_upgraded": [],
+      "note": "Infer turns between public sparse landmarks using the initial heading. Refresh the full route when an interior landmark changes."
+    },
+    {
+      "version": 96,
+      "origin": "citynav-curb-and-approach",
+      "skills_upgraded": [],
+      "note": "Fit curb drops from metric depth for arc selection and keep a corroborated near-side stop when a far-side sign appears."
+    },
+    {
+      "version": 97,
+      "origin": "citynav-passing-clearance",
+      "skills_upgraded": [
+        "FastCyclistEvadeSkill"
+      ],
+      "note": "Respect existing yield decisions and speed caps. Remember passing cyclists and a near pedestrian lost over the shoulder."
+    },
+    {
+      "version": 98,
+      "origin": "citynav-exit-and-signals",
+      "skills_upgraded": [],
+      "note": "Disambiguate adjoining legs after a stalled turn within the permitted route window. Reject red rims over pale sign faces while keeping lit lenses."
+    },
+    {
+      "version": 99,
+      "origin": "citynav-turn-and-yield",
+      "skills_upgraded": [],
+      "note": "Realign confirmed stop approaches after oblique turns. Preserve long, mildly oblique legs after the first landmark and correct heading before restarting into a bicycle stream."
+    },
+    {
+      "version": 100,
+      "origin": "citynav-corridor-consensus",
+      "skills_upgraded": [],
+      "note": "Retain oblique street legs when public map and landmark segments agree in position and direction. Keep the initial heading cue and leave waypoint-only guidance unchanged."
+    },
+    {
+      "version": 101,
+      "origin": "citynav-pedestrian-restart",
+      "skills_upgraded": [],
+      "note": "Recheck route clearance after turning under braking beside a pedestrian. Debounce transient openings without blocking in-place rotation or exits perpendicular to the route."
+    },
+    {
+      "version": 102,
+      "origin": "citynav-flank-reacquisition",
+      "skills_upgraded": [],
+      "note": "Allow one second braked yield turn for a newly tracked stationary pedestrian after a prolonged standstill. Preserve the same passing side and repeat the clearance checks."
+    },
+    {
+      "version": 103,
+      "origin": "citynav-pedestrian-passing",
+      "skills_upgraded": [
+        "StationaryCrowdGroupDetourSkill",
+        "WorkZoneAndWaterGuardSkill"
+      ],
+      "note": "Use the street tangent to pass paired pedestrians, yielding before a narrow gap between a walker and a barrier."
+    },
+    {
+      "version": 104,
+      "origin": "citynav-predictive-passages",
+      "skills_upgraded": [
+        "StationaryCrowdGroupDetourSkill",
+        "WorkZoneAndWaterGuardSkill",
+        "PredictivePassingSkill",
+        "BottleneckYieldSkill"
+      ],
+      "note": "Rank route-relative passages by predicted interpersonal separation and physical clearance. Replace object-specific waits with a shared bottleneck yield skill."
+    },
+    {
+      "version": 105,
+      "origin": "citynav-evidence-bounded-passing",
+      "skills_upgraded": [
+        "PredictivePassingSkill",
+        "BottleneckYieldSkill"
+      ],
+      "note": "Check depth under the full footprint before wide diversions. Limit shifts around moving people and lower the passage preference in the arc planner."
     }
   ]
 }

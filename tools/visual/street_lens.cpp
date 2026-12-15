@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace {
 constexpr float pi = 3.14159265f;
@@ -45,6 +48,22 @@ struct Tone {
     float chroma;
 };
 
+// The atmosphere, reflection, sky and glare buffers all use the depth grid.
+// Compute the shared four sample positions and weights only once per RGB pixel.
+struct Footprint {
+    int ix, iy, w, k;
+    float u, v;
+
+    Footprint(int width, int height, float x, float y)
+        : ix(std::clamp(int(x), 0, width - 2)), iy(std::clamp(int(y), 0, height - 2)),
+          w(width), k(iy * width + ix), u(sat(x - ix)), v(sat(y - iy)) {}
+
+    template <class T> T sample(const std::vector<T>& grid) const {
+        const auto* q = grid.data() + k;
+        return (q[0] * (1 - u) + q[1] * u) * (1 - v) + (q[w] * (1 - u) + q[w + 1] * u) * v;
+    }
+};
+
 struct View {
     const Pixel* pixels;
     const float* depth;
@@ -84,10 +103,9 @@ struct View {
     }
     // Joint upsampling at silhouettes. Use the full resolution camera to
     // distinguish foreground hair, leaves, etc. from the atmosphere behind.
-    void edge(Color pixel, float gx, float gy, float& fog, float& skyMask, const std::vector<float>& air,
-              const std::vector<float>& background) const {
-        int ix = std::clamp(int(gx), 0, dw - 2), iy = std::clamp(int(gy), 0, dh - 2);
-        int k = iy * dw + ix;
+    void edge(const Footprint& cell, Color pixel, float gx, float gy, float& fog, float& skyMask,
+              const std::vector<float>& air, const std::vector<float>& background) const {
+        int ix = cell.ix, iy = cell.iy, k = cell.k;
         auto delta = [&](int q) {
             return std::abs(air[k] - air[q]) + std::abs(background[k] - background[q]);
         };
@@ -181,15 +199,6 @@ float noise(float x, float y) {
            v * ((1 - u) * rand01(a + 673) + u * rand01(a + 674));
 }
 
-template <class T> T bilinear(const std::vector<T>& grid, int w, int h, float x, float y) {
-    x = std::clamp(x, 0.f, float(w - 1));
-    y = std::clamp(y, 0.f, float(h - 1));
-    int ix = std::min(int(x), w - 2), iy = std::min(int(y), h - 2);
-    float u = x - ix, v = y - iy;
-    const auto* q = grid.data() + iy * w + ix;
-    return (q[0] * (1 - u) + q[1] * u) * (1 - v) + (q[w] * (1 - u) + q[w + 1] * u) * v;
-}
-
 // Seeded world-space precipitation. Wrapping is relative to the eye only
 // at the outer boundary of the volume. No history or wall time is involved.
 void precipitation(const View& view, Pixel* out, uint32_t seed) {
@@ -241,7 +250,10 @@ extern "C" void citynav_render(const Pixel* src, const float* depth, const uint8
     std::vector<Color> bright(dw * dh), blur(dw * dh), glow(dw * dh);
     bool wetRoad = p.wet && !p.native;
     std::vector<Color> bounce(wetRoad ? dw * dh : 0), env(dw * dh);
-#pragma omp parallel num_threads(6)
+#ifdef _OPENMP
+    const int threads = std::min({12, omp_get_max_threads(), omp_get_num_procs()});
+#pragma omp parallel num_threads(threads)
+#endif
     {
 #pragma omp for schedule(static, 4)
         for (int j = 0; j < dh; j++)
@@ -254,11 +266,12 @@ extern "C" void citynav_render(const Pixel* src, const float* depth, const uint8
                 fog[k] = opacity[int(std::min(1600.f, d * 10))];
                 float u = ((i + .5f) / dw - .5f) * w / p.focal;
                 if (p.sp + v * p.cp > -.05f) env[k] = view.environment(u, v);
-                if (wetRoad || p.snow) {
+                float horizontal = (wetRoad || p.snow) ? view.horizontal(i, j, d) : 0.f;
+                if (horizontal > 0) {
                     float f = p.cp - v * p.sp;
                     float x = p.x + d * (p.fx * f - p.fz * u), z = p.z + d * (p.fz * f + p.fx * u);
                     float patch = noise(x * 1.5f, z * 1.5f) * .75f + noise(x * 8, z * 8) * .25f;
-                    ground[k] = view.horizontal(i, j, d) * (.36f + .64f * smooth((patch - .23f) * 2.4f));
+                    ground[k] = horizontal * (.36f + .64f * smooth((patch - .23f) * 2.4f));
                     if (wetRoad && ground[k] > .01f) {
                         float sx = (i + .5f) * w / dw, sy = (j + .5f) * h / dh;
                         bounce[k] = view.reflection(sx, sy, d, p.wet * ground[k]);
@@ -298,33 +311,34 @@ extern "C" void citynav_render(const Pixel* src, const float* depth, const uint8
                 float gx = (x + .5f) * dw / w - .5f, gy = (y + .5f) * dh / h - .5f;
                 Color c = src[k].read();
                 Color color = view.grade(c);
-                float haze = bilinear(fog, dw, dh, gx, gy);
-                float skyWeight = bilinear(backdrop, dw, dh, gx, gy);
-                view.edge(c, gx, gy, haze, skyWeight, fog, backdrop);
+                Footprint cell(dw, dh, gx, gy);
+                float haze = cell.sample(fog);
+                float skyWeight = cell.sample(backdrop);
+                view.edge(cell, c, gx, gy, haze, skyWeight, fog, backdrop);
                 // Keep the glare of lamps visible through the night air.
                 if (p.bloom > .2f) haze *= 1 - .74f * smooth((c.gray() - 110) / 100);
                 if (skyWeight > 0) {
                     float a = smooth((skyWeight - .32f) * 1.55f);
-                    color = mix(color, bilinear(env, dw, dh, gx, gy), a);
+                    color = mix(color, cell.sample(env), a);
                     haze *= 1 - a * (1 - (p.sunset ? .18f : .07f));
                 }
                 if (wetRoad || p.snow) {
-                    float flat = bilinear(ground, dw, dh, gx, gy);
+                    float flat = cell.sample(ground);
                     if (p.snow) {
                         float cover = flat * (.66f + .15f * sat(c.gray() / 145));
                         color = mix(color, Color{187, 202, 225} + c * .11f, cover);
                     } else if (flat > .01f) {
                         // Leave grass diffuse. Native roads already have ray-traced reflections.
                         float wet = sat(1 - (c.g - c.r - 2) * .061f);
-                        Color ray = bilinear(bounce, dw, dh, gx, gy) * .55f +
-                                    (bilinear(bounce, dw, dh, gx, gy - 1.25f) +
-                                     bilinear(bounce, dw, dh, gx, gy + 1.25f)) *
+                        Color ray = cell.sample(bounce) * .55f +
+                                    (Footprint(dw, dh, gx, gy - 1.25f).sample(bounce) +
+                                     Footprint(dw, dh, gx, gy + 1.25f).sample(bounce)) *
                                         .225f;
                         color = color * (1 - .27f * p.wet * flat * wet) + ray * (.56f * wet);
                     }
                 }
                 color = mix(color, p.air, haze);
-                Color glare = bilinear(glow, dw, dh, gx, gy);
+                Color glare = cell.sample(glow);
                 float mask = 1 - sat(color.gray() * .0037f);
                 color = color + glare * (mask * p.bloom);
                 float radius = sq((x + .5f) / w - .5f) + sq((y + .5f) / h - .5f);

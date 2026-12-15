@@ -11,7 +11,6 @@ import argparse
 import asyncio
 import base64
 from collections import deque
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -26,7 +25,6 @@ from uuid import uuid4
 from aiohttp import web
 import cv2
 import numpy as np
-from PIL import Image
 import requests
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -460,6 +458,7 @@ class LiveNavSession:
             "macro_waypoints": macro_wps,
             **({"district_map": self.env.district_map} if (self.step_idx == 0 and self.env is not None and self.env.district_map) else {}),
             "rendered": self.last_rgb_b64 is not None,
+            "presentation": self.info.get("presentation"),
             "running": self.running,
             "done": self.done,
             "step": self.step_idx,

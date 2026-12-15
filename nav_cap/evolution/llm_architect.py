@@ -31,6 +31,9 @@ Read-only getters:
                         agent_type ("PED"|"BIKE"|"VEH"|"STATIC_TEMP"), is_oncoming, is_crossing
   - groups = api.get_social_groups(radius_m=10.0)
     list of items with: cx, cz, vx, vz, radius, member_count, dist_m
+  - scan = api.get_passage_scan()  # None without a relevant, observable straight passage
+      scan.options, scan.straight, scan.closing, scan.previous_m (optional previous target)
+      Each candidate has offset_m (+left), shift_m, clearance_m, social_m, ground_cost, ground_seen and feasible.
   - goal = api.get_nav_goal()
     fields: dist_m, bearing_rad, remaining_route_m, checkpoints_remaining, mode
   - vlm = api.get_vlm_fact()  # None in code-only mode

@@ -104,6 +104,7 @@ class EgoState:
     reversal_count_recent: int = 0        # throttle or sharp-turn sign flips in last 5s
     net_progress_4s_m: float = 4.0        # net straight-line displacement over last 4s (m)
     revisit_heat: float = 0.0             # [0, 1] local revisit density within 0.85m over last 16s
+    obstacle_brake_s: float = 0.0         # time with forward requests vetoed over the last 2 s
 
 
 @dataclass(slots=True)
@@ -386,3 +387,8 @@ class WorldState:
     taboo_points: list[tuple[float, float, float]] = field(default_factory=list)
     diagnostics: dict[str, Any] = field(default_factory=dict)
     ground_risk: GroundRiskMap | None = None
+    # In ego coordinates nf*forward + nr*right = distance at the drop.
+    curb_edge_fr: tuple[float, float, float] | None = None
+    # Current optical-axis depth for confirming ground under proposed side steps.
+    passage_depth: np.ndarray | None = None
+    passage_fov_deg: float = 0.0

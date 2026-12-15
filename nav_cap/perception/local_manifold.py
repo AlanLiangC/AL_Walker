@@ -109,6 +109,49 @@ def build_corner_safe_manifold(route: np.ndarray, fillet_radius: float = 0.28, s
     return np.column_stack([arr[:, 0], arr[:, 1], tx, tz, lnx, lnz, s_vals, kappa]).astype(np.float32)
 
 
+def _street_corners(points: np.ndarray, yaw: float, corridor: np.ndarray | None = None) -> np.ndarray:
+    """Infer missing elbows on a sparse rectilinear street grid.
+
+    Use the initial heading once. After a landmark, approach the next
+    block transversely before following the long side of the block.
+    Keep oblique routes unchanged when there is no grid evidence.
+    """
+    if len(points) < 2:
+        return points
+    heading = (math.sin(yaw), -math.cos(yaw))
+    axis = int(abs(heading[1]) > abs(heading[0]))
+    if abs(heading[1 - axis]) > .20:
+        return points
+    result = [points[0]]
+    for i, (a, b) in enumerate(zip(points, points[1:])):
+        delta = b - a
+        length = np.abs(delta)
+        main = int(length[1] > length[0])
+        first = axis if i == 0 else 1 - axis
+        # A diagonal street can be a genuine single leg. After the
+        # initial heading cue, retain it when the public corridor and
+        # landmark path agree on both endpoints and travel direction.
+        if i and corridor is not None and len(corridor) == len(points):
+            c, d = corridor[i:i + 2]
+            if (max(math.dist(a, c), math.dist(b, d)) < 3.5
+                    and float(delta @ (d - c)) > .96 * math.dist(a, b) * math.dist(c, d)):
+                axis = main
+                result.append(b)
+                continue
+        # Only infer a full block, never bend a nearly straight sidewalk.
+        if (min(length) >= 3.5 and max(length) >= 9.
+                and (i > 0 or delta[first] * heading[first] > 0)
+                and (first != main or length[1 - main] > .28 * length[main])):
+            elbow = a.copy()
+            elbow[first] = b[first]
+            result.append(elbow)
+            axis = 1 - first
+        else:
+            axis = main
+        result.append(b)
+    return np.asarray(result, dtype=np.float32)
+
+
 class LocalManifoldSkill:
     """Maintains active route manifold + rolling ego-centered LiDAR EDT-SDF."""
 
@@ -126,7 +169,9 @@ class LocalManifoldSkill:
         self.reset()
 
     def reset(self) -> None:
-        self._route_sig: tuple[int, float, float] | None = None
+        self._route_sig: tuple[bytes, bytes] | None = None
+        self._sparse_key: tuple[bytes, bytes] | None = None
+        self._street_route: np.ndarray | None = None
         self._manifold: np.ndarray | None = None
         self._raw_route: np.ndarray = np.zeros((0, 2), dtype=np.float32)
         self._active_wp_idx: int = 1
@@ -134,6 +179,8 @@ class LocalManifoldSkill:
         self._macro_wp_idx: int = 1
         self._cp_s: list[float] = []
         self._last_s_idx: int = 0
+        self._exit_floor = 0.
+        self._exit_until = -1.
         # World-aligned rolling occupancy log-odds / persistence grid
         self._occ_grid = np.zeros((self.grid_n, self.grid_n), dtype=np.float32)
         self._origin_ix = 0
@@ -148,13 +195,15 @@ class LocalManifoldSkill:
         self._taboo_anchors: list[list[float]] = []
 
     def _ensure_manifold(self, route: np.ndarray, checkpoints: np.ndarray) -> np.ndarray:
-        sig = (len(route), float(route[0, 0]), float(route[-1, 1])) if len(route) else (0, 0.0, 0.0)
+        sig = (route.tobytes(), checkpoints.tobytes())
         if self._manifold is None or self._route_sig != sig:
             self._manifold = build_corner_safe_manifold(route, fillet_radius=0.14, step_m=0.25)
             self._raw_route = np.asarray(route, dtype=np.float32).reshape(-1, 2)
             self._active_wp_idx = min(1, max(0, len(self._raw_route) - 1))
             self._route_sig = sig
             self._last_s_idx = 0
+            self._exit_floor = 0.
+            self._exit_until = -1.
             self._cp_s = []
             for cp in checkpoints:
                 d2 = (self._manifold[:, 0] - cp[0]) ** 2 + (self._manifold[:, 1] - cp[1]) ** 2
@@ -488,11 +537,42 @@ class LocalManifoldSkill:
             return True, float(np.min(near[edges]))
         return False, 99.0
 
+    @staticmethod
+    def _corner_exit(ego: EgoState, samples: np.ndarray, idx: int, candidates: np.ndarray) -> int:
+        """Resolve an ambiguous projection onto the two legs of a right turn."""
+        forward = np.array([math.sin(ego.yaw), -math.cos(ego.yaw)])
+        if abs(float(samples[idx, 2:4] @ forward)) > .45:
+            return idx
+        along = samples[candidates, 6] - samples[idx, 6]
+        nearby = candidates[(along > .5) & (along < 3.5)]
+        if not len(nearby):
+            return idx
+        tangent = samples[nearby, 2:4]
+        delta = samples[nearby, :2] - [ego.x, ego.z]
+        # A point ahead along the exit would cut a corner. Require the
+        # robot to have reached the new leg, with its projection in range.
+        offset = np.sum(tangent * delta, axis=1)
+        aligned = ((tangent @ forward > .96) & (np.abs(offset) < .17)
+                   & (np.sum(delta ** 2, axis=1) < 1.85 ** 2))
+        if not aligned.any():
+            return idx
+        return int(nearby[aligned][np.argmin(np.abs(offset[aligned]))])
+
     def update(self, ego: EgoState, obs: RawSensorBundle) -> tuple[RoadGeometry, NavGoal, np.ndarray]:
         route = obs.route
+        corridor = None
         if self.prefer_public_landmark_route and obs.guidance_level == "coarse" and len(obs.macro_waypoints) >= 2:
             # Published landmarks anchor the coarse map ribbon to the sidewalk.
+            corridor = obs.route
             route = obs.macro_waypoints
+        sparse = (obs.guidance_level in ("waypoint-only", "coarse") and len(route) >= 2
+                  and not obs.online_astar_active and not obs.scene_is_indoor)
+        if sparse:
+            key = (route.tobytes(), corridor.tobytes() if corridor is not None else b"")
+            if self._sparse_key != key:
+                self._sparse_key = key
+                self._street_route = _street_corners(route, ego.yaw, corridor)
+            route = self._street_route
         manifold = self._ensure_manifold(route, obs.checkpoints)
         self._update_sdf(ego, obs)
 
@@ -511,6 +591,8 @@ class LocalManifoldSkill:
         prev_s = float(s_col[self._last_s_idx]) if self._last_s_idx < len(s_col) else leg_lo
         win_lo = max(leg_lo, prev_s - 3.0)
         win_hi = min(leg_hi, prev_s + 10.0)
+        if sparse and obs.sim_time < self._exit_until:
+            win_lo = max(win_lo, min(self._exit_floor, win_hi))
         leg_mask = (s_col >= win_lo) & (s_col <= win_hi)
         cand_idx = np.nonzero(leg_mask)[0]
         if len(cand_idx) == 0:
@@ -532,6 +614,16 @@ class LocalManifoldSkill:
                 fdx = ego.x - manifold[full_idx, 0]
                 fdz = ego.z - manifold[full_idx, 1]
                 best_idx = int(full_idx[int(np.argmin(fdx * fdx + fdz * fdz))])
+        # At a wide corner a robot on the outgoing sidewalk can still be
+        # closer to the incoming segment. Use heading to break this tie
+        # only after a standstill. Keep the original checkpoint window.
+        if (sparse and ego.stuck_duration_s >= 3. and ego.net_progress_4s_m < .15
+                and abs(ego.speed) < .08 and obs.sim_time >= self._exit_until):
+            exit_idx = self._corner_exit(ego, manifold, best_idx, cand_idx)
+            if exit_idx != best_idx:
+                best_idx = exit_idx
+                self._exit_floor = float(s_col[best_idx]) - .12
+                self._exit_until = obs.sim_time + 4.
         self._last_s_idx = best_idx
 
         sp = manifold[best_idx]
@@ -607,7 +699,7 @@ class LocalManifoldSkill:
             seg_rem = math.hypot(seg_end_x - ego.x, seg_end_z - ego.z)
 
         # Track legal macro corner waypoints (used by Track A/B fair Point-Goal & CoaP U-corridor!)
-        obs_macro = getattr(obs, "macro_waypoints", None)
+        obs_macro = route if sparse else getattr(obs, "macro_waypoints", None)
         if obs_macro is None or len(obs_macro) < 2:
             obs_macro = route
         obs_macro = np.asarray(obs_macro, dtype=np.float32).reshape(-1, 2)

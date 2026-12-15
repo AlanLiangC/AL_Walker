@@ -12,6 +12,7 @@ Key principles:
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 from typing import Any
 
@@ -28,6 +29,17 @@ _BASE_CURVATURES = np.array(
     ],
     dtype=np.float64,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _YieldTurn:
+    x: float
+    z: float
+    yaw: float
+    side: float
+    track_id: int
+    until: float
+    retried: bool = False
 
 
 class SmoothTrajectoryLatticePlanner:
@@ -58,6 +70,10 @@ class SmoothTrajectoryLatticePlanner:
         self._last_escape_end_t = -99.0
         self._last_escape_s = -99.0
         self._last_agent_near_t = -99.0
+        self._last_bike_t = -99.0
+        self._bike_rejoin_until = -1.0
+        self._passing_side = 0.
+        self._passing_until = -1.
         # Temporally committed legal-set stochastic state (human-like variability without jitter!)
         self._commit_kappa_target: float | None = None
         self._commit_until: float = -1.0
@@ -68,6 +84,9 @@ class SmoothTrajectoryLatticePlanner:
         self._pivot_latch_until: float = -1.0
         self._route_realign_sign = 0.0
         self._route_rejoin_until = -1.0
+        self._social_pivot: tuple[float, float, float, float] | None = None
+        self._yield_pivot: _YieldTurn | None = None
+        self._gap_pivot: tuple[float, float, float, float] | None = None
         self._last_best_arc: list[tuple[float, float]] = []
         self._last_candidate_arcs: list[tuple[bool, bool, list[tuple[float, float]]]] = []
 
@@ -310,6 +329,82 @@ class SmoothTrajectoryLatticePlanner:
             return 9.0
         return float(np.min(obs_fr[in_tube, 0] - obs_pad[in_tube]))
 
+    def _yield_turn(self, world: WorldState, params: FieldParams) -> float | None:
+        """Face away from a blocked shoulder under braking, then hand back to the lattice."""
+        ego, road, tl = world.ego, world.road, world.traffic
+        pivot = self._yield_pivot
+        if pivot and math.hypot(ego.x - pivot.x, ego.z - pivot.z) > .65:
+            self._yield_pivot = pivot = None
+        requested = params.mode_tag == "FLANK_YIELD_TURN" and params.yield_wait
+        if not requested and (not pivot or world.sim_time >= pivot.until):
+            return None
+        # A turn can temporarily change the apparent speed and category of
+        # a stationary person. Keep the original target through a skill change
+        # only with the same, continuously observed track and an open side.
+        if (params.full_stop_hold or params.stop_line_active or not world.raw_lidar_valid
+                or world.diagnostics.get("water_hazard_ahead") or abs(ego.speed) > .08
+                or tl.incoming_cross_traffic or tl.crosswalk_detected
+                or not (tl.state in ("NONE", "GREEN")
+                        or (tl.state == "STOP_SIGN" and tl.dist_to_stop_line_m > 5.))):
+            return 0. if requested else None
+        close = [a for a in world.agents if a.dist_m <= 2.2 and a.agent_type in ("PED", "BIKE", "VEH")]
+        if len(close) != 1 or not close[0].visual_confirmed:
+            return 0. if requested else None
+        a = close[0]
+        side = pivot.side if pivot else math.copysign(1., params.lateral_bias)
+        gap = road.long_clear_left_m if side > 0 else road.long_clear_right_m
+        if (a.agent_type not in ("PED", "BIKE") or a.rel_left * side >= 0
+                or gap < 2.5 or road.veh_lane_side * side > 0):
+            return 0. if requested else None
+        # A second pedestrian can arrive during the first stationary
+        # turn. Permit one fresh request after a cooldown, on the same
+        # open side, without extending a pivot on a stale observation.
+        retry = (pivot is not None and requested and not pivot.retried
+                 and world.sim_time >= pivot.until + 4. and ego.stuck_duration_s >= 12.
+                 and pivot.track_id != a.track_id and a.agent_type == "PED"
+                 and a.speed < .12 and a.surface_dist_m < .30
+                 and params.lateral_bias * pivot.side > 0.)
+        if not pivot or retry:
+            # The goal is a diverging heading, independent of the bearing
+            # at which the standstill was detected.
+            delta = min(1.4, max(.32, math.atan2(a.rel_forward, abs(a.rel_left)) + .48))
+            self._yield_pivot = pivot = _YieldTurn(
+                ego.x, ego.z, ego.yaw - side * delta, side, a.track_id, world.sim_time + 2., retry)
+        if (world.sim_time >= pivot.until or pivot.track_id != a.track_id
+                or (not requested and (a.agent_type != "PED" or a.speed > .32))):
+            return 0. if requested else None
+        error = math.atan2(math.sin(pivot.yaw - ego.yaw), math.cos(pivot.yaw - ego.yaw))
+        if error * side >= -.04 or a.rel_forward < -.12:
+            return 0. if requested else None
+        limit = .64 if a.agent_type == "PED" else .34
+        return float(np.clip(1.6 * error, -limit, limit))
+
+    def _cyclist_clearance(self, world: WorldState, params: FieldParams) -> float:
+        """Keep to the open side for a few seconds after an oncoming rider."""
+        r, ego = world.road, world.ego
+        if (not world.raw_lidar_valid or r.next_turn_dist_m < 4. or abs(r.heading_err_rad) > .85
+                or params.stop_line_active or world.traffic.crosswalk_detected
+                or world.traffic.state not in ("NONE", "GREEN") or world.traffic.incoming_cross_traffic
+                or world.diagnostics.get("water_hazard_ahead")):
+            self._passing_until = -1.
+            return 0.
+        for a in world.agents:
+            if (a.agent_type != "BIKE" or not a.visual_confirmed or not .3 < a.rel_forward < 3.5
+                    or a.vx * r.tangent_x + a.vz * r.tangent_z > -.6):
+                continue
+            lateral = (a.x - ego.x) * r.left_nx + (a.z - ego.z) * r.left_nz
+            if .38 < abs(lateral) < 1.6:
+                self._passing_side = -math.copysign(1., lateral)
+                self._passing_until = world.sim_time + 4.
+                break
+        side = self._passing_side
+        clearance = r.left_clear_m if side > 0 else r.right_clear_m
+        if (world.sim_time >= self._passing_until or clearance < 1.6 or r.veh_lane_side * side > 0
+                or r.center_offset_m * side >= .68
+                or any(a.rel_left * side > 0 and a.dist_m < 2.2 for a in world.agents)):
+            return 0.
+        return side
+
     def compute_action(
         self,
         world: WorldState,
@@ -323,6 +418,17 @@ class SmoothTrajectoryLatticePlanner:
         # Track recent nearby humans so we NEVER reverse blindly into the 120-deg rear LiDAR blind spot!
         if any(a.agent_type in ("PED", "BIKE") and a.dist_m < 4.5 for a in world.agents):
             self._last_agent_near_t = world.sim_time
+        if any(a.agent_type == "BIKE" and a.visual_confirmed and a.dist_m < 3.6 for a in world.agents):
+            self._last_bike_t = world.sim_time
+
+        passing_side = self._cyclist_clearance(world, params)
+        turn = self._yield_turn(world, params)
+        if turn is not None:
+            self._prev_v_cmd = self._prev_kappa = 0.0
+            self._prev_turn_cmd = turn
+            self._last_best_arc = [(ego.x, ego.z)]
+            self._last_candidate_arcs = []
+            return ActionCommand(throttle=0., turn=turn, brake=True), self._last_best_arc
 
         # 1. Explicit traffic/yield hold (crisp smooth ramp down to stop cleanly before pedestrians/lines)
         if params.full_stop_hold or params.yield_wait or params.v_max < 0.04:
@@ -333,6 +439,82 @@ class SmoothTrajectoryLatticePlanner:
             self._prev_turn_cmd *= 0.6
             thr = 0.0 if stop_now else float(np.clip(self._prev_v_cmd / max(0.65, ego.robot_max_speed), 0.0, 1.0))
             return ActionCommand(throttle=thr, turn=self._prev_turn_cmd, brake=stop_now), self._last_best_arc
+
+        # After yielding, a clear view can point across the bike stream.
+        # Reacquire the straight sidewalk under braking before accelerating.
+        heading = world.road.heading_err_rad
+        # Even a modest yaw error toward a stream of riders consumes
+        # the lateral buffer before the next rider reaches the robot.
+        turning_into_stream = world.sim_time < self._passing_until and self._passing_side * heading < -.35
+        if (world.sim_time - self._last_bike_t <= 3.0 and (abs(heading) > 1.25 or turning_into_stream)
+                and world.road.next_turn_dist_m > 4.0 and abs(world.road.center_offset_m) < 1.2
+                and abs(ego.speed) < .45 and not any(a.dist_m < 2.2 for a in world.agents)):
+            self._bike_rejoin_until = world.sim_time + 1.6
+            self._last_bike_t = -99.0
+        if world.sim_time < self._bike_rejoin_until:
+            aligned = abs(heading) <= (.16 if world.sim_time < self._passing_until else .40)
+            if (aligned or not world.raw_lidar_valid or world.traffic.crosswalk_detected
+                    or params.stop_line_active or world.traffic.state not in ("NONE", "GREEN")
+                    or world.traffic.incoming_cross_traffic or world.diagnostics.get("water_hazard_ahead")
+                    or any(a.dist_m < 2.2 for a in world.agents)):
+                self._bike_rejoin_until = -1.0
+            else:
+                self._escape_phase = "NONE"
+                self._escape_timer = self._prev_v_cmd = self._prev_kappa = 0.0
+                self._prev_turn_cmd = float(np.clip(heading * .85, -.55, .55))
+                self._last_best_arc = [(ego.x, ego.z)]
+                self._last_candidate_arcs = []
+                return ActionCommand(0., self._prev_turn_cmd, True), self._last_best_arc
+
+        # Reorient once at this position. Never translate, reverse or keep
+        # spinning if the same flank remains blocked after the turn.
+        if self._social_pivot is not None:
+            x, z, _, _ = self._social_pivot
+            if math.hypot(ego.x - x, ego.z - z) > 0.65:
+                self._social_pivot = None
+        if params.mode_tag == "SOCIAL_REORIENT" and world.raw_lidar_valid:
+            if self._social_pivot is None:
+                target = ego.yaw - math.copysign(0.76, params.lateral_bias)
+                self._social_pivot = ego.x, ego.z, target, world.sim_time + 1.4
+            _, _, target, until = self._social_pivot
+            error = math.atan2(math.sin(target - ego.yaw), math.cos(target - ego.yaw))
+            if world.sim_time < until and abs(error) > 0.04 and error * params.lateral_bias < 0:
+                self._prev_turn_cmd = float(np.clip(error, -0.36, 0.36))
+                self._prev_v_cmd = 0.0
+                self._last_best_arc = [(ego.x, ego.z)]
+                self._last_candidate_arcs = []
+                return ActionCommand(throttle=0.0, turn=self._prev_turn_cmd, brake=True), self._last_best_arc
+
+        # A forward arc cannot negotiate a blind corner at a standstill.
+        # Face the observed opening once, then recompute the arc from fresh
+        # LiDAR. Re-evaluate traffic and nearby people before every turn.
+        if self._gap_pivot is not None:
+            x, z, _, _ = self._gap_pivot
+            if math.hypot(ego.x - x, ego.z - z) > .70:
+                self._gap_pivot = None
+        continuing = (self._gap_pivot is not None and world.sim_time < self._gap_pivot[3]
+                      and abs(ego.speed) < .06 and world.road.best_gap_depth_m > 2.8
+                      and world.road.best_gap_width_m > 2 * ego.robot_radius + .55
+                      and world.road.veh_lane_side * world.road.best_gap_left_rad <= 0)
+        if ((params.mode_tag == "GAP_REJOIN" or continuing) and world.raw_lidar_valid
+                and not world.diagnostics.get("water_hazard_ahead")
+                and world.sim_time - self._last_agent_near_t > 1.2
+                and not any(a.dist_m < 3.6 for a in world.agents)
+                and not world.traffic.crosswalk_detected and not world.traffic.incoming_cross_traffic
+                and (world.traffic.state in ("NONE", "GREEN") or
+                     (world.traffic.state == "STOP_SIGN" and world.traffic.dist_to_stop_line_m > 5.0))):
+            gap = world.road.best_gap_left_rad
+            if self._gap_pivot is None and .30 < abs(gap) < 1.40:
+                self._gap_pivot = ego.x, ego.z, ego.yaw - gap, world.sim_time + 1.55
+            if self._gap_pivot is not None:
+                _, _, target, deadline = self._gap_pivot
+                error = math.atan2(math.sin(target - ego.yaw), math.cos(target - ego.yaw))
+                if world.sim_time < deadline and abs(error) > .10 and gap * error < 0:
+                    self._prev_turn_cmd = float(np.clip(error, -.44, .44))
+                    self._prev_v_cmd = self._prev_kappa = 0.0
+                    self._last_best_arc = [(ego.x, ego.z)]
+                    self._last_candidate_arcs = []
+                    return ActionCommand(throttle=0., turn=self._prev_turn_cmd, brake=True), self._last_best_arc
 
         # 2. Extract fused 2D LiDAR + 3D Depth + Dynamic obstacles once for both unstuck & lattice
         obs_fr_all, obs_pad_all = self._extract_local_obstacles(world)
@@ -688,6 +870,11 @@ class SmoothTrajectoryLatticePlanner:
         # Long-horizon arc scaling (2.4m..4.3m) + 2-stage rolling-SDF lookahead (+1.6m & +3.2m beyond arc end!)
         eff_horizon_max = float(np.clip(self.horizon_m * horizon_scale, 2.2, 4.3))
         horizon = min(eff_horizon_max, max(0.95, seg_dist + 0.35))
+        if (params.mode_tag in ("GAP_REJOIN", "FLANK_SEPARATE") and world.raw_lidar_valid
+                and not world.diagnostics.get("water_hazard_ahead")):
+            # A long fixed-curvature arc can hit a wall after a bend even
+            # when the next metre is clear. Recheck the short arc each tick.
+            horizon = min(horizon, 1.25)
         n_pts = self.n_samples
         track_n = max(3, int(round(n_pts * min(1.0, 1.55 / max(horizon, 0.5)))))
         mid_idx = min(3, n_pts - 1)
@@ -733,11 +920,6 @@ class SmoothTrajectoryLatticePlanner:
             pp_min_d = 6.0
         route_clear = (pp_min_d >= comfort_clear) and (self._escape_timer <= 0.0)
 
-        best_cost = float("inf")
-        best_idx = 0
-        best_clear = 5.0
-        best_feasible = False
-        best_moving_away = False
         arc_records: list[dict[str, Any]] = []
 
         # Hard Traversable Corridor Constraint:
@@ -861,6 +1043,24 @@ class SmoothTrajectoryLatticePlanner:
 
             wx = ego.x + fx * af + rx * ar
             wz = ego.z + fz * af + rz * ar
+            if world.curb_edge_fr is not None and not at_final_goal:
+                # A curb below the horizontal scan can look like open space.
+                # Rank safe arcs by clearance over just the observed horizon.
+                nf, nr, distance = world.curb_edge_fr
+                curb_margin = distance - (nf * af[:track_n] + nr * ar[:track_n])
+                cost += 70.0 * float(np.mean(np.maximum(0., r_ego + .30 - curb_margin) ** 2))
+            if params.mode_tag == "PREDICTIVE_PASS" and not at_final_goal and not in_bypass:
+                # Rank arcs by the requested passage without relaxing any hard constraint.
+                r = world.road
+                lateral = r.center_offset_m + (wx - ego.x) * r.left_nx + (wz - ego.z) * r.left_nz
+                last = min(n_pts - 1, round(2.4 * n_pts / horizon) - 1)
+                cost += 2.0 * (float(lateral[last]) - params.lateral_bias) ** 2
+            if passing_side and not at_final_goal:
+                # Do not steer back into a stream of bicycles between riders.
+                # Clearance and feasibility are still checked on every arc.
+                r = world.road
+                lateral = r.center_offset_m + (wx - ego.x) * r.left_nx + (wz - ego.z) * r.left_nz
+                cost += 32. * float(np.mean(np.maximum(0., .58 - passing_side * lateral[:track_n]) ** 2))
             if ground_risk is not None:
                 # A material edge can be clear in LiDAR. Score the arc and
                 # its immediate continuation against the observed ground.
@@ -920,16 +1120,12 @@ class SmoothTrajectoryLatticePlanner:
                     "pts": arc_pts,
                 }
             )
-            if cost < best_cost:
-                best_cost = cost
-                best_idx = ci
-                best_clear = min_d
-                best_feasible = feasible
-                best_moving_away = moving_away
 
-        # Strict Legal-Set Temporally Committed Stochastic Selection:
-        # "Illegal actions are strictly enumerated & forbidden (P=0); legal actions are many & freely sampled!"
+        # Constraints take precedence over the soft cost even when there is
+        # only one feasible arc or exploration is disabled. With no feasible
+        # arc, the braking and recovery logic still needs the least-cost one.
         legal_indices = [i for i, rec in enumerate(arc_records) if rec["feasible"]]
+        best_idx = min(legal_indices or range(len(arc_records)), key=lambda i: arc_records[i]["cost"])
         if exp_temp > 0.01 and len(legal_indices) >= 2 and not at_final_goal:
             min_legal_c = min(arc_records[i]["cost"] for i in legal_indices)
             # Check whether our currently committed legal curvature is still feasible & competitive
@@ -961,15 +1157,14 @@ class SmoothTrajectoryLatticePlanner:
                     self._commit_kappa_target = float(arc_records[picked_idx]["kappa"])
                     self._commit_until = world.sim_time + commit_s
                     best_idx = picked_idx
-                    chosen = arc_records[best_idx]
-                    best_clear = chosen["min_d"]
-                    best_feasible = chosen["feasible"]
-                    best_moving_away = chosen["moving_away"]
                 else:
                     self._commit_kappa_target = float(arc_records[best_idx]["kappa"])
                     self._commit_until = world.sim_time + commit_s * 0.6
 
         chosen = arc_records[best_idx]
+        best_clear = chosen["min_d"]
+        best_feasible = chosen["feasible"]
+        best_moving_away = chosen["moving_away"]
         best_kappa = chosen["kappa"]
         self._last_best_arc = chosen["pts"]
 

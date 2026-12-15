@@ -103,3 +103,51 @@ class LocalSurfaceSkill:
         if self._costs is not None:
             road.surface_hazard_ahead, road.surface_left_cost, road.surface_center_cost, road.surface_right_cost = self._costs
         return self._map
+
+
+def fit_curb(depth: np.ndarray | None, fov_deg: float) -> tuple[float, float, float] | None:
+    """Return a curb normal and offset in body (forward, right) coordinates.
+
+    Look for a longitudinal drop to the roadway. Fit the edge of the higher
+    surface, not the more distant intersection of the ray with the road.
+    """
+    if depth is None or depth.ndim != 2 or min(depth.shape) < 32:
+        return None
+    h, w = depth.shape
+    focal = .5 * w / math.tan(math.radians(fov_deg) * .5)
+    rows = np.arange(int(.61 * h), h - 1)
+    z = depth[rows]
+    height = z * ((rows[:, None] + .5 - h / 2) / focal)
+    # A step down is coherent across rows. Reject vertical facades,
+    # slopes, missing pixels and isolated depth discontinuities.
+    low, high = height[:, :-4], height[:, 4:]
+    drop = high - low
+    valid = ((np.abs(drop) > .068) & (np.abs(drop) < .215)
+             & (np.minimum(low, high) > .56) & (np.minimum(low, high) < .735)
+             & (np.maximum(low, high) > .73))
+    y, u = np.nonzero(valid)
+    if len(y) < 12:
+        return None
+    side = 1 if np.count_nonzero(drop[y, u] > 0) > len(y) / 2 else -1
+    keep = drop[y, u] * side > 0
+    y, u = y[keep], u[keep] + (4 if side < 0 else 0)
+    if len(np.unique(y)) < 8:
+        return None
+    f = z[y, u]
+    right = (u + 2 * side + .5 - w / 2) * f / focal
+    forward = f + .25
+    # Robust two-pass fit, discarding outliers at poles or parked cars.
+    for _ in range(2):
+        if len(forward) < 12 or np.ptp(forward) < .75:
+            return None
+        df = forward - forward.mean()
+        slope = float(df @ (right - right.mean()) / (df @ df))
+        offset = float(np.median(right - slope * forward))
+        ok = np.abs(right - slope * forward - offset) < .085
+        if ok.mean() < .65:
+            return None
+        forward, right = forward[ok], right[ok]
+    if abs(slope) > .75 or not .08 < side * offset < 2.6:
+        return None
+    scale = side / math.hypot(1., slope)
+    return -slope * scale, scale, offset * scale

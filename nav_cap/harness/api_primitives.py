@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from nav_cap.perception.passage import PassageScan, scan_passages
 from nav_cap.types import (
     EgoState,
     FieldParams,
@@ -20,7 +21,10 @@ from nav_cap.types import (
 class SkillApiContext:
     """Sandboxed API surface exposed to every seed and evolved Python skill."""
 
-    def __init__(self, world: WorldState, base_params: FieldParams) -> None:
+    def __init__(self, world: WorldState, base_params: FieldParams, *, previous_pass_m: float | None = None) -> None:
+        self._previous_pass_m = previous_pass_m
+        self._passage_scan: PassageScan | None = None
+        self._scanned = False
         self._world = world
         self._params = FieldParams(
             v_max=base_params.v_max,
@@ -80,6 +84,13 @@ class SkillApiContext:
                 continue
             out.append(d)
         return out
+
+    def get_passage_scan(self) -> PassageScan | None:
+        """Share one immutable projection per observation across all passing skills."""
+        if not self._scanned:
+            self._passage_scan = scan_passages(self._world, self._previous_pass_m)
+            self._scanned = True
+        return self._passage_scan
 
     def get_nav_goal(self) -> NavGoal:
         return self._world.goal

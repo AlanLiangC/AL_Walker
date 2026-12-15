@@ -7,7 +7,6 @@ from contextlib import ExitStack, redirect_stdout
 from dataclasses import asdict
 import json
 import math
-import os
 from pathlib import Path
 import sys
 import time
@@ -469,6 +468,7 @@ class Episode:
                 **({"district_map": self.env.district_map} if (self.steps == 0 and getattr(self.env, "district_map", None)) else {}),
                 "fps": 1000 / max(1.0, frame_ms) if self.steps else 0.0, "frame_ms": frame_ms,
                 "rendered": obs.rgb is not None, "rgb_b64": _encode_rgb_b64(obs.rgb, max_w=640) if preview else None,
+                "presentation": self.info.get("presentation"),
                 "depth_b64": _encode_depth_b64(obs.depth) if preview and self.show_depth else None,
                 "camera": {"fov": obs.rgb_fov_deg, "pitch": pitch, "height": 0.66, "forward": 0.25,
                            "aspect": obs.rgb.shape[1] / obs.rgb.shape[0] if obs.rgb is not None else 16 / 9},

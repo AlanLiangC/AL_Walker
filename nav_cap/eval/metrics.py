@@ -54,6 +54,7 @@ class EpisodeResult:
     fallback_rate_pct: float = 0.0
     active_skill_histogram: dict[str, int] = field(default_factory=dict)
     failure_slice: list[dict[str, Any]] = field(default_factory=list)
+    presentation: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

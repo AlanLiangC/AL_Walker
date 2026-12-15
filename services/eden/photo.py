@@ -32,12 +32,20 @@ class PhotoRenderer:
         self.timeout = {"cycles": 120, "rtx": 300, "unreal": 900,"carla":900}[backend]
         self.catalog = catalog
         self.presentation_looks = ()
+        self.default_presentation = None
         if catalog and backend in ('unreal', 'carla') and shutil.which('c++') and find_spec('cv2'):
             from tools.visual.city_skies import SKY_HDRIS
             skies = Path(style).parent / 'street-kit/skies'
             looks = catalog.get('presentationLooks', catalog['looks'])
             if all(name in SKY_HDRIS and (skies / SKY_HDRIS[name]).is_file() for name in looks):
                 self.presentation_looks = looks
+        if backend in ('unreal', 'carla'):
+            default = 'cinematic' if self.presentation_looks else 'standard'
+            self.default_presentation = os.environ.get('CITYNAV_PRESENTATION', default)
+            if self.default_presentation not in ('standard', 'cinematic'):
+                raise ValueError('CITYNAV_PRESENTATION must be standard or cinematic')
+            if self.default_presentation == 'cinematic' and not self.presentation_looks:
+                raise RuntimeError(f'{backend} cinematic lighting requires the street-kit skies, c++ and cv2')
         self.actor_keys = frozenset(catalog["actorKeys"] if catalog else self.scene.get("actors", ()))
         self.weather = self.style.get("weather", "day")
         self.instances = {actor["id"]: actor["mesh"] for actor in self.scene.get("instances", [])}
@@ -66,7 +74,8 @@ class PhotoRenderer:
         methods = [{"id": method, "label": label, "timeout": self.timeout, "available": True}
                    for method, label in options[self.backend]]
         if self.backend in ("unreal","carla"):
-            methods[0].update(formats=["png", "jpeg"], continuous=True, targetFps=30)
+            methods[0].update(formats=["png", "jpeg"], continuous=True, targetFps=30,
+                              defaultPresentation=self.default_presentation)
             if self.presentation_looks:
                 methods[0]["presentationLooks"] = self.presentation_looks
         if self.generative:
@@ -76,7 +85,8 @@ class PhotoRenderer:
     def valid_context(self, state):
         if self.catalog:
             look = state.get("look")
-            looks = self.presentation_looks if state.get("presentation") else self.catalog["looks"]
+            cinematic = state.get("presentation", self.default_presentation) == "cinematic"
+            looks = self.presentation_looks if cinematic else self.catalog["looks"]
             return (
                 isinstance(state["scene"], str) and self.catalog["episodes"].get(state["episodeId"]) == state["scene"]
                 and type(state["seed"]) is int and 0 <= state["seed"] <= 0xFFFFFFFF
@@ -93,13 +103,15 @@ class PhotoRenderer:
 
     def valid(self, state):
         try:
+            if "presentation" in state:
+                if self.default_presentation is None or state["presentation"] not in ("standard", "cinematic"):
+                    return False
+                if state["presentation"] == "cinematic" and not self.presentation_looks:
+                    return False
             camera = state["camera"]
             eye, target = camera["eye"], camera["target"]
             return (
                 self.valid_context(state)
-                and ("presentation" not in state or (
-                    state["presentation"] == "cinematic" and bool(self.presentation_looks)
-                    and not state.get("nativeSensors")))
                 and state.get("imageFormat", "png") in (("png", "jpeg") if self.backend in ("unreal","carla") else ("png",))
                 and type(state.get("nativeSensors",False)) is bool
                 and ("renderTime" not in state or finite(state["renderTime"])
@@ -178,6 +190,9 @@ class PhotoRenderer:
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
             raise web.HTTPBadRequest(reason="invalid or unsupported CityNav render state")
+        # Apply the same lighting to direct evaluation, Studio and RGB-only clients.
+        if self.default_presentation is not None and "presentation" not in state:
+            state = {**state, "presentation": self.default_presentation}
         enhanced = not self.stream_png and method != "cycles"
         if enhanced and not self.generative.available(method):
             raise web.HTTPServiceUnavailable(reason="local renderer weights or runtime are missing")
@@ -237,9 +252,16 @@ class PhotoRenderer:
                         req.app.logger.error("%s renderer failed: %s", method, error)
                         raise web.HTTPServiceUnavailable(reason=f"{method} renderer failed")
         content_type = result.get("contentType", "image/png")
+        if self.default_presentation and state.get("nativeSensors") and (
+                not result.get("nativeSensors") or packet_requested != bool(depth)):
+            raise web.HTTPServiceUnavailable(reason="missing native sensor data or incorrect encoding")
         if native := result.get("nativeSensors"):
             if native.get("sampleTick") != state["tick"]:
                 raise web.HTTPServiceUnavailable(reason="native sensor tick mismatch")
+            if self.backend == "carla":
+                scan = native.get("lidar") or {}
+                if scan.get("sampleTick") != state["tick"] or scan.get("frame") != native.get("frame"):
+                    raise web.HTTPServiceUnavailable(reason="native lidar frame mismatch")
             if depth:
                 if len(depth) != native["width"] * native["height"] * 4:
                     raise web.HTTPServiceUnavailable(reason="native depth size mismatch")
@@ -252,7 +274,7 @@ class PhotoRenderer:
             **({"X-CityNav-Native-Sensors":"1"} if result.get("nativeSensors") else {}),
             "X-CityNav-Frame": key, "X-CityNav-Tick": str(state["tick"]),
             "X-CityNav-Method": method, "X-CityNav-Render-Ms": f'{result["ms"]:.1f}',
-            **({"X-CityNav-Presentation": "cinematic"} if state.get("presentation") else {}),
+            **({"X-CityNav-Presentation": state["presentation"]} if self.default_presentation else {}),
         }
         if "timings" in result:
             timings = {**result["timings"], "queue": round(queue_ms, 2)}

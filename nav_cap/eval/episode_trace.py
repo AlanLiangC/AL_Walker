@@ -55,6 +55,7 @@ class EpisodeTrace:
             "sim_s": _metric(obs.sim_time),
             "ego": {"x": _metric(ego.x), "z": _metric(ego.z), "yaw": _metric(ego.yaw),
                     "speed_mps": _metric(ego.speed), "stuck_s": _metric(ego.stuck_duration_s),
+                    "obstacle_brake_s": _metric(ego.obstacle_brake_s),
                     "net_progress_4s_m": _metric(ego.net_progress_4s_m)},
             "route": {"remaining_m": _metric(world.goal.remaining_route_m),
                       "center_offset_m": _metric(road.center_offset_m),

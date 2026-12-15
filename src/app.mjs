@@ -450,7 +450,7 @@ async function boot() {
   function policyObservation({ frames=false }={}) {
     return engine.observePolicy(frames ? renderSensorFrame : undefined);
   }
-  async function renderedObservation({method,style,styleSeed}={}) {
+  async function renderedObservation({method,style,styleSeed,presentation}={}) {
     requireExternal();
     if (!eden) throw new Error('当前入口没有写实渲染端点');
     if (renderedPending) throw new Error('已经在等待一帧写实观测');
@@ -461,17 +461,19 @@ async function boot() {
       const camera=renderer.displayCamera(engine,'robot',null,{yaw:0,pitch:0,zoom:1});
       const session=renderedWorld&&(!method||method===renderedWorld.method)?renderedWorld:null;
       const staged=['city-rtx','city-path','city-ue','city-native'].includes(method);
-      const frame=staged?await eden.requestPhoto(engine,camera,method,renderedStream??=crypto.randomUUID(),style):
+      const frame=staged?await eden.requestPhoto(engine,camera,method,renderedStream??=crypto.randomUUID(),style,presentation):
         style!==undefined?await eden.requestWorld(engine,camera,{method,style,styleSeed}):
         session?await eden.requestWorld(engine,camera,session):
-          await eden.requestPhoto(engine,camera,method,renderedStream??=crypto.randomUUID());
+          await eden.requestPhoto(engine,camera,method,renderedStream??=crypto.randomUUID(),undefined,presentation);
       requireExternal();
       if (worldRevision!==revision||engine.ticks!==tick) throw new Error('渲染期间仿真状态已改变');
-      renderedLease={id:frame.key,tick,revision,method:frame.method,style:staged?style:undefined};
+      renderedLease={id:frame.key,tick,revision,method:frame.method,style:staged?style:undefined,
+        presentation:frame.presentation};
       renderedWorld=frame.sessionId?{method:frame.method,sessionId:frame.sessionId,
         referenceSha256:frame.referenceSha256}:null;
       return { observationId:frame.key,simTick:tick,camera,method:frame.method,renderMs:frame.renderMs,timings:frame.timings,
         image:frame.image,observation:policyObservation(),...(renderedWorld??{}),
+        ...(frame.presentation?{presentation:frame.presentation}:{}),
         ...(frame.nativeSensors?{nativeSensors:frame.nativeSensors}:{}) };
     } finally {
       renderedPending=false;
@@ -492,7 +494,7 @@ async function boot() {
     rendered:Object.freeze({
       start:renderedObservation,
       observe:renderedObservation,
-      async openLive({method,style,styleSeed}={}) {
+      async openLive({method,style,styleSeed,presentation}={}) {
         requireExternal();
         if (!eden) throw new Error('当前入口没有写实渲染端点');
         if (renderedPending) throw new Error('已经在等待写实观测');
@@ -501,7 +503,7 @@ async function boot() {
         try {
           if (method==='city-native'||method==='city-ue') {
             const revision=worldRevision,tick=engine.ticks;
-            const capture=await eden.realtimeCapture(engine,method,style);
+            const capture=await eden.realtimeCapture(engine,method,style,presentation);
             if (mode!=='external'||worldRevision!==revision||engine.ticks!==tick) {
               throw new Error('建立会话期间仿真状态已改变');
             }
@@ -529,11 +531,11 @@ async function boot() {
         requireExternal();
         if (!observationId||observationId!==renderedLease?.id||renderedLease.tick!==engine.ticks||
             renderedLease.revision!==worldRevision) throw new Error('写实观测已失效');
-        const {method,style}=renderedLease;
+        const {method,style,presentation}=renderedLease;
         engine.advanceSteps(action,ticks);
         renderedLease=null;
         dirty=true;
-        return renderedObservation({method,style});
+        return renderedObservation({method,style,presentation});
       },
     }),
     policy:Object.freeze({

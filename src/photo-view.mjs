@@ -19,16 +19,18 @@ export function photoSupports(method,context) {
 
 export async function renderPhoto(config,state,signal) {
   const key=crypto.randomUUID();
+  const captureSensors=state.nativeSensors??(['city-native','city-ue'].includes(state.method)&&state.imageFormat!=='jpeg');
   const headers={'Content-Type':'application/json'};
   if (config.token) headers.Authorization='Bearer '+config.token;
   const res=await fetch(config.endpoint+'/photo/frame',{
     method:'POST',headers,body:JSON.stringify({...state,key,
-      ...(state.method==='city-native'&&!state.presentation&&state.imageFormat!=='jpeg'?{nativeSensors:true}:{})}),signal,cache:'no-store',
+      ...(captureSensors?{nativeSensors:true}:{})}),signal,cache:'no-store',
   });
   if (!res.ok) throw Error('HTTP '+res.status);
   const method=res.headers.get('X-CityNav-Method');
+  const presentation=res.headers.get('X-CityNav-Presentation');
   if (res.headers.get('X-CityNav-Frame')!==key||res.headers.get('X-CityNav-Tick')!==String(state.tick)||
-      method!==state.method||res.headers.get('X-CityNav-Presentation')!==(state.presentation??null)) {
+      method!==state.method||(state.presentation!==undefined&&presentation!==state.presentation)) {
     throw Error('渲染帧与仿真状态不匹配');
   }
   const timings=Object.fromEntries([...(res.headers.get('Server-Timing')??'').matchAll(/(\w+);dur=([\d.]+)/g)]
@@ -38,10 +40,14 @@ export async function renderPhoto(config,state,signal) {
     const sensorResponse=await fetch(config.endpoint+'/photo/sensors/'+key,{headers,signal,cache:'no-store'});
     if(!sensorResponse.ok)throw Error('原生传感器观测不可用');
     nativeSensors=await sensorResponse.json();
-    if(nativeSensors.sampleTick!==state.tick)throw Error('原生传感器时间戳不匹配');
+    if(nativeSensors.sampleTick!==state.tick||nativeSensors.lidar&&
+        (nativeSensors.lidar.sampleTick!==state.tick||nativeSensors.lidar.frame!==nativeSensors.frame)) {
+      throw Error('原生传感器时间戳不匹配');
+    }
   }
+  if(captureSensors&&!nativeSensors)throw Error('渲染器未返回同步传感器数据');
   return { key,tick:state.tick,method,renderMs:Number(res.headers.get('X-CityNav-Render-Ms')),
-    timings,image,...(nativeSensors?{nativeSensors}:{}) };
+    timings,image,...(presentation?{presentation}:{}),...(nativeSensors?{nativeSensors}:{}) };
 }
 
 function transportTime(frame) {

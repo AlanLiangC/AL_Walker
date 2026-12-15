@@ -1,8 +1,6 @@
 # CityNav 导航基线与全策略技术参考
 
-本文档说明 AL_Walker / CityNav 测评平台已接入的 **23 项导航方法**（21 项闭环策略：2 项 CoaP + 4 项经典控制 + 6 项点目标神经策略 + 3 项图像目标 + 3 项通用本地 vLLM Agent-as-Policy 范式 + 3 项 VLA/工具智能体；以及 1 项 ROAM 单帧语义检查组件 + 1 项 WayTrace 待发布研究跟踪；其中 Web Studio 交互面板收录 20 项，CLI 另含 3 项本地 vLLM Agent-as-Policy），覆盖每个策略的**精确输入、输出、导航原理**、**6 维度评测指标与 CNI 综合指数**、**多卡高效全量评测脚本**与**实测验收记录**。
-
----
+本页区分 21 种可以执行闭环任务的策略、ROAM 单帧语义检查组件和 WayTrace 研究条目。Web Studio 收录其中 20 项，命令行另支持 3 种本地语言模型控制方式。一个方法可使用多个模型权重，因此[全量对照表](results/citynav_test.csv)按实际运行配置列出 38 行，每行包含 500 条任务。当前默认策略为 [CoCo v105](coap_architecture.md)。
 
 ## 一、统一评测协议与核心设置
 
@@ -67,7 +65,7 @@
 
 | 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与特点 |
 | --- | --- | --- | --- |
-| **CoaP v37 (`code-only`)** | 前视 RGB (`86°` FoV)、同步 Metric Depth (`144×256`)、240° 2D LiDAR (`361` 射线 / `35 m`)、GPS/IMU 与 Track A/B/C 引导（默认 10 Hz / `ticks=2`） | 连续控制量 `(throttle, turn, brake)`，以及候选轨迹、选中轨迹、激活技能与参数遥测 | 多模态感知、6–14 m LiDAR 缺口前视与空间重访记忆，接入由 32 项种子技能定义的 [CoaP v37](coap_architecture.md)。技能调节轨迹簇规划参数，独立安全护盾约束最终动作。**0 次 VLM 调用**。 |
+| **[CoCo](coap_architecture.md) (`code-only`)** | 前视 RGB (`86°` FoV)、同步 Metric Depth (`144×256`)、240° 2D LiDAR (`361` 射线 / `35 m`)、GPS/IMU 与 Track A/B/C 引导（默认 10 Hz / `ticks=2`） | 连续控制量 `(throttle, turn, brake)`，以及候选轨迹、选中轨迹、激活技能与参数遥测 | 多模态感知、6–14 m LiDAR 缺口前视与空间重访记忆，接入由 34 项种子技能定义的 [CoCo v105](coap_architecture.md)。技能调节轨迹簇规划参数，独立安全护盾约束最终动作。**0 次 VLM 调用**。 |
 | **CoaP + Rare-VLM (`code+rare-vlm`)** | 同 `code-only`，外加在低置信度/复杂交通语义歧义时按需发送当前前视 RGB 至本地 VLM | 同 `code-only`，外加结构化语义事实 `SemanticFact`（信号灯、施工区、人群形态、建议通行侧与置信度） | 在 `code-only` 基础上增加**稀疏 VLM 语义门控**：仅在规则/CV 检测不确定时异步请求本地 Qwen-VL 返回结构化场景事实（绝不直接输出底层控制动作），将语义事实注入技能树辅助决策，VLM 调用率通常 `< 3%`。 |
 
 ### 2. 经典机器人控制基线（4 项）
@@ -104,7 +102,7 @@
 
 | 方法 (`CLI / ID`) | 精确输入 | 精确输出 | 导航原理与对比意义 |
 | --- | --- | --- | --- |
-| **VLM Direct Agent (`vlm-agent`)** | ① LiDAR+Depth 验证的无碰扇形 Set-of-Mark 前视 RGB（标注 `M1..M7` 落脚点）；② Track B 零真值 `256×256` 公开静态 OSM 风格 BEV 图 `public_map_rgb`；③ 6–14 m 远视缺口、动态行人/交规状态与 4 步情景工作记忆 | JSON `{decision: MARK|STOP|YIELD|TURN_LEFT|TURN_RIGHT|BACKUP, mark_id, speed_mps, reason, memory}` → 跟踪对应无碰航点或安全原语 | **直接多模态 Agent-as-Policy**：检验端到端 VLM 直接看图+读静态地图做选点与交规决策的上限 |
+| **VLM Direct Agent (`vlm-agent`)** | ① LiDAR+Depth 验证的无碰扇形 Set-of-Mark 前视 RGB（标注 `M1..M7` 落脚点）；② Track B 零真值 `256×256` 公开静态 OSM 风格 BEV 图 `public_map_rgb`；③ 6–14 m 远视缺口、动态行人/交规状态与 4 步情景工作记忆 | JSON `{decision: MARK / STOP / YIELD / TURN_LEFT / TURN_RIGHT / BACKUP, mark_id, speed_mps, reason, memory}` → 跟踪对应无碰航点或安全原语 | **直接多模态 Agent-as-Policy**：检验端到端 VLM 直接看图+读静态地图做选点与交规决策的上限 |
 | **VLM-Skill Agent (`vlm-skill-agent`)** | 与 `vlm-agent` 相同的多模态观测（RGB + `public_map_rgb` + 物理状态 + 工作记忆） | JSON 输出高层连续规划参数 `{v_max, lateral_bias, full_stop_hold, yield_wait, reverse_escape, reason}` → 注入 CoaP 同款 `SmoothTrajectoryLatticePlanner` | **与 CoaP 1:1 严格消融对照组**：共享完全相同的底盘感知、光滑轨迹簇与安全护盾，唯一变量是“大模型实时调制参数 vs 纯代码技能库调制参数” |
 | **Text LLM Agent (`llm-agent`)** | 零真值结构化物理感知文本（自车速度/航向、合法街角方位与距离、7 向无碰扇形深度表、6–14 m LiDAR 缺口、最近动态体、视觉信号灯/停牌置信度、4 步记忆） | 同 `vlm-agent` 的 JSON 决策 → 无碰航点跟踪或原语控制 | **纯文本推理大模型赛道**：无需视觉编码器，支持直接评测 `DeepSeek-V4-Flash` / `DeepSeek-R1` / `Qwen3-32B` / `GLM-5` / `Llama-3.3-70B` 等推理模型 |
 
@@ -212,13 +210,13 @@ bash scripts/run_roam_semantics.sh \
   --dense-map .eden/baselines/runs/roam-risk.npz
 ```
 
-### 3. 多卡高效全量评测脚本与 6 维度指标体系（推荐）
+### 3. 多卡评测与计分
 
 面向多卡服务器（4 / 8 / 16 卡）的大规模 500-Episode 测试集与 300-Episode 验证集评测，平台提供统一总控脚本 [scripts/run_full_benchmark.sh](../scripts/run_full_benchmark.sh)、场景亲和调度器 [scripts/benchmark_orchestrator.py](../scripts/benchmark_orchestrator.py) 与论文级指标聚合器 [nav_cap/eval/benchmark_metrics.py](../nav_cap/eval/benchmark_metrics.py)：
 
 - **核心高效特性**：
   1. **GPU 拓扑**。渲染和策略按可用显存共置或分卡。多模态 VLM 按模型规模和显存选择张量并行度。`--render-replicas-per-gpu` 可以在每张渲染卡上启动多个独立实例，实例使用各自的端口。
-  2. **任务调度**。渲染任务按场景分片，减少 CARLA / UE5 地图重载。开启 `--render-queue` 时，CoaP worker 结束分配给自己的 CARLA 场景后可继续领取 UE5 队列中的任务。无渲染任务从共享队列动态领取。两种队列都优先提交仿真预算较长的任务。默认 worker 数参考 CPU 亲和性和容器配额，可通过 `--cpu-workers` 调整。
+  2. **任务调度**。渲染任务按场景分片，减少 CARLA / UE5 地图重载。开启 `--render-queue` 后，调度器按任务的 `maxSeconds` 估计负载。整张 CARLA 地图的预算超过每个进程的平均预算时，空闲进程可以分担这张地图上的长任务。完成原生地图后，进程从共享队列继续领取 UE5 任务。无渲染任务从共享队列动态领取。两种队列都优先提交仿真预算较长的任务。默认 worker 数参考 CPU 亲和性和容器配额，可通过 `--cpu-workers` 调整。
   3. **进程复用和断点续跑**。CoaP worker 跨集复用策略、模型权重、仿真子进程和 HTTP 会话，结果写完后生成 `.done`。同目录续跑按 `_protocol.json` 核对时钟、步数上限、Track、数据清单和生效的 CoaP 配置。v36 之后的新版本还会核对版本号和策略源码与技能库的 SHA-256。同一输出目录由一个运行占用。并行运行各用独立输出目录，并通过 `--render-port-base` 和 `--carla-port-base` 分配不同端口。
   4. **传感器传输和评测口径**。支持的渲染实例在一次响应中返回同帧 RGB 和深度。CARLA 原生 LiDAR 也随帧返回。评测器从仿真器读取参考路径长度、剩余长度与实际行程，用于计算推进度和 SPL。`--deadlock-seconds` 可在诊断跑中提前结束长时间原地停滞的任务，默认值为 `0`。
 
@@ -247,16 +245,34 @@ bash scripts/run_full_benchmark.sh --gpus 2 --gpu-ids 2,3 --method "dwa,coap,flo
   --output .eden/results/mini_verify
 ```
 
-**6 维度评测指标体系与综合指数 `CNI`**（`python -m nav_cap.eval.benchmark_metrics --inputs <dirs...> --out-dir <out>` 自动产出 `benchmark_summary.json`、`leaderboard.md` 与 `leaderboard.tex`）：
-1. **任务完成与效率**：安全成功率 `SR%`、抵达率 `ARR%`、路径效率 `SPL`、平均推进度 `Prog%`、终点剩余距离 `NE (m)`；
-2. **安全与交规合规**：安全总分 `Score`、零严重违规率 `ZCR%`、总碰撞率 `CR%`（细分静态/行人/骑行/车辆）、乱穿马路率 `JWR%`、信号/禁行违规率 `SVR%`、超时率 `TOR%`；
-3. **社交礼仪**：个人空间侵入 `PS (person·s)`、近失碰 `NM`、穿插群体 `GCR`、软违规 `SoftV`、舒适度子分 `Comfort`；
-4. **运动质量与抗振荡**：平均绝对加加速度 `Jerk`、前后倒车反复次数 `Rev`、航向抖动翻转 `YawF`、空间重访率 `Revisit%`；
-5. **计算实时性与 Token 成本**：单步平均/P95 延迟 `StepMs / P95Ms`、真实时钟延迟 `DelayTicks`、每集 `VlmCalls` 与 `VlmTokens`、墙钟耗时 `WallS`；
-6. **分层切片与综合指数**：按 `Track A/B/C`、`Native vs Synthetic`、`Easy/Medium/Hard/Extreme` 自动切片，并以有界 `[0, 100]` 综合指数排名：
-   $$\mathrm{CNI} = \mathrm{clip}\bigl(0.35\,\mathrm{SR} + 0.15\,(100\,\mathrm{SPL}) + 0.25\,\mathrm{Score} + 0.15\,\mathrm{ZCR} + 0.10\,\mathrm{Comfort},\; 0,\; 100\bigr)$$
+### 4. CityNav 指标与排名
 
----
+[统一计分器](../nav_cap/eval/benchmark_metrics.py)读取每条任务的完整终止记录。总体、赛道、渲染后端和难度分组分别聚合，按组内任务等权。排行榜按 CNI 降序排列。SR、Score 和 ZCR 使用 0 到 100 的数值，SPL 使用 0 到 1 的比例。
+
+$$
+\mathrm{CNI} = \operatorname{clip}\left(
+\frac{7\,\mathrm{SR}+3\,(100\,\mathrm{SPL})+5\,\mathrm{Score}+3\,\mathrm{ZCR}}{18},0,100\right)
+$$
+
+四个分量保留原相对权重。计算使用未舍入的分组均值，最后保留两位小数。安全到达要求抵达且没有严重违规。超时、步数耗尽、碰撞等失败任务都进入分母。长时间停滞按原运行的终止条件统计。
+
+| 指标组 | 报表字段与单位 | 读数说明 |
+| --- | --- | --- |
+| 任务完成 | `SR_pct`、`ARR_pct`、`SPL`、`Prog_pct`、`NE_m` | 安全到达率、总抵达率、成功加权路径效率、推进度和终点剩余距离 |
+| 安全与规则 | `Score`、`ZCR_pct`、`CR_pct`、`JWR_pct`、`SVR_pct`、`TOR_pct` | 环境评分、零严重违规率、碰撞率、违规穿行率、信号等违规率和超时率。碰撞另按静态物体、行人、自行车、车辆拆分 |
+| 社交行为 | `PS`、`NM`、`GCR`、`SoftV` | 每条任务平均的个人空间侵入人秒、险情次数、群体穿行次数和软违规次数 |
+| 运动质量 | `Jerk`、`Rev`、`YawF`、`Revisit_pct` | 加加速度、前后切换、转向反转和空间重访率 |
+| 推理成本 | `StepMs`、`P95Ms`、`DelayTicks`、`VlmCalls`、`VlmTokens`、`WallS` | 任务内平均和 P95 单步耗时、延迟步数、模型调用次数、词元数和单任务墙钟时间 |
+
+停住时仍可能持续占用行人的个人空间，PS 按人和物理步累计。请结合险情次数、轨迹和终止原因判断。各项诊断单列展示，环境本身的违规事件和安全评分保持原定义。[近身停滞案例](citynav_personal_space.md) · [当前完整成绩](coap_benchmark_report.md)
+
+以下命令只读逐任务文件，生成 `benchmark_summary.json`、`leaderboard.md` 与 `leaderboard.tex`。每个输入目录选取一个版本的一套记录，避免把同名策略的多次运行合并。
+
+```bash
+source tools/eden/env.sh
+run=.eden/results/citynav_coap_v105_test
+"$EDEN_PY" -m nav_cap.eval.benchmark_metrics --inputs "$run/coap" --out-dir "$run/report"
+```
 
 ## 五、实测性能与验收记录
 

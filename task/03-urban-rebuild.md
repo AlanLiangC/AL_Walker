@@ -44,7 +44,29 @@ bash tools/visual/run.sh --unreal-legacy
 | 行驶帧最大值 | 186.0 毫秒 | 190.6 毫秒 |
 | 超过 50 毫秒的行驶帧 | 25 | 15 |
 
-数据来自 `X-CityNav-Render-Ms`，包含渲染、读回和编码，不含进程启动、服务排队、网络和浏览器显示。磁盘缓存、编译和并发负载会影响单轮结果。老城与校园这轮的 P95 分别是 69.9 和 80.7 毫秒。另在滨水和夜市各连续采样 300 帧，合并 P95 为 31.41 毫秒。复测脚本为 [check-streets.py](../tools/visual/check-streets.py)。
+数据来自 `X-CityNav-Render-Ms`，包含渲染、读回和编码，不含进程启动、服务排队、网络和浏览器显示。磁盘缓存、编译和并发负载会影响单轮结果。老城与校园这轮的 P95 分别是 69.9 和 80.7 毫秒。另在滨水和夜市各连续采样 300 帧，合并 P95 为 31.41 毫秒。用 [check-streets.py](../tools/visual/check-streets.py) 复测这组标准相机数据时加上 `--presentation standard`，省略该参数会采用当前服务默认光照。
+
+## 电影光照与传感器同步实测
+
+2026-12-13 在 RTX 4090 上，用 [check-cinematic.py](../tools/visual/check-cinematic.py) 分别采集原生城市 `native-01-s14` 和合成滨水街区 `waterfront-01-s14` 的十种电影光照。标准模式下 CARLA 没有薄雪，两个后端共保存 39 组静态观测。RGB 为 960 × 540 JPEG，深度为 256 × 144 米制浮点数组。原生城市还采集了 361 束 2D LiDAR。另用 52° 侧向深度相机和 157 束雷达检查自定义安装位。
+
+测完十种风格后，在雨夜用相同起点和控制序列分别采集两个模式下的 120 个仿真步。下表单位为毫秒。计时包含渲染、读回与 JPEG 编码，排除场景加载、网络与推理。光照处理已计入电影模式耗时。
+
+| 任务 | 标准 P50 | 标准 P95 | 电影 P50 | 电影 P95 | 其中光照处理 P50 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CARLA 原生城市 | 47.20 | 50.14 | 50.75 | 55.01 | 3.04 |
+| UE5 合成滨水街区 | 24.60 | 26.32 | 33.80 | 36.80 | 5.68 |
+
+另一次单测滨水雨夜的电影光照 P50 为 27.90 毫秒，P95 为 32.21 毫秒。CARLA 同步采集的中位耗时略高于 20 Hz 的 50 毫秒预算。以上为两条短轨迹的渲染开销，不能据此推断全地图实时帧率。
+
+```bash
+source tools/eden/env.sh
+for episode in native-01-s14 waterfront-01-s14; do
+  "$EDEN_PY" -B tools/visual/check-cinematic.py --episode "$episode" --frames 120 \
+    --output ".eden/results/lighting-$episode" --looks daylight midday overcast after-rain \
+    morning-mist golden-hour blue-hour dry-night light-snow rainy-night
+done
+```
 
 ## 街区重建阶段历史实测
 

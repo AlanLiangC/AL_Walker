@@ -28,6 +28,11 @@ class SafetyShield:
         self._pivot_sign: float = 0.0  # -1.0 = LEFT turn, +1.0 = RIGHT turn
         self._pivot_until: float = -1.0
         self._pedestrian_pivot: tuple[int, float, float, float, float] | None = None
+        self._near_hold_until = -1.0
+        self._last_close_scan = -1.0
+        self._flank_risk: tuple[int, float] | None = None
+        self._near_person_until = -1.
+        self._resume_after = -1.
 
     def reset(self) -> None:
         self._prev_sector_min = None
@@ -35,6 +40,11 @@ class SafetyShield:
         self._pivot_sign = 0.0
         self._pivot_until = -1.0
         self._pedestrian_pivot = None
+        self._near_hold_until = -1.0
+        self._last_close_scan = -1.0
+        self._flank_risk = None
+        self._near_person_until = -1.
+        self._resume_after = -1.
 
     def _stationary_pedestrian_turn(self, world: WorldState, blocker: TrackedAgent) -> float | None:
         ego, road, traffic = world.ego, world.road, world.traffic
@@ -74,6 +84,21 @@ class SafetyShield:
         brake = bool(action.brake)
         triggered = False
         reason = ""
+
+        # A pedestrian can leave the camera at the shoulder while still
+        # converging. Arm on a close pass, even under an existing brake.
+        if self._flank_risk is not None:
+            track, last = self._flank_risk
+            if (world.sim_time - last <= .25
+                    and not any(a.track_id == track for a in world.agents)):
+                self._near_hold_until = max(self._near_hold_until, last + 2.25)
+            self._flank_risk = None
+        for a in world.agents:
+            if (a.agent_type == "PED" and -.30 < a.rel_forward < .35
+                    and .60 < abs(a.rel_left) < 1.15 and a.surface_dist_m < .30
+                    and (.02 < a.ttc_s < .9 or (ego.speed > .30 and a.rel_forward > 0.))):
+                self._flank_risk = (a.track_id, world.sim_time)
+                break
 
         # 0. Raw 2D LiDAR Angular-Sector Closing-Rate TTC (zero-lag near-field mover guard!)
         # Always update sector history even when braking so TTC is fresh the instant motion resumes.
@@ -195,6 +220,12 @@ class SafetyShield:
                         throttle = 0.0
                         triggered = True
                         reason = f"HARD_LIDAR_STOP(f={min_fwd:.2f}m,d={min_dego:.2f}m)"
+                        if min_dego < ego.robot_radius + .26 and min_fwd < .30:
+                            # A persistent wall already blocks translation.
+                            # Do not repeatedly cancel a stationary pivot.
+                            if world.sim_time - self._last_close_scan > .45:
+                                self._near_hold_until = max(self._near_hold_until, world.sim_time + 1.15)
+                            self._last_close_scan = world.sim_time
                         # When already nearly stopped before a STATIC obstacle (no close human), release wheel lock
                         # (`brake=False`) and pivot smoothly with a 1.35s committed direction latch (ZERO left-right chatter!)
                         human_close = any(a.agent_type in ("PED", "BIKE") and a.dist_m < 1.35 for a in world.agents)
@@ -287,6 +318,9 @@ class SafetyShield:
                         brake = True
                         triggered = True
                         reason = f"HARD_TTC_STOP(id={ag.track_id},t={ag.agent_type},ttc={ag.ttc_s:.2f}s,d={ag.surface_dist_m:.2f}m)"
+                        if (ag.agent_type in ("PED", "BIKE") and ag.speed > .35
+                                and ag.surface_dist_m < 1.05 and abs(ag.rel_left) < .80):
+                            self._near_hold_until = max(self._near_hold_until, world.sim_time + 1.15)
                         pivot_turn = self._stationary_pedestrian_turn(world, ag)
                         if pivot_turn is not None:
                             turn = pivot_turn
@@ -350,6 +384,31 @@ class SafetyShield:
                 throttle = max_thr
                 if not reason:
                     reason = f"SPEED_CAP({speed_cap:.2f}m/s)"
+
+        # During a braked turn a track can coast off the shoulder while
+        # the LiDAR map still shows a blocked route. Require sustained
+        # clearance before restarting along it. The map measures distance
+        # along the route, so leave lateral exits and braked pivots alone.
+        if abs(ego.speed) < .15 and any(
+            a.agent_type == "PED" and a.visual_confirmed
+            and a.rel_forward > 0. and a.surface_dist_m <= .10 for a in world.agents
+        ):
+            self._near_person_until = world.sim_time + 1.8
+        if (world.sim_time < self._near_person_until and world.raw_lidar_valid
+                and world.road.front_clear_m < .5 * ego.robot_radius):
+            self._resume_after = world.sim_time + .6
+        if (world.sim_time < self._resume_after and throttle > 0. and not brake
+                and abs(world.road.heading_err_rad) < math.pi / 3):
+            throttle, brake, triggered = 0., True, True
+            reason = "PEDESTRIAN_RESTART_HOLD"
+
+        # A person crossing the sensor blind spot may disappear for several
+        # observations. Keep the brake on through the gap. Only new evidence
+        # of a close obstacle above can extend the hold.
+        if world.sim_time < self._near_hold_until:
+            if not triggered:
+                reason = "NEAR_CONTACT_HOLD"
+            throttle, turn, brake, triggered = 0.0, 0.0, True, True
 
         if not triggered and ego.speed > 0.35 and world.sim_time > self._pivot_until:
             self._pivot_sign = 0.0

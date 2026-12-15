@@ -10,7 +10,6 @@ import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
-import os
 from pathlib import Path
 import sys
 import time
@@ -24,8 +23,8 @@ from nav_cap.adapters.citynav_adapter import CityNavPhysicalAdapter
 from nav_cap.harness.policy_engine import CodeOnlyPolicyAgent
 
 
-def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str | None]) -> dict[str, Any]:
-    ep, endpoint, ticks, term_crit, robot, track_override = args_tuple
+def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str | None, str | None]) -> dict[str, Any]:
+    ep, endpoint, ticks, term_crit, robot, track_override, presentation = args_tuple
     eid = ep["id"]
     seed = ep["seed"]
     t0 = time.perf_counter()
@@ -49,6 +48,7 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
         robot=robot,
         endpoint=endpoint,
         method=method,
+        presentation=presentation,
         ticks=ticks,
         terminate_on_critical=term_crit,
         native_sensors=True if endpoint else False,
@@ -110,6 +110,7 @@ def _eval_one(args_tuple: tuple[dict[str, Any], str | None, int, bool, str, str 
         "clutterLevel": ep.get("clutterLevel", "moderate"),
         "scenario": ep.get("scenario", ""),
         "look": ep.get("look", ""),
+        "presentation": info.get("presentation"),
         "domain": ep.get("domain", ""),
         "crossings": [c.get("mode") for c in ep.get("crossings", [])],
         "length": round(length, 1),
@@ -258,6 +259,7 @@ def main():
     ap.add_argument("--ids", default="", help="Optional comma-separated explicit episode IDs")
     ap.add_argument("--backend", choices=("all", "native", "synthetic"), default="all")
     ap.add_argument("--endpoint", default=None)
+    ap.add_argument("--presentation", choices=("cinematic", "standard"), help="Override the renderer's lighting")
     ap.add_argument("--ticks", type=int, default=2)
     ap.add_argument("--robot", default="go2")
     ap.add_argument("--track", choices=("auto", "track-a", "track-b", "track-c"), default="auto")
@@ -282,7 +284,8 @@ def main():
 
     t0 = time.perf_counter()
     track_override = None if args.track == "auto" else args.track
-    jobs = [(ep, args.endpoint, args.ticks, not args.no_term_crit, args.robot, track_override) for ep in eps]
+    jobs = [(ep, args.endpoint, args.ticks, not args.no_term_crit, args.robot, track_override, args.presentation)
+            for ep in eps]
     rows: list[dict[str, Any]] = []
     if args.endpoint or args.workers <= 1:
         for i, job in enumerate(jobs, 1):

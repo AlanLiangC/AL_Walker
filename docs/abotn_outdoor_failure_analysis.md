@@ -1,8 +1,8 @@
 # ABotN PointBench Outdoor 历史失败分析
 
-本文保留 225 条 Outdoor 任务上的历史消融。第 1–7 节分析 v20 的 32 个失败案例，第 8–9 节比较 v30 与 v36 的闭环改进。图片提供观察证据，官方判定为到达距离不超过 0.5 m 且碰撞步数小于 3。
+[当前 v105 全量结果](coap_benchmark_report.md)单独列出。本文保留 225 条 Outdoor 任务上的历史消融。第 1–7 节分析 v20 的 32 个失败案例，第 8–9 节比较 v30 与 v36 的闭环改进。图片提供观察证据，官方判定为到达距离不超过 0.5 m 且碰撞步数小于 3。
 
-最终版本 **CoaP v37** 在 Outdoor 完成 201/225 条，SR / SPL 为 **89.33% / 85.57%**。v36 的 200/225、88.89% / 85.33% 作为历史对照保留。 [v37 正式评测](abotn_bench.md#4-全量闭环评测与原论文指标对齐结果) · [v36 原始对照](../.eden/results/abotn_bench_archive/coap_v36/outdoor/)
+这轮实验的最后一版 **CoaP v37** 在 Outdoor 完成 201/225 条，SR / SPL 为 **89.33% / 85.57%**。v36 的 200/225、88.89% / 85.33% 作为历史对照保留。 [v37 正式评测](abotn_bench.md#4-全量闭环评测与原论文指标对齐结果) · [v36 原始对照](../.eden/results/abotn_bench_archive/coap_v36/outdoor/)
 
 ---
 

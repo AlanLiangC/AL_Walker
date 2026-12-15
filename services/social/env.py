@@ -20,11 +20,14 @@ class CityNavSocialEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array"], "render_fps": 20}
 
     def __init__(self, episode="transit-07-s01", robot="go2", *, endpoint=None,
-                 method=None, ticks=1, sensors=None, render_mode=None):
+                 method=None, ticks=1, sensors=None, render_mode=None, presentation=None):
         super().__init__()
         if not isinstance(ticks, int) or not 1 <= ticks <= 20:
             raise ValueError("ticks must be between 1 and 20")
         method=method or ('city-native' if episode.startswith('native-') else 'city-ue')
+        if presentation not in (None, 'standard', 'cinematic'):
+            raise ValueError('Unknown lighting mode')
+        self.presentation = presentation
         self.episode, self.robot, self.endpoint = episode, robot, endpoint
         self.method, self.ticks, self.sensors, self.render_mode = method, ticks, sensors, render_mode
         self.action_space = gym.spaces.Box(-1, 1, shape=(3,), dtype=np.float32)
@@ -37,7 +40,7 @@ class CityNavSocialEnv(gym.Env):
             "route_mask":gym.spaces.MultiBinary(64),
             **({"rgb": gym.spaces.Box(0,255,(540,960,3),np.uint8)} if endpoint else {}),
             **({"depth":gym.spaces.Box(0,1000,(144,256),np.float32)}
-                if endpoint and method=="city-native" and sensors and any(s['type']=='depth' for s in sensors) else {}),
+                if endpoint and method in ('city-native','city-ue') and sensors and any(s['type']=='depth' for s in sensors) else {}),
         })
         self._process = None
         self._sequence = 0
@@ -81,27 +84,35 @@ class CityNavSocialEnv(gym.Env):
         observation["route_mask"][:len(route)]=1
         if self.endpoint:
             key = str(uuid.uuid4())
+            capture_sensors = self.method=='city-native' or 'depth' in self.observation_space.spaces
             response = self._http.post(self.endpoint.rstrip("/")+"/eden/photo/frame", json={
                 **result["visual"], "key":key,"stream":self._stream,"method":self.method,
-                **({"nativeSensors":True} if self.method=='city-native' else {})}, timeout=900)
+                **({"presentation":self.presentation} if self.presentation else {}),
+                **({"nativeSensors":True} if capture_sensors else {})}, timeout=900)
             response.raise_for_status()
             if (response.headers.get("X-CityNav-Frame") != key or
                     response.headers.get("X-CityNav-Tick") != str(result["info"]["simTick"])):
                 raise RuntimeError("Native observation does not match the simulation tick")
+            lighting = response.headers.get('X-CityNav-Presentation')
+            if self.presentation and lighting != self.presentation:
+                raise RuntimeError('Renderer did not apply the requested lighting')
+            if lighting:
+                result['info']['presentation'] = lighting
             self._last_image = np.asarray(Image.open(BytesIO(response.content)).convert("RGB"),dtype=np.uint8)
             observation["rgb"] = self._last_image.copy()
-            if self.method=='city-native':
+            if capture_sensors:
                 native=self._http.get(self.endpoint.rstrip('/')+'/eden/photo/sensors/'+key,timeout=30)
                 native.raise_for_status();native=native.json()
                 if native['sampleTick']!=result['info']['simTick']:
                     raise RuntimeError('Native range sensors do not match the RGB tick')
-                ranges=np.asarray(native['lidar']['ranges'],dtype=np.float32)
-                observation['lidar'][:]=1;observation['lidar_mask'][:]=0
-                observation['lidar'][:len(ranges)]=np.clip(ranges/native['lidar']['maxRange'],0,1)
-                observation['lidar_mask'][:len(ranges)]=1
+                if self.method=='city-native':
+                    ranges=np.asarray(native['lidar']['ranges'],dtype=np.float32)[:361]
+                    observation['lidar'][:]=1;observation['lidar_mask'][:]=0
+                    observation['lidar'][:len(ranges)]=np.clip(ranges/native['lidar']['maxRange'],0,1)
+                    observation['lidar_mask'][:len(ranges)]=1
+                    result['info']['nativeSensorFrame']=native['frame']
                 if 'depth' in self.observation_space.spaces:
                     observation['depth']=np.asarray(native['depthMeters'],dtype=np.float32).reshape(144,256)
-                result['info']['nativeSensorFrame']=native['frame']
                 result['info']['synchronousNative']=True
         return observation, result
 
